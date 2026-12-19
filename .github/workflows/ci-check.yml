@@ -1,8 +1,12 @@
 name: Check the build on GitHub (temporary)
 
-# A one-off rehearsal of fork-release.yml on GitHub's machines. It runs the same steps with a
-# throwaway signing key and placeholder settings, and publishes nothing. This file lives only on
-# the ci-check branch, which is deleted once the rehearsal has passed.
+# A one-off rehearsal of parts of fork-release.yml on GitHub's machines, with a throwaway signing
+# key and placeholder settings. It publishes nothing. This file lives only on the ci-check
+# branch, which can be deleted once the rehearsal has passed.
+#
+# The full build was rehearsed first and passed. This version takes the key check and the
+# signature check straight out of fork-release.yml and runs them against the tools on GitHub's
+# machines, without the long build.
 
 on:
   push:
@@ -13,18 +17,15 @@ permissions:
 
 jobs:
   rehearsal:
-    name: Rehearse the release build
+    name: Rehearse the key and signature checks
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 15
     env:
       NUVIO_VERSION_NAME: 100.0.0
-      NUVIO_VERSION_CODE: 1000000
 
     steps:
       - name: Check out
         uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
 
       - name: Set up Java
         uses: actions/setup-java@v5
@@ -32,76 +33,96 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-
-      - name: Write a throwaway signing key and placeholder settings
+      - name: Take the two checks out of fork-release.yml
         run: |
-          keystore_path="${RUNNER_TEMP}/rehearsal.jks"
-          keytool -genkeypair -keystore "${keystore_path}" -storepass rehearsal -alias rehearsal \
-            -keypass rehearsal -dname "CN=Rehearsal" -keyalg RSA -keysize 2048 -validity 2
+          yq -r '.jobs.release.steps[] | select(.name == "Write the signing key and build settings") | .run' \
+            .github/workflows/fork-release.yml > key-step.sh
+          yq -r '.jobs.release.steps[] | select(.name == "Collect the APKs and check their signature") | .run' \
+            .github/workflows/fork-release.yml > signature-step.sh
+          wc -l key-step.sh signature-step.sh
+          grep -q "keytool -exportcert" key-step.sh
+          grep -q "certificate SHA-256 digest" signature-step.sh
+
+      - name: Make a throwaway key and placeholder settings
+        run: |
+          keytool -genkeypair -keystore "${RUNNER_TEMP}/throwaway.jks" -storetype PKCS12 \
+            -storepass rehearsal-store -keypass rehearsal-store -alias rehearsal \
+            -keyalg RSA -keysize 2048 -validity 2 -dname "CN=Rehearsal Only"
+          # The key's fingerprint as keytool words it, to compare with the workflow's own way.
+          fingerprint="$(keytool -list -v -keystore "${RUNNER_TEMP}/throwaway.jks" -storepass rehearsal-store -alias rehearsal \
+            | sed -n -E 's/^[[:space:]]*SHA-?256:[[:space:]]*([0-9A-Fa-f:]+).*$/\1/p' | head -n 1 | tr -d ':' | tr 'A-F' 'a-f')"
+          [[ "${#fingerprint}" -eq 64 ]]
           {
-            echo "NUVIO_SUPABASE_URL=https://example.invalid"
-            echo "NUVIO_SUPABASE_ANON_KEY=placeholder"
-            echo "TRAKT_REDIRECT_URI=urn:ietf:wg:oauth:2.0:oob"
-            echo "SIMKL_APP_NAME=nuvio"
-            echo "USE_LOCAL_FFMPEG_DECODER=false"
-            echo "DOVI_NATIVE_ENABLED=true"
-            echo "DOVI_EXTRACTOR_HOOK_READY=true"
-            echo "DOVI_ENABLE_REAL_LINK=true"
-            echo "DOVI_LIBDOVI_PREBUILT_ROOT=DV7/libdovi"
-            echo "NUVIO_RELEASE_KEY_ALIAS=rehearsal"
-            echo "NUVIO_RELEASE_KEY_PASSWORD=rehearsal"
-            echo "NUVIO_RELEASE_STORE_PASSWORD=rehearsal"
-            echo "NUVIO_RELEASE_STORE_FILE=${keystore_path}"
-          } > local.properties
+            echo "THROWAWAY_CERT=${fingerprint}"
+            echo "THROWAWAY_KEYSTORE_BASE64=$(base64 -w0 "${RUNNER_TEMP}/throwaway.jks")"
+          } >> "${GITHUB_ENV}"
+          printf '%s\n' \
+            'sdk.dir=/somewhere/else' \
+            'NUVIO_SUPABASE_URL=https://example.invalid' \
+            'NUVIO_SUPABASE_ANON_KEY=placeholder' \
+            'NUVIO_RELEASE_STORE_FILE=/somewhere/else.jks' \
+            'NUVIO_RELEASE_KEY_ALIAS=rehearsal' \
+            'NUVIO_RELEASE_KEY_PASSWORD=rehearsal-store' \
+            'NUVIO_RELEASE_STORE_PASSWORD=rehearsal-store' > "${RUNNER_TEMP}/placeholder.properties"
 
-      - name: Fetch and verify the prebuilt native parts
+      - name: Key check accepts the right key
         run: |
-          python3 native/usenet/scripts/fetch_prebuilts.py
-          python3 native/usenet/scripts/check_prebuilts.py
+          export KEYSTORE_BASE64="${THROWAWAY_KEYSTORE_BASE64}"
+          export LOCAL_PROPERTIES_BASE64="$(base64 -w0 "${RUNNER_TEMP}/placeholder.properties")"
+          export SIGNING_CERT_SHA256="${THROWAWAY_CERT}"
+          bash -e key-step.sh
+          grep -c "NUVIO_RELEASE_STORE_FILE=${RUNNER_TEMP}/fork-release.jks" local.properties
 
-      - name: Test the updater and the skipping, then build the release APKs
-        run: >
-          ./gradlew
-          :app:testFullReleaseUnitTest
-          --tests 'com.nuvio.tv.updater.*'
-          --tests 'com.nuvio.tv.core.recap.*'
-          --tests 'com.nuvio.tv.ui.screens.player.SubtitleSkipIntervalsTest'
-          :app:assembleFullRelease
-          --stacktrace
-
-      - name: Collect the APKs and read their signature
+      - name: Key check accepts a value pasted with line breaks
         run: |
-          built=app/build/outputs/apk/full/release
-          mkdir -p release-files
-          cp "${built}/app-full-universal-release.apk" release-files/nuvio-skip-universal.apk
-          cp "${built}/app-full-arm64-v8a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-arm64-v8a.apk"
-          cp "${built}/app-full-armeabi-v7a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-armeabi-v7a.apk"
+          export KEYSTORE_BASE64="$(base64 -w 60 "${RUNNER_TEMP}/throwaway.jks" | sed 's/$/\r/')"
+          export LOCAL_PROPERTIES_BASE64=" $(base64 -w 40 "${RUNNER_TEMP}/placeholder.properties") "
+          export SIGNING_CERT_SHA256="${THROWAWAY_CERT}"
+          bash -e key-step.sh
+
+      - name: Key check refuses another key, a wrong password and a cut-off value
+        run: |
+          export KEYSTORE_BASE64="${THROWAWAY_KEYSTORE_BASE64}"
+          export LOCAL_PROPERTIES_BASE64="$(base64 -w0 "${RUNNER_TEMP}/placeholder.properties")"
+          export SIGNING_CERT_SHA256="a5e97c54c5bdb4df49981be8ded342dc920414a351dfa6bd7647ff741867b9c8"
+          if bash -e key-step.sh; then echo "::error::Another key was accepted."; exit 1; fi
+
+          export SIGNING_CERT_SHA256="${THROWAWAY_CERT}"
+          export LOCAL_PROPERTIES_BASE64="$(sed 's/^NUVIO_RELEASE_STORE_PASSWORD=.*/NUVIO_RELEASE_STORE_PASSWORD=wrong-wrong/' "${RUNNER_TEMP}/placeholder.properties" | base64 -w0)"
+          if bash -e key-step.sh; then echo "::error::A wrong password was accepted."; exit 1; fi
+
+          export LOCAL_PROPERTIES_BASE64="$(base64 -w0 "${RUNNER_TEMP}/placeholder.properties")"
+          export KEYSTORE_BASE64="${THROWAWAY_KEYSTORE_BASE64:0:1001}"
+          if bash -e key-step.sh; then echo "::error::A cut-off key was accepted."; exit 1; fi
+          echo "All three were refused."
+
+      - name: Sign three stand-in files with the throwaway key
+        run: |
+          apksigner="$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)"
+          aapt2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          platform="$(find "${ANDROID_HOME}/platforms" -maxdepth 1 -name 'android-*' | sort -V | tail -n 1)"
+          echo "apksigner: ${apksigner}"
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' \
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.standin">' \
+            '<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34"/>' \
+            '<application android:hasCode="false"/></manifest>' > AndroidManifest.xml
+          "${aapt2}" link -o stand-in.apk --manifest AndroidManifest.xml -I "${platform}/android.jar"
+          mkdir -p app/build/outputs/apk/full/release
+          for abi in universal arm64-v8a armeabi-v7a; do
+            "${apksigner}" sign --ks "${RUNNER_TEMP}/throwaway.jks" --ks-pass pass:rehearsal-store \
+              --ks-key-alias rehearsal \
+              --out "app/build/outputs/apk/full/release/app-full-${abi}-release.apk" stand-in.apk
+          done
+          "${apksigner}" verify --print-certs app/build/outputs/apk/full/release/app-full-universal-release.apk
+
+      - name: Signature check accepts the right key and refuses another
+        run: |
+          export SIGNING_CERT_SHA256="${THROWAWAY_CERT}"
+          bash -e signature-step.sh | tee accepted.txt
+          [[ "$(grep -c "is signed with this fork's permanent key" accepted.txt)" -eq 3 ]]
           ls -la release-files
 
-          apksigner="$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
-          echo "apksigner: ${apksigner:-not found}"
-          [[ -n "${apksigner}" ]]
-          for apk in release-files/*.apk; do
-            "${apksigner}" verify --print-certs "${apk}" | sed -n 's/^Signer #1 certificate SHA-256 digest: /signed with: /p'
-          done
-          aapt2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
-          "${aapt2}" dump badging release-files/nuvio-skip-universal.apk | grep -E "^package|^application-label:"
-
-      - name: Rehearse the release notes and check the release tool
-        run: |
-          previous_tag="$(git describe --tags --abbrev=0 --match 'v100.0.*' HEAD 2>/dev/null || true)"
-          echo "previous tag: ${previous_tag:-none}"
-          {
-            echo "Automatic build of ${GITHUB_SHA::7}."
-            echo
-            if [[ -n "${previous_tag}" ]]; then
-              git log --no-merges --pretty='- %s' "${previous_tag}..HEAD" | head -n 30
-            else
-              git log -1 --pretty='- %s'
-            fi
-          } > release-notes.md
-          cat release-notes.md
-          gh --version
-          gh release create --help | grep -E -- "--latest|--target|--notes-file"
+          rm -rf release-files
+          export SIGNING_CERT_SHA256="a5e97c54c5bdb4df49981be8ded342dc920414a351dfa6bd7647ff741867b9c8"
+          if bash -e signature-step.sh; then echo "::error::A file signed with another key was accepted."; exit 1; fi
+          echo "A file signed with another key was refused."
