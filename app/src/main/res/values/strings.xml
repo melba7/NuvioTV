@@ -797,7 +797,7 @@
     <string name="playback_show_clock_sub">Show current time and end time while controls are visible.</string>
     <string name="playback_osd_clock">OSD Clock</string>
     <string name="playback_recap_skip">Skip Recaps and Previews</string>
-    <string name="playback_recap_skip_sub">Find the \"previously on\" recap and the previews before each break from the subtitles, and skip them automatically.</string>
+    <string name="playback_recap_skip_sub">In reality shows, find the \"previously on\" recap and the previews before each break from the subtitles, and skip them automatically.</string>
     <string name="playback_skip_intro">Skip Intro</string>
     <string name="playback_skip_intro_sub">Use introdb.app to detect intros and recaps.</string>
     <string name="playback_parental_guide">Content Warnings</string>

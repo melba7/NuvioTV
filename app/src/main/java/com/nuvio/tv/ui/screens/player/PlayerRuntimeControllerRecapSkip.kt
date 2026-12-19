@@ -4,6 +4,7 @@ import android.util.Log
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.RecapSegment
 import com.nuvio.tv.core.recap.RecapSegmentKind
+import com.nuvio.tv.core.recap.RecapShowFormat
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
 import com.nuvio.tv.data.repository.SkipInterval
@@ -28,8 +29,8 @@ internal val PlayerRuntimeController.recapSkipEnabled: Boolean
     get() = RecapSkipPreferences.isEnabled(context)
 
 /**
- * Starts looking for recaps and previews in the episode being played. Safe to call often: it only
- * does work when the episode or the stream has changed.
+ * Starts looking for recaps and previews in the episode being played, when it belongs to a reality
+ * show. Safe to call often: it only does work when the episode or the stream has changed.
  */
 internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val showId = recapSkipShowId()
@@ -37,7 +38,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val episode = currentEpisode
     val url = currentStreamUrl
     if (!recapSkipEnabled || showId == null || season == null || episode == null || url.isBlank() ||
-        contentType.equals("movie", ignoreCase = true)
+        contentType.equals("movie", ignoreCase = true) || !isShowWithRecapsAndPreviews(showId)
     ) {
         stopRecapSkipDetection()
         return
@@ -118,6 +119,18 @@ internal fun combineWithSubtitleSkipIntervals(
         found.copy(startTime = same.startTime, endTime = same.endTime)
     }
     return remaining + added
+}
+
+/**
+ * Only reality shows are searched: scripted shows repeat lines on purpose, and skipping those
+ * would cut real scenes. Until the catalog has said what the show is, nothing is searched, unless
+ * the show was seen as a reality show before.
+ */
+private fun PlayerRuntimeController.isShowWithRecapsAndPreviews(showId: String): Boolean {
+    val genres = metaGenres
+    val applies = RecapShowFormat.appliesTo(genres, RecapSkipPreferences.isKnownRealityShow(context, showId))
+    if (applies && genres.isNotEmpty()) RecapSkipPreferences.rememberRealityShow(context, showId)
+    return applies
 }
 
 private fun PlayerRuntimeController.recapSkipShowId(): String? {
