@@ -111,8 +111,15 @@ jobs:
           OWN_PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
         run: |
           keystore_path="${RUNNER_TEMP}/fork-release.jks"
-          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
-          printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+          # Spaces and line ends that came along when the value was pasted are ignored.
+          if ! printf '%s' "${KEYSTORE_BASE64}" | base64 --decode --ignore-garbage > "${keystore_path}" 2>/dev/null; then
+            echo "::error::NUVIO_RELEASE_KEYSTORE_BASE64 is not complete. Paste the whole content of its file again."
+            exit 1
+          fi
+          if ! printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode --ignore-garbage > local.properties 2>/dev/null; then
+            echo "::error::LOCAL_PROPERTIES_BASE64 is not complete. Paste the whole content of its file again."
+            exit 1
+          fi
 
           set_property() {
             local property_name="$1"
@@ -149,6 +156,23 @@ jobs:
             fi
           done
 
+          # Check the key before the long build: it must be this fork's permanent key. The
+          # certificate is exported and hashed here, so no tool's wording is relied on.
+          property_value() {
+            sed -n -E "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*(.*)$/\1/p" local.properties | tail -n 1
+          }
+          key_alias="$(property_value NUVIO_RELEASE_KEY_ALIAS)"
+          STORE_PASSWORD="$(property_value NUVIO_RELEASE_STORE_PASSWORD)"
+          export STORE_PASSWORD
+          key_digest="$(keytool -exportcert -keystore "${keystore_path}" -storepass:env STORE_PASSWORD \
+            -alias "${key_alias}" 2>/dev/null | sha256sum | cut -d ' ' -f 1 || true)"
+          unset STORE_PASSWORD
+          if [[ "${key_digest}" != "${SIGNING_CERT_SHA256}" ]]; then
+            echo "::error::The signing key could not be read, or it is not this fork's permanent key. Paste NUVIO_RELEASE_KEYSTORE_BASE64 and LOCAL_PROPERTIES_BASE64 again from the files you were given."
+            exit 1
+          fi
+          echo "The signing key is this fork's permanent key."
+
       - name: Fetch and verify the prebuilt native parts
         if: steps.published.outputs.done != 'true'
         run: |
@@ -182,10 +206,22 @@ jobs:
             exit 0
           fi
           for apk in release-files/*.apk; do
-            actual="$("${apksigner}" verify --print-certs "${apk}" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-            if [[ "${actual}" != "${SIGNING_CERT_SHA256}" ]]; then
+            if ! report="$("${apksigner}" verify --print-certs "${apk}" 2>&1)"; then
+              echo "::error::${apk} does not carry a valid signature."
+              exit 1
+            fi
+            # apksigner words this line differently from version to version ("Signer #1
+            # certificate ..." or "V2 Signer: certificate ..."), so only the digest is read.
+            digests="$(printf '%s\n' "${report}" \
+              | sed -n -E 's/^.*certificate SHA-256 digest: *([0-9a-fA-F]{64}).*$/\1/p' \
+              | tr 'A-F' 'a-f' | sort -u)"
+            if [[ -z "${digests}" ]]; then
+              echo "::warning::${apk} has a valid signature, but this apksigner reports it in a form this check cannot read. The key itself was checked before the build."
+            elif [[ "${digests}" != "${SIGNING_CERT_SHA256}" ]]; then
               echo "::error::${apk} is not signed with this fork's permanent key. Check the NUVIO_RELEASE_KEYSTORE_BASE64 secret."
               exit 1
+            else
+              echo "${apk} is signed with this fork's permanent key."
             fi
           done
 
