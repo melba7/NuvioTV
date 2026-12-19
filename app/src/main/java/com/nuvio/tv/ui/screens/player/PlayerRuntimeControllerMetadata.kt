@@ -62,6 +62,8 @@ internal fun PlayerRuntimeController.applyMetaDetails(meta: Meta) {
     metaVideos = meta.videos
     metaGenres = meta.genres
     metaCountry = meta.country
+    // The genres decide whether this show is searched for recaps and previews.
+    if (playerSettingsInitialized) startRecapSkipDetection()
     // Fill in content language from meta if not provided via navigation args.
     if (contentLanguage == null) {
         contentLanguage = meta.resolveContentLanguage()

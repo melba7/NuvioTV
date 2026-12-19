@@ -21,6 +21,16 @@ internal object RecapText {
     private val NOT_WORD = Regex("[^a-z0-9]+")
     private val MUSIC = charArrayOf('\u266A', '\u266B', '\u266C', '\u2669')
 
+    /**
+     * What is left of a music note in files that lost it on the way: "??? words ???", "# words #",
+     * a pilcrow, the unknown-character sign, or the note's bytes read in the wrong alphabet.
+     */
+    private const val LOST_NOTE = "\\?{2,}|#+|\u00B6+|\uFFFD+|\u00E2\u2122[\u00AA\u00AB]"
+    private val LYRICS = Regex(
+        "^[\\s\\-]*(?:$LOST_NOTE)\\s|\\s(?:$LOST_NOTE)\\s*$",
+        RegexOption.MULTILINE,
+    )
+
     private val BOILERPLATE = listOf(
         "captions by",
         "captions paid for",
@@ -108,6 +118,8 @@ internal object RecapText {
         if (raw.indexOfAny(MUSIC) >= 0) return emptyList()
         var text = raw.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
         text = MARKUP.replace(text, "")
+        // Song words repeat by design; they must never be taken for a scene shown twice.
+        if (LYRICS.containsMatchIn(text)) return emptyList()
         text = BRACKETED.replace(text, " ")
         text = STRAY_CLOSING_BRACKET.replace(text, " ")
         text = STRAY_OPENING_BRACKET.replace(text, " ")
