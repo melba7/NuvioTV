@@ -68,11 +68,22 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Stop if this version is already published
+      - name: Stop if this version or a newer one is already published
         id: published
         run: |
+          # The highest build number among this fork's releases, 0 when there are none yet.
+          newest="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '[.[].tag_name | select(test("^v100\\.0\\.[0-9]+$")) | ltrimstr("v100.0.") | tonumber] | max // 0' \
+            2>/dev/null || true)"
+          [[ "${newest}" =~ ^[0-9]+$ ]] || newest=0
+
           if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "${RELEASE_TAG} is already published. Nothing to do."
+            echo "done=true" >> "${GITHUB_OUTPUT}"
+          elif (( newest > GITHUB_RUN_NUMBER )); then
+            # An old run started again would otherwise become the "latest" release and hide the
+            # newer build from the updater and from the fixed download address.
+            echo "::notice::v100.0.${newest} is newer than ${RELEASE_TAG}, so this run publishes nothing. Push to dev for a new build."
             echo "done=true" >> "${GITHUB_OUTPUT}"
           else
             echo "done=false" >> "${GITHUB_OUTPUT}"
