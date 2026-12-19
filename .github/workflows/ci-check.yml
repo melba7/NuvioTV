@@ -1,0 +1,107 @@
+name: Check the build on GitHub (temporary)
+
+# A one-off rehearsal of fork-release.yml on GitHub's machines. It runs the same steps with a
+# throwaway signing key and placeholder settings, and publishes nothing. This file lives only on
+# the ci-check branch, which is deleted once the rehearsal has passed.
+
+on:
+  push:
+    branches: [ci-check]
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: Rehearse the release build
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      NUVIO_VERSION_NAME: 100.0.0
+      NUVIO_VERSION_CODE: 1000000
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Write a throwaway signing key and placeholder settings
+        run: |
+          keystore_path="${RUNNER_TEMP}/rehearsal.jks"
+          keytool -genkeypair -keystore "${keystore_path}" -storepass rehearsal -alias rehearsal \
+            -keypass rehearsal -dname "CN=Rehearsal" -keyalg RSA -keysize 2048 -validity 2
+          {
+            echo "NUVIO_SUPABASE_URL=https://example.invalid"
+            echo "NUVIO_SUPABASE_ANON_KEY=placeholder"
+            echo "TRAKT_REDIRECT_URI=urn:ietf:wg:oauth:2.0:oob"
+            echo "SIMKL_APP_NAME=nuvio"
+            echo "USE_LOCAL_FFMPEG_DECODER=false"
+            echo "DOVI_NATIVE_ENABLED=true"
+            echo "DOVI_EXTRACTOR_HOOK_READY=true"
+            echo "DOVI_ENABLE_REAL_LINK=true"
+            echo "DOVI_LIBDOVI_PREBUILT_ROOT=DV7/libdovi"
+            echo "NUVIO_RELEASE_KEY_ALIAS=rehearsal"
+            echo "NUVIO_RELEASE_KEY_PASSWORD=rehearsal"
+            echo "NUVIO_RELEASE_STORE_PASSWORD=rehearsal"
+            echo "NUVIO_RELEASE_STORE_FILE=${keystore_path}"
+          } > local.properties
+
+      - name: Fetch and verify the prebuilt native parts
+        run: |
+          python3 native/usenet/scripts/fetch_prebuilts.py
+          python3 native/usenet/scripts/check_prebuilts.py
+
+      - name: Test the updater and the skipping, then build the release APKs
+        run: >
+          ./gradlew
+          :app:testFullReleaseUnitTest
+          --tests 'com.nuvio.tv.updater.*'
+          --tests 'com.nuvio.tv.core.recap.*'
+          --tests 'com.nuvio.tv.ui.screens.player.SubtitleSkipIntervalsTest'
+          :app:assembleFullRelease
+          --stacktrace
+
+      - name: Collect the APKs and read their signature
+        run: |
+          built=app/build/outputs/apk/full/release
+          mkdir -p release-files
+          cp "${built}/app-full-universal-release.apk" release-files/nuvio-skip-universal.apk
+          cp "${built}/app-full-arm64-v8a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-arm64-v8a.apk"
+          cp "${built}/app-full-armeabi-v7a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-armeabi-v7a.apk"
+          ls -la release-files
+
+          apksigner="$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          echo "apksigner: ${apksigner:-not found}"
+          [[ -n "${apksigner}" ]]
+          for apk in release-files/*.apk; do
+            "${apksigner}" verify --print-certs "${apk}" | sed -n 's/^Signer #1 certificate SHA-256 digest: /signed with: /p'
+          done
+          aapt2="$(find "${ANDROID_HOME}/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          "${aapt2}" dump badging release-files/nuvio-skip-universal.apk | grep -E "^package|^application-label:"
+
+      - name: Rehearse the release notes and check the release tool
+        run: |
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v100.0.*' HEAD 2>/dev/null || true)"
+          echo "previous tag: ${previous_tag:-none}"
+          {
+            echo "Automatic build of ${GITHUB_SHA::7}."
+            echo
+            if [[ -n "${previous_tag}" ]]; then
+              git log --no-merges --pretty='- %s' "${previous_tag}..HEAD" | head -n 30
+            else
+              git log -1 --pretty='- %s'
+            fi
+          } > release-notes.md
+          cat release-notes.md
+          gh --version
+          gh release create --help | grep -E -- "--latest|--target|--notes-file"
