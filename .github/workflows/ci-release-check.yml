@@ -1,0 +1,43 @@
+name: Check release publishing on GitHub (temporary)
+
+# A one-off check that this repository lets a workflow create a release and attach a file.
+# It makes a draft (never public, no tag), reads it back and deletes it. This file lives only on
+# the ci-release-check branch, which is deleted once the check has passed.
+
+on:
+  push:
+    branches: [ci-release-check]
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Create, read and delete a draft release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRAFT_TAG: rehearsal-${{ github.run_id }}
+    steps:
+      - name: Create a draft with one small file
+        run: |
+          echo "rehearsal" > rehearsal.txt
+          gh release create "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --title "Rehearsal draft (deleted right away)" \
+            --notes "Temporary draft made by a check. It is never published." rehearsal.txt
+
+      - name: Read it back
+        run: |
+          gh release view "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '"draft=\(.isDraft) files=\([.assets[].name] | join(","))"' | tee result.txt
+          grep -q "draft=true files=rehearsal.txt" result.txt
+
+      - name: Delete the draft
+        if: always()
+        run: |
+          gh release delete "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" --yes || echo "::warning::No draft to delete."
+          if gh release view "$DRAFT_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::The rehearsal draft is still there."
+            exit 1
+          fi
