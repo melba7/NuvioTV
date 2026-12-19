@@ -470,6 +470,8 @@ internal fun PlayerRuntimeController.showStreamSourceIndicator(stream: Stream) {
 }
 
 internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) {
+    // Cheap when nothing changed; picks up a switch to another source of the same episode.
+    if (playerSettingsInitialized) startRecapSkipDetection()
     if (skipIntervals.isEmpty()) {
         if (_uiState.value.activeSkipInterval != null) {
             _uiState.update { it.copy(activeSkipInterval = null, skipIntervalDismissed = false) }
@@ -499,9 +501,13 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
         }
         val segmentType = AutoSkipSegmentType.fromSkipIntervalType(active.type)
         val activeKey = active.autoSkipKey()
+        val skipsByItself = if (active.isFoundFromSubtitles) {
+            recapSkipEnabled
+        } else {
+            segmentType != null && segmentType in autoSkipSegmentTypes
+        }
         if (
-            segmentType != null &&
-            segmentType in autoSkipSegmentTypes &&
+            skipsByItself &&
             activeKey !in autoSkippedIntervalKeys &&
             !isPartyControlLocked
         ) {

@@ -515,6 +515,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             parentalGuideEnabled = settings.parentalGuideEnabled
             autoSkipSegmentTypes = settings.autoSkipSegmentTypes
             playerSettingsInitialized = true
+            startRecapSkipDetection()
 
             // Fetch parental guide on first settings emission (after we know
             // whether the feature is enabled). Subsequent emissions skip this.
@@ -523,14 +524,17 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             }
 
             if (!skipIntroEnabled) {
-                if (skipIntervals.isNotEmpty() || _uiState.value.activeSkipInterval != null) {
-                    skipIntervals = emptyList()
+                // Intervals found from subtitles have their own switch and stay.
+                val activeFromDatabase = _uiState.value.activeSkipInterval?.isFoundFromSubtitles == false
+                if (apiSkipIntervals.isNotEmpty() || chapterSkipIntervals.isNotEmpty() || activeFromDatabase) {
                     apiSkipIntervals = emptyList()
                     chapterSkipIntervals = emptyList()
                     skipChaptersComputedForDuration = 0L
                     skipIntroFetchedKey = null
-                    autoSkippedIntervalKeys.clear()
-                    _uiState.update { it.copy(activeSkipInterval = null, skipIntervalDismissed = true) }
+                    recomputeMergedSkipIntervals()
+                    if (activeFromDatabase) {
+                        _uiState.update { it.copy(activeSkipInterval = null, skipIntervalDismissed = true) }
+                    }
                 }
             } else {
                 if (!wasEnabled || skipIntroFetchedKey == null) {
@@ -735,7 +739,10 @@ private fun PlayerRuntimeController.setApiSkipIntervals(api: List<SkipInterval>)
 /** Recompute the merged skipIntervals from chapters (priority) + API (gap-fill). */
 internal fun PlayerRuntimeController.recomputeMergedSkipIntervals() {
     val isMovie = contentType.equals("movie", ignoreCase = true)
-    val merged = mergeSkipIntervals(apiSkipIntervals, chapterSkipIntervals, isMovie = isMovie)
+    val merged = combineWithSubtitleSkipIntervals(
+        known = mergeSkipIntervals(apiSkipIntervals, chapterSkipIntervals, isMovie = isMovie),
+        fromSubtitles = subtitleSkipIntervals,
+    )
     if (merged == skipIntervals) return
     skipIntervals = merged
 }

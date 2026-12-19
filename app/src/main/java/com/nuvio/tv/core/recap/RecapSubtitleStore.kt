@@ -1,0 +1,86 @@
+package com.nuvio.tv.core.recap
+
+import java.io.File
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+/**
+ * Keeps the subtitle text of episodes that were played, so the recap at the start of the next
+ * episode can be matched against them even when no subtitle file can be downloaded for it.
+ */
+class RecapSubtitleStore(
+    private val directory: File,
+    private val maxFiles: Int = DEFAULT_MAX_FILES,
+) {
+    class Stored(val season: Int, val episode: Int, val text: RecapEpisodeText)
+
+    @Synchronized
+    fun save(showId: String, season: Int, episode: Int, text: RecapEpisodeText) {
+        if (text.spokenLineCount < MIN_LINES_TO_KEEP) return
+        try {
+            val file = fileFor(showId, season, episode)
+            val existing = if (file.exists()) read(file) else null
+            // A partial read must not replace a complete one.
+            if (existing != null && text.spokenLineCount < existing.spokenLineCount * 0.9) return
+            file.parentFile?.mkdirs()
+            val temporary = File(file.parentFile, file.name + ".tmp")
+            GZIPOutputStream(temporary.outputStream()).use { it.write(text.encode().toByteArray(Charsets.UTF_8)) }
+            if (!temporary.renameTo(file)) {
+                file.delete()
+                temporary.renameTo(file)
+            }
+            prune()
+        } catch (_: Exception) {
+            // The store is a convenience; playback never depends on it.
+        }
+    }
+
+    @Synchronized
+    fun load(showId: String, season: Int, episode: Int): RecapEpisodeText? {
+        val file = fileFor(showId, season, episode)
+        if (!file.exists()) return null
+        return read(file)?.also { file.setLastModified(System.currentTimeMillis()) }
+    }
+
+    /** Episodes of the show that come before the given one, nearest first. */
+    @Synchronized
+    fun loadEarlier(showId: String, season: Int, episode: Int, limit: Int): List<Stored> {
+        val files = showDirectory(showId).listFiles() ?: return emptyList()
+        return files
+            .mapNotNull { file -> parseName(file.name)?.let { Triple(it.first, it.second, file) } }
+            .filter { (s, e, _) -> s < season || (s == season && e < episode) }
+            .sortedWith(compareByDescending<Triple<Int, Int, File>> { it.first }.thenByDescending { it.second })
+            .take(limit)
+            .mapNotNull { (s, e, file) -> read(file)?.let { Stored(s, e, it) } }
+    }
+
+    private fun read(file: File): RecapEpisodeText? = try {
+        GZIPInputStream(file.inputStream()).use { RecapEpisodeText.decode(it.readBytes().toString(Charsets.UTF_8)) }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun prune() {
+        val all = directory.listFiles()?.flatMap { it.listFiles()?.toList().orEmpty() } ?: return
+        if (all.size <= maxFiles) return
+        all.sortedBy { it.lastModified() }.take(all.size - maxFiles).forEach { it.delete() }
+    }
+
+    private fun showDirectory(showId: String): File =
+        File(directory, showId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80).ifEmpty { "_" })
+
+    private fun fileFor(showId: String, season: Int, episode: Int): File =
+        File(showDirectory(showId), "s${season}e$episode$SUFFIX")
+
+    private fun parseName(name: String): Pair<Int, Int>? {
+        val match = NAME.matchEntire(name) ?: return null
+        return (match.groupValues[1].toIntOrNull() ?: return null) to (match.groupValues[2].toIntOrNull() ?: return null)
+    }
+
+    private companion object {
+        const val DEFAULT_MAX_FILES = 400
+        const val MIN_LINES_TO_KEEP = 40
+        const val SUFFIX = ".lines.gz"
+        val NAME = Regex("s(\\d+)e(\\d+)\\.lines\\.gz")
+    }
+}

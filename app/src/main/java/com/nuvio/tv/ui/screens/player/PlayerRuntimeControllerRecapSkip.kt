@@ -1,0 +1,159 @@
+package com.nuvio.tv.ui.screens.player
+
+import android.util.Log
+import com.nuvio.tv.core.recap.OkHttpByteRangeSource
+import com.nuvio.tv.core.recap.RecapSegment
+import com.nuvio.tv.core.recap.RecapSegmentKind
+import com.nuvio.tv.core.recap.RecapSkipEngine
+import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.data.repository.SkipInterval
+import com.nuvio.tv.data.repository.segmentCategory
+import com.nuvio.tv.ui.screens.player.autosync.EmbeddedSubtitleTimelineLoader
+import java.net.URI
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Marks skip intervals that were found from subtitle text rather than a database or chapters. */
+internal const val RECAP_SKIP_PROVIDER = "subtitles"
+
+internal const val SKIP_TYPE_PREVIEW = "preview"
+internal const val SKIP_TYPE_REPLAY = "replay"
+
+internal val SkipInterval.isFoundFromSubtitles: Boolean
+    get() = provider == RECAP_SKIP_PROVIDER
+
+internal val PlayerRuntimeController.recapSkipEnabled: Boolean
+    get() = RecapSkipPreferences.isEnabled(context)
+
+/**
+ * Starts looking for recaps and previews in the episode being played. Safe to call often: it only
+ * does work when the episode or the stream has changed.
+ */
+internal fun PlayerRuntimeController.startRecapSkipDetection() {
+    val showId = recapSkipShowId()
+    val season = currentSeason
+    val episode = currentEpisode
+    val url = currentStreamUrl
+    if (!recapSkipEnabled || showId == null || season == null || episode == null || url.isBlank() ||
+        contentType.equals("movie", ignoreCase = true)
+    ) {
+        stopRecapSkipDetection()
+        return
+    }
+    val key = "$showId:$season:$episode|$url"
+    if (key == recapSkipKey) return
+    stopRecapSkipDetection()
+    recapSkipKey = key
+
+    val headers = currentHeaders.toMap()
+    val readable = isReadableInPieces(url)
+    val request = RecapSkipEngine.Request(
+        showId = showId,
+        season = season,
+        episode = episode,
+        video = if (readable) OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers) else null,
+        otherTrackTimelines = {
+            if (!readable) {
+                emptyList()
+            } else {
+                EmbeddedSubtitleTimelineLoader.load(url, headers)?.tracks
+                    ?.filter { it.cues.size >= MIN_TIMELINE_LINES }
+                    ?.map { track -> LongArray(track.cues.size) { track.cues[it].startTimeMs } }
+                    .orEmpty()
+            }
+        },
+        durationMs = { _playbackTimeline.value.duration },
+    )
+    recapSkipJob = scope.launch {
+        try {
+            recapSkipRepository.detect(request) { update ->
+                withContext(Dispatchers.Main.immediate) {
+                    if (recapSkipKey != key) return@withContext
+                    Log.d(
+                        RECAP_SKIP_TAG,
+                        "segments=${update.segments.size} source=${update.source} " +
+                            "complete=${update.complete} earlier=${update.earlierEpisodes}"
+                    )
+                    subtitleSkipIntervals = update.segments.map { it.toSkipInterval() }
+                    recomputeMergedSkipIntervals()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Never let this feature disturb playback.
+            Log.w(RECAP_SKIP_TAG, "Detection stopped: ${error.javaClass.simpleName}")
+        }
+    }
+}
+
+internal fun PlayerRuntimeController.stopRecapSkipDetection() {
+    recapSkipJob?.cancel()
+    recapSkipJob = null
+    recapSkipKey = null
+    if (subtitleSkipIntervals.isNotEmpty()) {
+        subtitleSkipIntervals = emptyList()
+        recomputeMergedSkipIntervals()
+    }
+}
+
+/**
+ * Adds the intervals found from subtitles to the ones from the skip database and chapters. Where
+ * the database already marks the recap, its hand-made timing is used.
+ */
+internal fun combineWithSubtitleSkipIntervals(
+    known: List<SkipInterval>,
+    fromSubtitles: List<SkipInterval>,
+): List<SkipInterval> {
+    if (fromSubtitles.isEmpty()) return known
+    val remaining = known.toMutableList()
+    val added = fromSubtitles.map { found ->
+        if (found.type != "recap") return@map found
+        val same = remaining.firstOrNull {
+            segmentCategory(it.type) == "recap" && it.startTime < found.endTime && found.startTime < it.endTime
+        } ?: return@map found
+        remaining.remove(same)
+        found.copy(startTime = same.startTime, endTime = same.endTime)
+    }
+    return remaining + added
+}
+
+private fun PlayerRuntimeController.recapSkipShowId(): String? {
+    val candidates = listOf(currentVideoId, contentId)
+    for (candidate in candidates) {
+        val id = candidate?.substringBefore(':')?.trim().orEmpty()
+        if (id.startsWith("tt") && id.length > 2) return id
+    }
+    return null
+}
+
+private fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
+    if (isTorrentStream || isServerStream) return false
+    if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return false
+    val path = url.substringBefore('?').lowercase()
+    if (path.endsWith(".m3u8") || path.endsWith(".mpd")) return false
+    // A stream served from this device (for example a torrent being downloaded) would be pulled
+    // out of order by reading pieces of it.
+    val host = try {
+        URI(url).host?.lowercase()
+    } catch (_: Exception) {
+        null
+    } ?: return false
+    return host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "[::1]" && host != "0.0.0.0"
+}
+
+private fun RecapSegment.toSkipInterval(): SkipInterval = SkipInterval(
+    startTime = startMs / 1000.0,
+    endTime = endMs / 1000.0,
+    type = when (kind) {
+        RecapSegmentKind.RECAP -> "recap"
+        RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
+        RecapSegmentKind.REPLAY -> SKIP_TYPE_REPLAY
+    },
+    provider = RECAP_SKIP_PROVIDER,
+)
+
+private const val RECAP_SKIP_TAG = "RecapSkip"
+private const val MIN_TIMELINE_LINES = 40

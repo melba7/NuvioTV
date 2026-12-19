@@ -272,5 +272,7 @@ private fun getSkipLabel(type: String?, targetsPostCredits: Boolean): String = w
         stringResource(if (targetsPostCredits) R.string.skip_to_post_credits else R.string.skip_ending)
     "movie-credits" -> stringResource(if (targetsPostCredits) R.string.skip_to_post_credits else R.string.skip_movie_credits)
     "recap" -> stringResource(R.string.skip_recap)
+    SKIP_TYPE_PREVIEW -> stringResource(R.string.skip_preview)
+    SKIP_TYPE_REPLAY -> stringResource(R.string.skip_replay)
     else -> stringResource(R.string.skip_generic)
 }

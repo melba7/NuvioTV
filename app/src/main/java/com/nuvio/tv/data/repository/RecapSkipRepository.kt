@@ -1,0 +1,160 @@
+package com.nuvio.tv.data.repository
+
+import android.content.Context
+import android.util.Log
+import android.util.LruCache
+import com.nuvio.tv.core.recap.RecapCue
+import com.nuvio.tv.core.recap.RecapSkipEngine
+import com.nuvio.tv.core.recap.RecapSubtitleDownloads
+import com.nuvio.tv.core.recap.RecapSubtitleStore
+import com.nuvio.tv.core.recap.SubtitleCueTextParser
+import com.nuvio.tv.data.remote.api.AddonApi
+import com.nuvio.tv.domain.repository.SubtitleRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.util.concurrent.TimeUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/**
+ * Finds recaps and previews in the episode being played from subtitle text, and supplies the
+ * subtitle files that needs.
+ */
+@Singleton
+class RecapSkipRepository @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val subtitleRepository: SubtitleRepository,
+    private val addonApi: AddonApi,
+    okHttpClient: OkHttpClient,
+) {
+    private val httpClient = okHttpClient.newBuilder()
+        .callTimeout(FILE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+    private val store by lazy { RecapSubtitleStore(File(context.filesDir, "recap_subtitles")) }
+    private val engine by lazy { RecapSkipEngine(store, RecapSubtitleDownloads(::fetchSubtitleFile)) }
+    private val recentFiles = LruCache<String, List<RecapCue>>(RECENT_FILES)
+    private val recentMisses = LruCache<String, Long>(RECENT_MISSES)
+
+    suspend fun detect(request: RecapSkipEngine.Request, emit: suspend (RecapSkipEngine.Update) -> Unit) {
+        // Reading and comparing subtitle text is real work; keep it off the thread that draws the screen.
+        withContext(Dispatchers.Default) { engine.run(request, emit) }
+    }
+
+    private class Candidate(val url: String, val headers: Map<String, String>)
+
+    private suspend fun fetchSubtitleFile(showId: String, season: Int, episode: Int): List<RecapCue>? =
+        withContext(Dispatchers.IO) {
+            val videoId = "$showId:$season:$episode"
+            recentFiles.get(videoId)?.let { return@withContext it }
+            val missedAt = recentMisses.get(videoId)
+            if (missedAt != null && System.currentTimeMillis() - missedAt < MISS_MEMORY_MS) return@withContext null
+
+            // The public subtitle index first: it needs no account and has no download allowance,
+            // so the feature works the same whichever add-ons are installed.
+            var cues = firstUsable(publicIndexCandidates(videoId))
+            if (cues == null) cues = firstUsable(installedAddonCandidates(showId, videoId))
+            if (cues == null) {
+                recentMisses.put(videoId, System.currentTimeMillis())
+            } else {
+                recentFiles.put(videoId, cues)
+            }
+            cues
+        }
+
+    private suspend fun publicIndexCandidates(videoId: String): List<Candidate> {
+        if (!videoId.startsWith("tt")) return emptyList()
+        val url = "$PUBLIC_INDEX/subtitles/series/${videoId.replace(":", "%3A")}.json"
+        return quietly {
+            withTimeoutOrNull(INDEX_TIMEOUT_MS) { addonApi.getSubtitles(url) }
+                ?.takeIf { it.isSuccessful }
+                ?.body()?.subtitles
+                ?.filter { isEnglish(it.lang ?: it.language) && !it.url.isNullOrBlank() }
+                ?.map { Candidate(it.url!!, it.headers.orEmpty()) }
+        }.orEmpty()
+    }
+
+    private suspend fun installedAddonCandidates(showId: String, videoId: String): List<Candidate> =
+        quietly {
+            withTimeoutOrNull(ADDONS_TIMEOUT_MS) {
+                subtitleRepository.getSubtitles(type = "series", id = showId, videoId = videoId)
+            }
+                ?.filter { isEnglish(it.lang) && it.url.startsWith("http", ignoreCase = true) }
+                ?.map { Candidate(it.url, it.headers.orEmpty()) }
+        }.orEmpty()
+
+    private suspend fun firstUsable(candidates: List<Candidate>): List<RecapCue>? {
+        for (candidate in candidates.distinctBy { it.url }.take(MAX_FILES_TRIED)) {
+            val text = quietly { download(candidate) } ?: continue
+            val cues = SubtitleCueTextParser.parse(text)
+            if (cues.size >= MIN_USABLE_LINES) return cues
+        }
+        return null
+    }
+
+    private fun download(candidate: Candidate): String? {
+        val builder = Request.Builder().url(candidate.url)
+        for ((name, value) in candidate.headers) builder.header(name, value)
+        httpClient.newCall(builder.build()).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val input = response.body?.byteStream() ?: return null
+            val buffer = ByteArray(MAX_FILE_BYTES + 1)
+            var filled = 0
+            while (filled < buffer.size) {
+                val count = input.read(buffer, filled, buffer.size - filled)
+                if (count < 0) break
+                filled += count
+            }
+            if (filled == 0 || filled > MAX_FILE_BYTES) return null
+            // Archives and other binary answers are of no use here.
+            if (filled > 2 && buffer[0] == 'P'.code.toByte() && buffer[1] == 'K'.code.toByte()) return null
+            return decode(buffer, filled)
+        }
+    }
+
+    private fun decode(bytes: ByteArray, length: Int): String = try {
+        Charsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT)
+            .decode(ByteBuffer.wrap(bytes, 0, length))
+            .toString()
+    } catch (_: CharacterCodingException) {
+        String(bytes, 0, length, Charsets.ISO_8859_1)
+    }
+
+    private fun isEnglish(language: String?): Boolean {
+        val code = language?.trim()?.lowercase() ?: return false
+        return code == "en" || code == "eng" || code == "english" || code.startsWith("en-") || code.startsWith("en_")
+    }
+
+    private suspend fun <T> quietly(block: suspend () -> T): T? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.d(TAG, "Subtitle lookup failed: ${error.javaClass.simpleName}")
+        null
+    }
+
+    private companion object {
+        const val TAG = "RecapSkip"
+        const val PUBLIC_INDEX = "https://opensubtitles-v3.strem.io"
+        const val INDEX_TIMEOUT_MS = 10_000L
+        const val ADDONS_TIMEOUT_MS = 15_000L
+        const val FILE_TIMEOUT_SECONDS = 15L
+        const val MAX_FILE_BYTES = 3 * 1024 * 1024
+        const val MAX_FILES_TRIED = 3
+        const val MIN_USABLE_LINES = 100
+        const val RECENT_FILES = 8
+        const val RECENT_MISSES = 64
+        const val MISS_MEMORY_MS = 10 * 60_000L
+    }
+}

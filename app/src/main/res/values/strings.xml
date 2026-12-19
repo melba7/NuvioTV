@@ -796,6 +796,8 @@
     <string name="playback_pause_overlay_sub">Show details overlay after 5 seconds while paused.</string>
     <string name="playback_show_clock_sub">Show current time and end time while controls are visible.</string>
     <string name="playback_osd_clock">OSD Clock</string>
+    <string name="playback_recap_skip">Skip Recaps and Previews</string>
+    <string name="playback_recap_skip_sub">Find the \"previously on\" recap and the previews before each break from the subtitles, and skip them automatically.</string>
     <string name="playback_skip_intro">Skip Intro</string>
     <string name="playback_skip_intro_sub">Use introdb.app to detect intros and recaps.</string>
     <string name="playback_parental_guide">Content Warnings</string>
@@ -2194,6 +2196,8 @@
     <string name="skip_intro">Skip Intro</string>
     <string name="skip_ending">Skip Ending</string>
     <string name="skip_recap">Skip Recap</string>
+    <string name="skip_preview">Skip Preview</string>
+    <string name="skip_replay">Skip Replay</string>
     <string name="skip_generic">Skip</string>
     <string name="display_mode_refresh">Refresh</string>
     <string name="display_mode_resolution">Resolution</string>

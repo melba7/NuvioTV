@@ -1,0 +1,209 @@
+package com.nuvio.tv.core.recap
+
+import java.util.TreeMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Downloads a subtitle file for an episode from the subtitle add-ons. */
+fun interface RecapSubtitleDownloads {
+    suspend fun fetch(showId: String, season: Int, episode: Int): List<RecapCue>?
+}
+
+/**
+ * Works out which parts of the episode being played are recap, preview or replay.
+ *
+ * The words come from one of three places, best first:
+ *  1. a downloaded subtitle file whose lines were moved onto the timing of the subtitle track
+ *     inside the video (cheap, and exactly in step with the picture);
+ *  2. the subtitle track inside the video, read line by line (in step, but many small reads);
+ *  3. a downloaded subtitle file as it is, when the video has no subtitle track to check against.
+ *
+ * Earlier episodes come from what was saved when they were played, topped up with downloads.
+ */
+class RecapSkipEngine(
+    private val store: RecapSubtitleStore,
+    private val downloads: RecapSubtitleDownloads,
+) {
+    class Request(
+        val showId: String,
+        val season: Int,
+        val episode: Int,
+        /** The video file, when it can be read in pieces; null for streams that cannot. */
+        val video: ByteRangeSource?,
+        /** Line start times of the video's subtitle tracks when [video] is not a Matroska file. */
+        val otherTrackTimelines: suspend () -> List<LongArray> = { emptyList() },
+        /** Length of the video, or 0 when not known yet. */
+        val durationMs: () -> Long = { 0L },
+        val options: RecapDetector.Options = RecapDetector.Options(),
+    )
+
+    enum class TextSource { DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD }
+
+    class Update(
+        val segments: List<RecapSegment>,
+        val source: TextSource,
+        /** False while the video's own subtitles are still being read. */
+        val complete: Boolean,
+        val earlierEpisodes: Int,
+    )
+
+    suspend fun run(request: Request, emit: suspend (Update) -> Unit) = coroutineScope {
+        val earlier = TreeMap<Long, RecapEpisodeText>()
+        val lock = Mutex()
+        var current: RecapEpisodeText? = null
+        var source = TextSource.DOWNLOAD
+        var complete = false
+
+        // Detection and delivery happen under one lock so results always arrive in order.
+        suspend fun publish() {
+            lock.withLock {
+                val text = current ?: return
+                val others = earlier.values.toList()
+                val segments = withContext(Dispatchers.Default) {
+                    RecapDetector.detect(text, others, request.options)
+                }
+                emit(Update(segments, source, complete, others.size))
+            }
+        }
+
+        withContext(Dispatchers.IO) {
+            store.loadEarlier(request.showId, request.season, request.episode, MAX_EARLIER_EPISODES)
+        }.forEach { earlier[episodeKey(it.season, it.episode)] = it.text }
+
+        // Top up missing earlier episodes of this season from downloads, nearest first.
+        val topUp = launch {
+            var episode = request.episode - 1
+            var fetched = 0
+            while (episode >= 1 && fetched < MAX_EARLIER_DOWNLOADS && request.episode - episode <= MAX_EARLIER_EPISODES) {
+                val key = episodeKey(request.season, episode)
+                val known = lock.withLock { earlier.containsKey(key) }
+                if (!known) {
+                    val cues = quietly { downloads.fetch(request.showId, request.season, episode) }
+                    if (cues != null && cues.size >= MIN_FILE_LINES) {
+                        val text = RecapEpisodeText.from(cues)
+                        withContext(Dispatchers.IO) { store.save(request.showId, request.season, episode, text) }
+                        lock.withLock { earlier[key] = text }
+                        fetched++
+                        publish()
+                    }
+                }
+                episode--
+            }
+        }
+
+        val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
+        val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
+        val opened = async {
+            reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
+        }
+
+        val file = download.await()?.takeIf { it.size >= MIN_FILE_LINES }
+        val matroska = opened.await()
+        val track = if (matroska && reader != null) MatroskaSubtitleTextReader.chooseTrack(reader.tracks) else null
+        val timelines: List<LongArray> = when {
+            matroska && reader != null ->
+                reader.tracks.filter { it.lineCount >= MIN_FILE_LINES }.map { it.startsMs() }
+            else -> quietly { request.otherTrackTimelines() }.orEmpty()
+        }
+
+        suspend fun finish(text: RecapEpisodeText) {
+            withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
+            topUp.join()
+        }
+
+        // 1. The downloaded file, moved onto the timing of the video's own subtitle track.
+        if (file != null && timelines.isNotEmpty()) {
+            val fitted = withContext(Dispatchers.Default) {
+                timelines.mapNotNull { SubtitleTimingTransfer.retime(file, it) }.maxByOrNull { it.matchedShare }
+            }
+            if (fitted != null) {
+                val text = RecapEpisodeText.from(fitted.cues)
+                lock.withLock {
+                    current = text
+                    source = TextSource.DOWNLOAD_ON_VIDEO_TIMING
+                    complete = true
+                }
+                publish()
+                finish(text)
+                return@coroutineScope
+            }
+        }
+
+        // 2. The video's own subtitle track, read in stretches so the opening is ready first.
+        if (reader != null && track != null && reader.canRead(track)) {
+            val lines = ArrayList<RecapCue>()
+            val lastStart = track.startsMs().lastOrNull() ?: 0L
+            var from = 0L
+            var failed = false
+            while (from <= lastStart) {
+                val until = from + if (from == 0L) FIRST_STRETCH_MS else STRETCH_MS
+                val expected = track.startsMs().count { it in from until until }
+                val part = quietly { reader.readLines(track, from, until) }.orEmpty()
+                if (expected >= 8 && part.size * 2 < expected) {
+                    failed = true
+                    break
+                }
+                lines.addAll(part)
+                from = until
+                val text = RecapEpisodeText.from(lines)
+                lock.withLock {
+                    current = text
+                    source = TextSource.VIDEO_TRACK
+                    complete = from > lastStart
+                }
+                publish()
+            }
+            if (!failed && lines.size >= MIN_FILE_LINES) {
+                finish(RecapEpisodeText.from(lines))
+                return@coroutineScope
+            }
+        }
+
+        // 3. The downloaded file as it is. Only when it plausibly belongs to this video.
+        if (file != null && lock.withLock { current == null } && fitsVideoLength(file, request.durationMs())) {
+            val text = RecapEpisodeText.from(file)
+            lock.withLock {
+                current = text
+                source = TextSource.DOWNLOAD
+                complete = true
+            }
+            publish()
+            finish(text)
+            return@coroutineScope
+        }
+        topUp.join()
+    }
+
+    private fun fitsVideoLength(file: List<RecapCue>, durationMs: Long): Boolean {
+        if (durationMs <= 0L) return true
+        val lastLine = file.last().endMs
+        return lastLine <= durationMs + LENGTH_SLACK_MS && lastLine >= durationMs * 6 / 10
+    }
+
+    private suspend fun <T> quietly(block: suspend () -> T): T? = try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun episodeKey(season: Int, episode: Int): Long = season.toLong() * 100_000L + episode
+
+    private companion object {
+        const val MAX_EARLIER_EPISODES = 6
+        const val MAX_EARLIER_DOWNLOADS = 4
+        const val MIN_FILE_LINES = 40
+        const val OPEN_TIMEOUT_MS = 8_000L
+        const val FIRST_STRETCH_MS = 5 * 60_000L
+        const val STRETCH_MS = 8 * 60_000L
+        const val LENGTH_SLACK_MS = 45_000L
+    }
+}

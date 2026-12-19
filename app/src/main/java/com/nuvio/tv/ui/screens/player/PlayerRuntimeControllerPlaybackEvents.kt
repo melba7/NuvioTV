@@ -219,7 +219,8 @@ internal fun PlayerRuntimeController.skipInterval(interval: SkipInterval): Boole
     } else {
         (targetTime * 1000).toLong()
     }
-    val seekParameters = if (postCredits != null || interval.type == "movie-credits") {
+    // Subtitle-found intervals end just before the next spoken line, so land exactly there.
+    val seekParameters = if (postCredits != null || interval.type == "movie-credits" || interval.isFoundFromSubtitles) {
         SeekParameters.EXACT
     } else SeekParameters.NEXT_SYNC
     val requested = seekMs.coerceAtMost(duration)

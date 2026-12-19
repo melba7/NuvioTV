@@ -1,0 +1,126 @@
+package com.nuvio.tv.core.recap
+
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+
+/**
+ * Reads small pieces of the video being played over HTTP. It gives up for good after repeated
+ * failures or once it has asked often enough, so it can never get in the way of playback.
+ */
+class OkHttpByteRangeSource(
+    client: OkHttpClient,
+    private val url: String,
+    private val headers: Map<String, String>,
+    private val maxRequests: Int = DEFAULT_MAX_REQUESTS,
+) : ByteRangeSource {
+    private val client = client.newBuilder()
+        .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+    private val requests = AtomicInteger()
+    private val failuresInARow = AtomicInteger()
+
+    @Volatile
+    private var closed = false
+
+    /** Where the link led after redirects; asking there directly halves the work per read. */
+    @Volatile
+    private var resolvedUrl: String? = null
+
+    override suspend fun read(start: Long, length: Int): ByteArray? {
+        if (closed || length <= 0 || start < 0) return null
+        val direct = resolvedUrl
+        if (direct != null) {
+            readFrom(direct, start, length)?.let { return it }
+            // The direct address may have expired; go back to the original link.
+            resolvedUrl = null
+            if (closed) return null
+        }
+        return readFrom(url, start, length)
+    }
+
+    private suspend fun readFrom(address: String, start: Long, length: Int): ByteArray? {
+        if (requests.incrementAndGet() > maxRequests) {
+            closed = true
+            return null
+        }
+        val builder = Request.Builder()
+            .url(address)
+            .header("Range", "bytes=$start-${start + length - 1}")
+            .header("Accept-Encoding", "identity")
+        for ((name, value) in headers) {
+            if (SKIPPED_HEADERS.none { it.equals(name, ignoreCase = true) }) builder.header(name, value)
+        }
+        val request = try {
+            builder.build()
+        } catch (_: IllegalArgumentException) {
+            closed = true
+            return null
+        }
+        val bytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
+            val call = client.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use { answer ->
+                            readBody(answer, start, length)?.also {
+                                val finalUrl = answer.request.url.toString()
+                                if (finalUrl != address) resolvedUrl = finalUrl
+                            }
+                        }
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (continuation.isActive) continuation.resume(result)
+                }
+            })
+        }
+        if (bytes == null) {
+            if (failuresInARow.incrementAndGet() >= MAX_FAILURES_IN_A_ROW) closed = true
+        } else {
+            failuresInARow.set(0)
+        }
+        return bytes
+    }
+
+    private fun readBody(response: Response, start: Long, length: Int): ByteArray? {
+        when (response.code) {
+            206 -> Unit
+            // A server that ignores the range sends the whole file; only its beginning is usable.
+            200 -> if (start != 0L) {
+                closed = true
+                return null
+            }
+            else -> return null
+        }
+        val input = response.body?.byteStream() ?: return null
+        val buffer = ByteArray(length)
+        var filled = 0
+        while (filled < length) {
+            val count = input.read(buffer, filled, length - filled)
+            if (count < 0) break
+            filled += count
+        }
+        if (filled == 0) return null
+        return if (filled == length) buffer else buffer.copyOf(filled)
+    }
+
+    private companion object {
+        const val DEFAULT_MAX_REQUESTS = 4_000
+        const val MAX_FAILURES_IN_A_ROW = 6
+        const val CALL_TIMEOUT_SECONDS = 12L
+        val SKIPPED_HEADERS = listOf("Range", "Accept-Encoding", "Content-Length", "Host")
+    }
+}

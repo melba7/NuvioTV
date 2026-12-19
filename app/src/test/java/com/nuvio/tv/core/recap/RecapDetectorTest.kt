@@ -1,0 +1,173 @@
+package com.nuvio.tv.core.recap
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecapDetectorTest {
+
+    @Test
+    fun `opening recap built from two earlier episodes is found and ends before new material`() {
+        val script = RecapTestScript(1)
+        val first = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val second = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+
+        val third = RecapTestEpisode()
+        third.say("Previously on the show")
+        val fromSecond = listOf(100, 101, 102, 180, 181, 250, 251, 252).map { second.cues[it].text }
+        val fromFirst = listOf(40, 41, 42, 200, 201, 202).map { first.cues[it].text }
+        val recapLines = third.montage(fromFirst + fromSecond)
+        third.silence(6_000)
+        val newLines = third.sayAll(script.sentences(300))
+
+        val segments = RecapDetector.detect(third.text(), listOf(first.text(), second.text()))
+        val recap = segments.single { it.kind == RecapSegmentKind.RECAP }
+
+        assertEquals(0L, recap.startMs)
+        assertTrue("ends after the last recap line", recap.endMs >= recapLines.last().endMs)
+        assertTrue("ends before the first new line", recap.endMs <= newLines.first().startMs)
+        assertEquals(listOf(RecapSegmentKind.RECAP), segments.map { it.kind })
+    }
+
+    @Test
+    fun `recap is still found when the earlier lines were transcribed slightly differently`() {
+        val script = RecapTestScript(2)
+        val earlierLines = script.sentences(300)
+        val earlier = RecapTestEpisode().apply { sayAll(earlierLines) }
+
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        // Drop one word from every recap line, as a second transcriber might.
+        val recapLines = current.montage((120..135).map { earlierLines[it].split(" ").drop(1).joinToString(" ") })
+        current.silence(5_000)
+        val newLines = current.sayAll(script.sentences(200))
+
+        val recap = RecapDetector.detect(current.text(), listOf(earlier.text()))
+            .single { it.kind == RecapSegmentKind.RECAP }
+        assertTrue(recap.endMs >= recapLines.last().endMs)
+        assertTrue(recap.endMs <= newLines.first().startMs)
+    }
+
+    @Test
+    fun `no recap is reported without earlier episodes to compare with`() {
+        val script = RecapTestScript(3)
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        current.montage(script.sentences(12))
+        current.silence(6_000)
+        current.sayAll(script.sentences(200))
+
+        assertTrue(RecapDetector.detect(current.text(), emptyList()).none { it.kind == RecapSegmentKind.RECAP })
+    }
+
+    @Test
+    fun `an episode that does not start with a recap keeps its opening`() {
+        val script = RecapTestScript(4)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+
+        assertTrue(RecapDetector.detect(current.text(), listOf(earlier.text())).isEmpty())
+    }
+
+    @Test
+    fun `preview before a break is found and the real scenes are left alone`() {
+        val script = RecapTestScript(5)
+        val sceneTwo = script.sentences(60)
+        val sceneThree = script.sentences(60)
+
+        val episode = RecapTestEpisode()
+        val sceneOne = episode.sayAll(script.sentences(150))
+        episode.silence(2_000)
+        val preview = episode.montage(sceneTwo.subList(10, 13) + sceneThree.subList(30, 33))
+        episode.silence(4_000)
+        val afterBreak = episode.sayAll(script.sentences(20))
+        val realTwo = episode.sayAll(sceneTwo)
+        episode.sayAll(script.sentences(40))
+        val realThree = episode.sayAll(sceneThree)
+        episode.sayAll(script.sentences(40))
+
+        val segments = RecapDetector.detect(episode.text(), emptyList())
+        val found = segments.single()
+
+        assertEquals(RecapSegmentKind.PREVIEW, found.kind)
+        assertTrue("starts after the scene before it", found.startMs >= sceneOne.last().endMs)
+        assertTrue("covers the first preview line", found.startMs <= preview.first().startMs)
+        assertTrue("covers the last preview line", found.endMs >= preview.last().endMs)
+        assertTrue("stops before the next act", found.endMs <= afterBreak.first().startMs)
+        for (line in realTwo + realThree) {
+            assertTrue("real scene is untouched", line.endMs <= found.startMs || line.startMs >= found.endMs)
+        }
+    }
+
+    @Test
+    fun `scene that is quoted again later is never skipped`() {
+        val script = RecapTestScript(6)
+        val episode = RecapTestEpisode()
+        episode.sayAll(script.sentences(80))
+        // A real scene: the lines that get quoted later are mixed with lines said only once.
+        val quoted = script.sentences(4)
+        val scene = ArrayList<RecapCue>()
+        for (line in quoted) {
+            scene.add(episode.say(line, pauseAfterMs = 1_500))
+            scene.addAll(episode.sayAll(script.sentences(2), pauseAfterMs = 1_500))
+        }
+        episode.sayAll(script.sentences(120))
+        episode.silence(3_000)
+        val flashback = episode.montage(quoted)
+        episode.silence(3_000)
+        episode.sayAll(script.sentences(80))
+
+        val segments = RecapDetector.detect(episode.text(), emptyList())
+
+        for (segment in segments) {
+            for (line in scene) {
+                assertTrue("real scene is untouched", line.endMs <= segment.startMs || line.startMs >= segment.endMs)
+            }
+        }
+        val replay = segments.singleOrNull()
+        assertNotNull("the later copy is the one to skip", replay)
+        assertEquals(RecapSegmentKind.REPLAY, replay!!.kind)
+        assertTrue(replay.startMs <= flashback.first().startMs && replay.endMs >= flashback.last().endMs)
+    }
+
+    @Test
+    fun `everyday phrases that happen to repeat are not treated as previews`() {
+        val script = RecapTestScript(7)
+        val episode = RecapTestEpisode()
+        repeat(12) {
+            episode.sayAll(script.sentences(25))
+            episode.say("oh my god")
+            episode.say("i do not know what to do")
+        }
+        assertTrue(RecapDetector.detect(episode.text(), emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `sound descriptions and speaker labels do not count as words`() {
+        assertTrue(RecapText.words("[dramatic music]").isEmpty())
+        assertTrue(RecapText.words("\u266A la la la \u266A").isEmpty())
+        assertEquals(listOf("i", "am", "going", "to", "be", "late"), RecapText.words("ANNA: I'm gonna be late!"))
+        assertEquals(listOf("you", "are", "here"), RecapText.words("<i>Uh, you're here.</i>"))
+        assertTrue(RecapText.marksUnheardSpeech("[speaking Spanish]"))
+        assertTrue(!RecapText.marksUnheardSpeech("[door slams]"))
+    }
+
+    @Test
+    fun `episode text survives being saved and loaded`() {
+        val script = RecapTestScript(8)
+        val episode = RecapTestEpisode().apply {
+            sayAll(script.sentences(30))
+            say("[applause]")
+            say("Captions by someone")
+        }
+        val original = episode.text()
+        val restored = RecapEpisodeText.decode(original.encode())
+
+        assertNotNull(restored)
+        assertEquals(original.lineCount, restored!!.lineCount)
+        assertEquals(original.encode(), restored.encode())
+        assertNull(RecapEpisodeText.decode("something else"))
+    }
+}

@@ -84,6 +84,7 @@ class PlayerRuntimeController(
     internal val addonEventDispatcher: AddonEventDispatcher,
     internal val traktEpisodeMappingService: TraktEpisodeMappingService,
     internal val skipIntroRepository: SkipIntroRepository,
+    internal val recapSkipRepository: com.nuvio.tv.data.repository.RecapSkipRepository,
     internal val playerSettingsDataStore: PlayerSettingsDataStore,
     internal val deviceLocalPlayerPreferences: DeviceLocalPlayerPreferences,
     internal val streamLinkCacheDataStore: StreamLinkCacheDataStore,
@@ -593,6 +594,10 @@ class PlayerRuntimeController(
     internal var skipIntervals: List<SkipInterval> = emptyList()
     internal var chapterSkipIntervals: List<SkipInterval> = emptyList()
     internal var apiSkipIntervals: List<SkipInterval> = emptyList()
+    /** Recaps and previews found from subtitle text for the stream being played. */
+    internal var subtitleSkipIntervals: List<SkipInterval> = emptyList()
+    internal var recapSkipJob: Job? = null
+    internal var recapSkipKey: String? = null
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()
     internal var skipChaptersComputedForDuration: Long = 0L
     internal var skipIntroEnabled: Boolean = true

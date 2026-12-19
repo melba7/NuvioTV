@@ -1835,9 +1835,11 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     skipIntroFetchedKey = null
     lastActiveSkipType = null
     autoSkippedIntervalKeys.clear()
+    stopRecapSkipDetection()
 
     fetchParentalGuide(contentId, contentType, currentSeason, currentEpisode)
     fetchSkipIntervals(contentId, currentSeason, currentEpisode)
+    if (playerSettingsInitialized) startRecapSkipDetection()
 
     queuePlaybackRawEventLine(
         "LINK_SELECTED: source=in_player_source host=${playbackUrl.safeStreamTraceHost()} " +
@@ -1957,9 +1959,11 @@ private fun PlayerRuntimeController.switchToEpisodeStreamCommon(
     skipIntroFetchedKey = null
     lastActiveSkipType = null
     autoSkippedIntervalKeys.clear()
+    stopRecapSkipDetection()
 
     fetchParentalGuide(contentId, contentType, currentSeason, currentEpisode)
     fetchSkipIntervals(contentId, currentSeason, currentEpisode)
+    if (playerSettingsInitialized) startRecapSkipDetection()
 }
 
 internal fun PlayerRuntimeController.showEpisodeStreamPicker(video: Video, forceRefresh: Boolean = true) {
