@@ -222,4 +222,51 @@ class RecapSubtitleSourcesTest {
 
         assertEquals(RecapSkipEngine.TextSource.DOWNLOAD, updates.single().source)
     }
+
+    @Test
+    fun `a download that does not fit the video's own subtitle timing is not used`() = runBlocking {
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val script = RecapTestScript(12)
+        val random = java.util.Random(9)
+        val otherCut = RecapTestEpisode().apply {
+            repeat(900) { say(script.sentence(), pauseAfterMs = 300L + random.nextInt(2_500)) }
+        }
+        val engine = RecapSkipEngine(store) { _, _, episode -> if (episode == 5) otherCut.cues else null }
+        val ownTrack = longEpisode()
+        val updates = ArrayList<RecapSkipEngine.Update>()
+
+        // The video's subtitles cannot be read as text here (as with picture subtitles), but their
+        // timing is known, and it shows the download belongs to a different cut.
+        engine.run(
+            RecapSkipEngine.Request(
+                "tt0000001", 1, 5, video = null,
+                otherTrackTimelines = { listOf(LongArray(ownTrack.size) { ownTrack[it].startMs }) },
+            )
+        ) { updates.add(it) }
+
+        assertTrue("nothing is skipped on times that belong to another cut", updates.isEmpty())
+        assertNull(store.load("tt0000001", 1, 5))
+    }
+
+    @Test
+    fun `a slow download does not hold up the video's own subtitles`() = runBlocking {
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store, downloadPatienceMs = 50) { _, _, episode ->
+            if (episode == 5) {
+                kotlinx.coroutines.delay(30_000)
+                sampleCues
+            } else {
+                null
+            }
+        }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        val startedAt = System.nanoTime()
+
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(resource("sample-subtitles.mkv")))) { updates.add(it) }
+
+        val tookMs = (System.nanoTime() - startedAt) / 1_000_000
+        assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
+        assertTrue(updates.last().complete)
+        assertTrue("did not wait for the download ($tookMs ms)", tookMs < 10_000)
+    }
 }

@@ -29,6 +29,8 @@ fun interface RecapSubtitleDownloads {
  */
 class RecapSkipEngine(
     private val store: RecapSubtitleStore,
+    /** How long the video's own subtitles wait for the download before going ahead without it. */
+    private val downloadPatienceMs: Long = DOWNLOAD_PATIENCE_MS,
     private val downloads: RecapSubtitleDownloads,
 ) {
     class Request(
@@ -104,9 +106,12 @@ class RecapSkipEngine(
             reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
         }
 
-        val file = download.await()?.takeIf { it.size >= MIN_FILE_LINES }
         val matroska = opened.await()
         val track = if (matroska && reader != null) MatroskaSubtitleTextReader.chooseTrack(reader.tracks) else null
+        val trackReadable = reader != null && track != null && reader.canRead(track)
+        // When the video's own subtitles can be read, a slow download does not hold them up.
+        val file = (if (trackReadable) withTimeoutOrNull(downloadPatienceMs) { download.await() } else download.await())
+            ?.takeIf { it.size >= MIN_FILE_LINES }
         val timelines: List<LongArray> = when {
             matroska && reader != null ->
                 reader.tracks.filter { it.lineCount >= MIN_FILE_LINES }.map { it.startsMs() }
@@ -114,30 +119,46 @@ class RecapSkipEngine(
         }
 
         suspend fun finish(text: RecapEpisodeText) {
+            // A download still on its way is no longer needed.
+            download.cancel()
             withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
             topUp.join()
         }
 
-        // 1. The downloaded file, moved onto the timing of the video's own subtitle track.
-        if (file != null && timelines.isNotEmpty()) {
-            val fitted = withContext(Dispatchers.Default) {
-                timelines.mapNotNull { SubtitleTimingTransfer.retime(file, it) }.maxByOrNull { it.matchedShare }
+        /**
+         * Uses a downloaded file. With a subtitle track in the video to check against, the file is
+         * taken only if its lines can be moved onto that track's timing: a file that does not fit
+         * was made for another cut of the episode, and its times would skip the wrong parts.
+         */
+        suspend fun adoptDownload(cues: List<RecapCue>): Boolean {
+            val text: RecapEpisodeText
+            val from: TextSource
+            if (timelines.isNotEmpty()) {
+                val fitted = withContext(Dispatchers.Default) {
+                    timelines.mapNotNull { SubtitleTimingTransfer.retime(cues, it) }.maxByOrNull { it.matchedShare }
+                } ?: return false
+                text = RecapEpisodeText.from(fitted.cues)
+                from = TextSource.DOWNLOAD_ON_VIDEO_TIMING
+            } else {
+                if (!fitsVideoLength(cues, request.durationMs())) return false
+                text = RecapEpisodeText.from(cues)
+                from = TextSource.DOWNLOAD
             }
-            if (fitted != null) {
-                val text = RecapEpisodeText.from(fitted.cues)
-                lock.withLock {
-                    current = text
-                    source = TextSource.DOWNLOAD_ON_VIDEO_TIMING
-                    complete = true
-                }
-                publish()
-                finish(text)
-                return@coroutineScope
+            lock.withLock {
+                current = text
+                source = from
+                complete = true
             }
+            publish()
+            finish(text)
+            return true
         }
 
+        // 1. The downloaded file, moved onto the timing of the video's own subtitle track.
+        if (file != null && timelines.isNotEmpty() && adoptDownload(file)) return@coroutineScope
+
         // 2. The video's own subtitle track, read in stretches so the opening is ready first.
-        if (reader != null && track != null && reader.canRead(track)) {
+        if (reader != null && track != null && trackReadable) {
             val lines = ArrayList<RecapCue>()
             val lastStart = track.startsMs().lastOrNull() ?: 0L
             var from = 0L
@@ -166,18 +187,12 @@ class RecapSkipEngine(
             }
         }
 
-        // 3. The downloaded file as it is. Only when it plausibly belongs to this video.
-        if (file != null && lock.withLock { current == null } && fitsVideoLength(file, request.durationMs())) {
-            val text = RecapEpisodeText.from(file)
-            lock.withLock {
-                current = text
-                source = TextSource.DOWNLOAD
-                complete = true
-            }
-            publish()
-            finish(text)
-            return@coroutineScope
-        }
+        // 3. The downloaded file when the video's own subtitles gave nothing usable: as it is when
+        //    the video has no subtitle track to check it against, or once a slow download arrives.
+        val late = file ?: download.await()?.takeIf { it.size >= MIN_FILE_LINES }
+        val untried = file == null || timelines.isEmpty()
+        val haveText = lock.withLock { (current?.lineCount ?: 0) >= MIN_FILE_LINES }
+        if (late != null && untried && !haveText && adoptDownload(late)) return@coroutineScope
         topUp.join()
     }
 
@@ -202,6 +217,7 @@ class RecapSkipEngine(
         const val MAX_EARLIER_DOWNLOADS = 4
         const val MIN_FILE_LINES = 40
         const val OPEN_TIMEOUT_MS = 8_000L
+        const val DOWNLOAD_PATIENCE_MS = 6_000L
         const val FIRST_STRETCH_MS = 5 * 60_000L
         const val STRETCH_MS = 8 * 60_000L
         const val LENGTH_SLACK_MS = 45_000L

@@ -40,7 +40,7 @@ class RecapSkipRepository @Inject constructor(
         .callTimeout(FILE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
     private val store by lazy { RecapSubtitleStore(File(context.filesDir, "recap_subtitles")) }
-    private val engine by lazy { RecapSkipEngine(store, RecapSubtitleDownloads(::fetchSubtitleFile)) }
+    private val engine by lazy { RecapSkipEngine(store, downloads = RecapSubtitleDownloads(::fetchSubtitleFile)) }
     private val recentFiles = LruCache<String, List<RecapCue>>(RECENT_FILES)
     private val recentMisses = LruCache<String, Long>(RECENT_MISSES)
 
