@@ -82,8 +82,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: Exception) {
-            // Never let this feature disturb playback.
+        } catch (error: Throwable) {
+            // Never let this feature disturb playback, not even when memory runs short.
             Log.w(RECAP_SKIP_TAG, "Detection stopped: ${error.javaClass.simpleName}")
         }
     }

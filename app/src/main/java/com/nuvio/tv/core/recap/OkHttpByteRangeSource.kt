@@ -80,7 +80,9 @@ class OkHttpByteRangeSource(
                                 if (finalUrl != address) resolvedUrl = finalUrl
                             }
                         }
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
+                        // This runs on a network thread, where anything thrown, even running
+                        // out of memory on a large read, would close the app.
                         null
                     }
                     if (continuation.isActive) continuation.resume(result)
