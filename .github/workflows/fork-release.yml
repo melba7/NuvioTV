@@ -1,0 +1,203 @@
+name: Build and release this fork
+
+# Every push to dev builds the app, signs it with this fork's own key and publishes it as a
+# release. The app's built-in updater watches this repository's releases, so the newest build
+# reaches the TV by itself.
+#
+# Versions come from this workflow's run number: 100.0.<run>, tag v100.0.<run>, version code
+# 1000000 + <run>. The run number belongs to this file, so do not rename or replace the file:
+# the numbers would start again at 1 and the app would treat every new build as older.
+#
+# Two repository secrets are needed (Settings > Secrets and variables > Actions):
+#   NUVIO_RELEASE_KEYSTORE_BASE64  the signing key file, base64 encoded
+#   LOCAL_PROPERTIES_BASE64        the build settings (sign-in addresses, key alias and
+#                                  passwords) in local.properties form, base64 encoded
+#
+# Optional secrets, each holding one plain value, switch on the extras that need a key of your
+# own: TMDB_API_KEY, TRAKT_CLIENT_ID, TRAKT_CLIENT_SECRET, SIMKL_CLIENT_ID, MDBLIST_CLIENT_ID,
+# PREMIUMIZE_CLIENT_ID.
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish
+    # A manual run from another branch must not publish over the dev builds.
+    if: github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEYSTORE_BASE64: ${{ secrets.NUVIO_RELEASE_KEYSTORE_BASE64 }}
+      LOCAL_PROPERTIES_BASE64: ${{ secrets.LOCAL_PROPERTIES_BASE64 }}
+      # The certificate of the one permanent signing key. Android refuses an update signed with
+      # any other key, so a build signed with something else is stopped before it is published.
+      SIGNING_CERT_SHA256: a5e97c54c5bdb4df49981be8ded342dc920414a351dfa6bd7647ff741867b9c8
+
+    steps:
+      - name: Check that both secrets are set
+        run: |
+          missing=()
+          [[ -n "${KEYSTORE_BASE64}" ]] || missing+=(NUVIO_RELEASE_KEYSTORE_BASE64)
+          [[ -n "${LOCAL_PROPERTIES_BASE64}" ]] || missing+=(LOCAL_PROPERTIES_BASE64)
+          if (( ${#missing[@]} > 0 )); then
+            echo "::error::Missing repository secrets: ${missing[*]}. Add them under Settings > Secrets and variables > Actions, then run this workflow again."
+            exit 1
+          fi
+
+      - name: Set the version
+        run: |
+          {
+            echo "NUVIO_VERSION_NAME=100.0.${GITHUB_RUN_NUMBER}"
+            echo "NUVIO_VERSION_CODE=$((1000000 + GITHUB_RUN_NUMBER))"
+            echo "RELEASE_TAG=v100.0.${GITHUB_RUN_NUMBER}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Stop if this version is already published
+        id: published
+        run: |
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "${RELEASE_TAG} is already published. Nothing to do."
+            echo "done=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "done=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Set up Java
+        if: steps.published.outputs.done != 'true'
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Set up Gradle
+        if: steps.published.outputs.done != 'true'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Write the signing key and build settings
+        if: steps.published.outputs.done != 'true'
+        env:
+          OWN_TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
+          OWN_TRAKT_CLIENT_ID: ${{ secrets.TRAKT_CLIENT_ID }}
+          OWN_TRAKT_CLIENT_SECRET: ${{ secrets.TRAKT_CLIENT_SECRET }}
+          OWN_SIMKL_CLIENT_ID: ${{ secrets.SIMKL_CLIENT_ID }}
+          OWN_MDBLIST_CLIENT_ID: ${{ secrets.MDBLIST_CLIENT_ID }}
+          OWN_PREMIUMIZE_CLIENT_ID: ${{ secrets.PREMIUMIZE_CLIENT_ID }}
+        run: |
+          keystore_path="${RUNNER_TEMP}/fork-release.jks"
+          printf '%s' "${KEYSTORE_BASE64}" | base64 --decode > "${keystore_path}"
+          printf '%s' "${LOCAL_PROPERTIES_BASE64}" | base64 --decode > local.properties
+
+          set_property() {
+            local property_name="$1"
+            local property_value="$2"
+            [[ -n "${property_value}" ]] || return 0
+            sed -i -E "/^[[:space:]]*${property_name}[[:space:]]*=/d" local.properties
+            printf '\n%s=%s\n' "${property_name}" "${property_value}" >> local.properties
+          }
+
+          # The SDK location and the key file path belong to this machine, not to the secret.
+          sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
+          set_property NUVIO_RELEASE_STORE_FILE "${keystore_path}"
+
+          # Optional keys of your own, added only when their secret exists.
+          set_property TMDB_API_KEY "${OWN_TMDB_API_KEY}"
+          set_property TRAKT_CLIENT_ID "${OWN_TRAKT_CLIENT_ID}"
+          set_property TRAKT_CLIENT_SECRET "${OWN_TRAKT_CLIENT_SECRET}"
+          set_property SIMKL_CLIENT_ID "${OWN_SIMKL_CLIENT_ID}"
+          set_property MDBLIST_CLIENT_ID "${OWN_MDBLIST_CLIENT_ID}"
+          set_property PREMIUMIZE_CLIENT_ID "${OWN_PREMIUMIZE_CLIENT_ID}"
+
+          # Names only: the values never reach the log.
+          required_properties=(
+            NUVIO_SUPABASE_URL
+            NUVIO_SUPABASE_ANON_KEY
+            NUVIO_RELEASE_KEY_ALIAS
+            NUVIO_RELEASE_KEY_PASSWORD
+            NUVIO_RELEASE_STORE_PASSWORD
+          )
+          for property_name in "${required_properties[@]}"; do
+            if ! grep -Eq "^[[:space:]]*${property_name}[[:space:]]*=[[:space:]]*.+$" local.properties; then
+              echo "::error::LOCAL_PROPERTIES_BASE64 has no value for ${property_name}."
+              exit 1
+            fi
+          done
+
+      - name: Fetch and verify the prebuilt native parts
+        if: steps.published.outputs.done != 'true'
+        run: |
+          python3 native/usenet/scripts/fetch_prebuilts.py
+          python3 native/usenet/scripts/check_prebuilts.py
+
+      - name: Test the updater and the skipping, then build the release APKs
+        if: steps.published.outputs.done != 'true'
+        run: >
+          ./gradlew
+          :app:testFullReleaseUnitTest
+          --tests 'com.nuvio.tv.updater.*'
+          --tests 'com.nuvio.tv.core.recap.*'
+          --tests 'com.nuvio.tv.ui.screens.player.SubtitleSkipIntervalsTest'
+          :app:assembleFullRelease
+          --stacktrace
+
+      - name: Collect the APKs and check their signature
+        if: steps.published.outputs.done != 'true'
+        run: |
+          built=app/build/outputs/apk/full/release
+          mkdir -p release-files
+          # The universal APK keeps one name, so its download link never changes.
+          cp "${built}/app-full-universal-release.apk" release-files/nuvio-skip-universal.apk
+          cp "${built}/app-full-arm64-v8a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-arm64-v8a.apk"
+          cp "${built}/app-full-armeabi-v7a-release.apk" "release-files/nuvio-skip-${NUVIO_VERSION_NAME}-armeabi-v7a.apk"
+
+          apksigner="$(find "${ANDROID_HOME:-/nonexistent}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1)"
+          if [[ -z "${apksigner}" ]]; then
+            echo "::warning::apksigner was not found, so the signature was not checked."
+            exit 0
+          fi
+          for apk in release-files/*.apk; do
+            actual="$("${apksigner}" verify --print-certs "${apk}" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+            if [[ "${actual}" != "${SIGNING_CERT_SHA256}" ]]; then
+              echo "::error::${apk} is not signed with this fork's permanent key. Check the NUVIO_RELEASE_KEYSTORE_BASE64 secret."
+              exit 1
+            fi
+          done
+
+      - name: Publish the release
+        if: steps.published.outputs.done != 'true'
+        run: |
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v100.0.*' HEAD 2>/dev/null || true)"
+          {
+            echo "Automatic build of ${GITHUB_SHA::7}."
+            echo
+            if [[ -n "${previous_tag}" ]]; then
+              git log --no-merges --pretty='- %s' "${previous_tag}..HEAD" | head -n 30
+            else
+              git log -1 --pretty='- %s'
+            fi
+          } > release-notes.md
+
+          # A normal release marked as the latest one: the updater's stable channel reads only that.
+          # The title must not contain the words alpha, beta, rc or preview, or the updater skips it.
+          gh release create "${RELEASE_TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" \
+            --title "Nuvio Skip ${NUVIO_VERSION_NAME}" \
+            --notes-file release-notes.md \
+            --latest \
+            release-files/*.apk

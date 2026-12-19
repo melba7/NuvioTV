@@ -129,18 +129,51 @@ val releaseKeyPasswordValue = env("NUVIO_RELEASE_KEY_PASSWORD")
 val releaseStorePasswordValue = env("NUVIO_RELEASE_STORE_PASSWORD")
     ?: localProperties.getProperty("NUVIO_RELEASE_STORE_PASSWORD", "815787")
 
+// This fork installs beside the official app under its own id and name, and takes its updates from
+// this repository's releases. The release workflow gives every build its own version through the
+// two environment variables below.
+val forkApplicationId = "com.melba7.nuviotv"
+val forkAppName = "Nuvio Skip"
+val forkVersionName = env("NUVIO_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+val forkVersionCode = env("NUVIO_VERSION_CODE")?.trim()?.toIntOrNull()
+
+// The app name is defined once per language, so the fork's name is written for each of those
+// languages into a folder that the "full" flavor adds to its resources, where it replaces them.
+val forkAppNameResDir = layout.buildDirectory.dir("generated/forkAppName/res")
+run {
+    val nameXml = """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">$forkAppName</string>
+</resources>
+"""
+    file("src/main/res").listFiles().orEmpty()
+        .filter { folder ->
+            folder.isDirectory && folder.name.startsWith("values") &&
+                File(folder, "strings.xml").let { it.exists() && it.readText().contains("name=\"app_name\"") }
+        }
+        .forEach { folder ->
+            val nameFile = forkAppNameResDir.get().file("${folder.name}/fork_app_name.xml").asFile
+            if (!nameFile.exists() || nameFile.readText() != nameXml) {
+                nameFile.parentFile.mkdirs()
+                nameFile.writeText(nameXml)
+            }
+        }
+}
+
 android {
     namespace = "com.nuvio.tv"
     compileSdk = 36
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "com.nuvio.tv"
+        applicationId = forkApplicationId
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 24
         targetSdk = 36
         versionCode = 1087
         versionName = "1.2.0-beta.8"
+        forkVersionCode?.let { versionCode = it }
+        forkVersionName?.let { versionName = it }
 
         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
         buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
@@ -180,7 +213,7 @@ android {
         buildConfigField("String", "SENTRY_DSN", buildConfigString(sentryDsn))
 
         // In-app updater (GitHub Releases)
-        buildConfigField("String", "GITHUB_OWNER", "\"NuvioMedia\"")
+        buildConfigField("String", "GITHUB_OWNER", "\"melba7\"")
         buildConfigField("String", "GITHUB_REPO", "\"NuvioTV\"")
     }
 
@@ -206,6 +239,8 @@ android {
             buildConfigField("boolean", "FEATURE_CUSTOM_SERVER_CONNECTIONS_ENABLED", "false")
         }
     }
+
+    sourceSets.getByName("full").res.srcDir(forkAppNameResDir)
 
     if (enableDoviNative) {
         externalNativeBuild {

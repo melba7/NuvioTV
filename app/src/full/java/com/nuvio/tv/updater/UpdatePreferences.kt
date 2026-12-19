@@ -60,8 +60,9 @@ class UpdatePreferences @Inject constructor(
             ?: UpdateChannel.defaultForVersion(BuildConfig.VERSION_NAME)
     }
 
+    // On unless turned off: this fork is installed once by hand and then keeps itself up to date.
     val autoInstallEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[autoInstallEnabledKey] ?: false
+        prefs[autoInstallEnabledKey] ?: true
     }
 
     /** Release tag and APK path of the update already downloaded, if any, so it survives the app being closed. */

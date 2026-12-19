@@ -82,6 +82,10 @@ class UpdateViewModel @Inject constructor(
             downloadStore.clearIfInstalled()
             consumeAutoInstalledUpdate()
             syncBackgroundJobs()
+            // An update downloaded before installs were allowed gets its idle install once they are.
+            if (autoInstallEnabled && !BuildConfig.IS_DEBUG_BUILD && downloadStore.pendingInstall() != null) {
+                UpdateJobService.scheduleIdleInstall(context)
+            }
             if (enabled && !BuildConfig.IS_DEBUG_BUILD) {
                 checkForUpdates(force = false, showNoUpdateFeedback = false)
             }
