@@ -152,7 +152,26 @@ jobs:
           set_property TMDB_API_KEY "${tmdb_api_key}"
           set_property TRAKT_CLIENT_ID "${OWN_TRAKT_CLIENT_ID}"
           set_property TRAKT_CLIENT_SECRET "${OWN_TRAKT_CLIENT_SECRET}"
-          set_property SIMKL_CLIENT_ID "${OWN_SIMKL_CLIENT_ID}"
+          # The app asks Simkl for a sign-in code. Simkl gives codes only to its V1 registrations, so
+          # ask for one here the way the app does. The code is not used and runs out by itself.
+          simkl_client_id="$(printf '%s' "${OWN_SIMKL_CLIENT_ID}" | tr -d '[:space:]')"
+          if [[ -n "${simkl_client_id}" ]]; then
+            simkl_answer="${RUNNER_TEMP}/simkl.json"
+            simkl_status="$(curl --silent --output "${simkl_answer}" --write-out '%{http_code}' --max-time 20 --get \
+              --user-agent "NuvioTV/${NUVIO_VERSION_NAME}" \
+              --data-urlencode "client_id=${simkl_client_id}" \
+              --data-urlencode "app-name=nuvio" \
+              --data-urlencode "app-version=${NUVIO_VERSION_NAME}" \
+              https://api.simkl.com/oauth/pin || true)"
+            simkl_error="$(jq -r '.error // empty | tostring' "${simkl_answer}" 2>/dev/null | tr -cd 'a-zA-Z0-9_ -' | cut -c1-60 || true)"
+            rm -f "${simkl_answer}"
+            if [[ "${simkl_status}" =~ ^(400|401|412)$ ]]; then
+              echo "::error::Simkl refuses the ID in SIMKL_CLIENT_ID (${simkl_status} ${simkl_error}). It must be the client ID of a V1 app from simkl.com/settings/developer."
+              exit 1
+            fi
+            echo "Simkl answered ${simkl_status} ${simkl_error} to the ID in SIMKL_CLIENT_ID."
+          fi
+          set_property SIMKL_CLIENT_ID "${simkl_client_id}"
           set_property MDBLIST_CLIENT_ID "${OWN_MDBLIST_CLIENT_ID}"
           set_property PREMIUMIZE_CLIENT_ID "${OWN_PREMIUMIZE_CLIENT_ID}"
 
