@@ -133,8 +133,23 @@ jobs:
           sed -i -E '/^[[:space:]]*(sdk\.dir|NUVIO_RELEASE_STORE_FILE)[[:space:]]*=/d' local.properties
           set_property NUVIO_RELEASE_STORE_FILE "${keystore_path}"
 
-          # Optional keys of your own, added only when their secret exists.
-          set_property TMDB_API_KEY "${OWN_TMDB_API_KEY}"
+          # Optional keys of your own, added only when their secret exists. A TMDB key that cannot
+          # work is reported now, because the app would only show missing trailers and cast.
+          tmdb_api_key="$(printf '%s' "${OWN_TMDB_API_KEY}" | tr -d '[:space:]')"
+          if [[ -n "${tmdb_api_key}" ]]; then
+            if [[ ! "${tmdb_api_key}" =~ ^[0-9a-fA-F]{32}$ ]]; then
+              echo "::error::TMDB_API_KEY is not a TMDB API Key. Use the short API Key with 32 characters, not the long API Read Access Token."
+              exit 1
+            fi
+            tmdb_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 --get \
+              --data-urlencode "api_key=${tmdb_api_key}" https://api.themoviedb.org/3/configuration || true)"
+            if [[ "${tmdb_status}" == 401 ]]; then
+              echo "::error::TMDB refuses the key in TMDB_API_KEY. Copy the API Key from themoviedb.org/settings/api again."
+              exit 1
+            fi
+            echo "TMDB answered ${tmdb_status} to the key in TMDB_API_KEY."
+          fi
+          set_property TMDB_API_KEY "${tmdb_api_key}"
           set_property TRAKT_CLIENT_ID "${OWN_TRAKT_CLIENT_ID}"
           set_property TRAKT_CLIENT_SECRET "${OWN_TRAKT_CLIENT_SECRET}"
           set_property SIMKL_CLIENT_ID "${OWN_SIMKL_CLIENT_ID}"
