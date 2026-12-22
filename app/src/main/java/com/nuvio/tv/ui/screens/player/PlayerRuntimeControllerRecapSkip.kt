@@ -66,21 +66,26 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
             }
         },
         durationMs = { _playbackTimeline.value.duration },
+        note = { Log.d(RECAP_SKIP_TAG, it) },
     )
     recapSkipJob = scope.launch {
+        var foundText = false
         try {
             recapSkipRepository.detect(request) { update ->
                 withContext(Dispatchers.Main.immediate) {
                     if (recapSkipKey != key) return@withContext
+                    foundText = true
                     Log.d(
                         RECAP_SKIP_TAG,
                         "segments=${update.segments.size} source=${update.source} " +
-                            "complete=${update.complete} earlier=${update.earlierEpisodes}"
+                            "complete=${update.complete} earlier=${update.earlierEpisodes} " +
+                            update.segments.joinToString(" ") { it.forLog() }
                     )
                     subtitleSkipIntervals = update.segments.map { it.toSkipInterval() }
                     recomputeMergedSkipIntervals()
                 }
             }
+            if (!foundText) Log.d(RECAP_SKIP_TAG, "S${season}E$episode has no subtitles to go by")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -156,6 +161,14 @@ private fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
     } ?: return false
     return host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "[::1]" && host != "0.0.0.0"
 }
+
+internal fun logRecapSkip(interval: SkipInterval, positionMs: Long) {
+    Log.d(RECAP_SKIP_TAG, "skipping ${interval.type} at ${clock(positionMs)} to ${clock((interval.endTime * 1000).toLong())}")
+}
+
+private fun RecapSegment.forLog(): String = "$kind ${clock(startMs)}-${clock(endMs)}"
+
+private fun clock(ms: Long): String = "${ms / 60_000}:${(ms / 1_000 % 60).toString().padStart(2, '0')}"
 
 private fun RecapSegment.toSkipInterval(): SkipInterval = SkipInterval(
     startTime = startMs / 1000.0,

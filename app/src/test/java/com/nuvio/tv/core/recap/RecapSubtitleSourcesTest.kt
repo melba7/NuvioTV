@@ -269,4 +269,21 @@ class RecapSubtitleSourcesTest {
         assertTrue(updates.last().complete)
         assertTrue("did not wait for the download ($tookMs ms)", tookMs < 10_000)
     }
+
+    @Test
+    fun `the log is told which subtitles were found`() = runBlocking {
+        val notes = ArrayList<String>()
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+
+        engine.run(
+            RecapSkipEngine.Request("tt0000001", 1, 5, source(resource("sample-subtitles.mkv")), note = { notes.add(it) })
+        ) {}
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 6, video = null, note = { notes.add(it) })) {
+            throw AssertionError("nothing to report without subtitles")
+        }
+
+        assertEquals(2, notes.size)
+        assertTrue(notes[0], notes[0].startsWith("own subtitles: S_TEXT/") && notes[0].endsWith("downloaded lines: 0"))
+        assertTrue(notes[1], notes[1].startsWith("own subtitles: none"))
+    }
 }

@@ -514,6 +514,7 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
             !isPartyControlLocked
         ) {
             autoSkippedIntervalKeys.add(activeKey)
+            if (active.isFoundFromSubtitles) logRecapSkip(active, positionMs)
             skipInterval(active)
         }
     } else if (currentActive != null) {

@@ -44,6 +44,8 @@ class RecapSkipEngine(
         /** Length of the video, or 0 when not known yet. */
         val durationMs: () -> Long = { 0L },
         val options: RecapDetector.Options = RecapDetector.Options(),
+        /** Told where the words come from, or why there are none. For the log. */
+        val note: (String) -> Unit = {},
     )
 
     enum class TextSource { DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD }
@@ -117,6 +119,14 @@ class RecapSkipEngine(
                 reader.tracks.filter { it.lineCount >= MIN_FILE_LINES }.map { it.startsMs() }
             else -> quietly { request.otherTrackTimelines() }.orEmpty()
         }
+        val ownSubtitles = when {
+            track != null -> "${track.codecId} ${track.language ?: "und"} ${track.lineCount} lines" +
+                if (trackReadable) "" else " (not readable)"
+            matroska && reader != null ->
+                "none usable among ${reader.tracks.size} (${reader.tracks.map { it.codecId }.distinct().joinToString()})"
+            else -> "none, not an mkv file that can be read in pieces"
+        }
+        request.note("own subtitles: $ownSubtitles, downloaded lines: ${file?.size ?: 0}")
 
         suspend fun finish(text: RecapEpisodeText) {
             // A download still on its way is no longer needed.
@@ -168,6 +178,7 @@ class RecapSkipEngine(
                 val expected = track.startsMs().count { it in from until until }
                 val part = quietly { reader.readLines(track, from, until) }.orEmpty()
                 if (expected >= 8 && part.size * 2 < expected) {
+                    request.note("own subtitles stopped at ${from / 1000}s: ${part.size} of $expected lines")
                     failed = true
                     break
                 }
