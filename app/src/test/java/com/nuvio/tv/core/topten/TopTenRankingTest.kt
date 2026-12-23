@@ -57,24 +57,22 @@ class TopTenRankingTest {
     }
 
     @Test
-    fun `being on several services adds up`() {
+    fun `being on several services gives no boost, only the strongest list counts`() {
+        val both = show("both")
         val result = combine(
-            "netflix" to listOf(show("n1"), show("n2")),
-            "hbomax" to listOf(show("h"), show("both")),
-            "paramount" to listOf(show("p"), show("both"))
+            "hbomax" to listOf(show("h"), both),
+            "paramount" to listOf(show("p"), both),
+            "hulu" to listOf(show("u"), both),
+            "disney" to listOf(show("d"), both)
         )
-        assertTrue(result.shows.indexOfFirst { it.id == "both" } < result.shows.indexOfFirst { it.id == "h" })
-        assertEquals(1, result.shows.count { it.id == "both" })
-    }
+        assertEquals("both", result.shows.last().id)
+        assertEquals(5, result.shows.size)
 
-    @Test
-    fun `Hulu and Disney together do not beat Netflix, because they share subscribers`() {
-        val result = combine(
-            "hulu" to listOf(show("bundle")),
-            "disney" to listOf(show("bundle")),
-            "netflix" to listOf(show("n"))
+        val scores = TopTenRanking.showScores(
+            listOf("hulu", "disney", "peacock").map { ServiceChart(service(it), listOf(both)) }
         )
-        assertEquals(listOf("n", "bundle"), result.shows.map { it.id })
+        val alone = TopTenRanking.showScores(listOf(ServiceChart(service("hulu"), listOf(both))))
+        assertEquals(alone, scores)
     }
 
     @Test

@@ -21,16 +21,13 @@ internal data class CombinedTopTen(
 
 /** Merges the Top 10 lists of several streaming services into one for shows and one for movies. */
 internal object TopTenRanking {
-    private const val LIST_SIZE = 10
+    const val LIST_SIZE = 10
     private const val NETFLIX = "netflix"
     private const val VIEWS_SHARE = 0.5
 
     /** How much each day further back counts for shows, compared with the day after it. */
     private const val HISTORY_FADE = 0.7
     const val HISTORY_DAYS = 7L
-
-    /** Only this much of a bundled service's second list counts: its viewers are mostly the same. */
-    private const val BUNDLED_REPEAT_FACTOR = 0.5
 
     private val TOP_TEN = Regex("\\btop 10\\b")
     private val NOT_LETTERS_OR_DIGITS = Regex("[^\\p{L}\\p{N}]+")
@@ -94,6 +91,7 @@ internal object TopTenRanking {
      * @param history the [showScores] of earlier days. Shows are ranked by the last week, with today
      * counting most, which evens out one-day spikes. Movies rise and fall too fast for that: with
      * it their order came out worse, so they are ranked by today alone.
+     * @param showLimit how many shows to return; more than ten when some are to be left out later.
      */
     fun combine(
         charts: List<ServiceChart>,
@@ -101,7 +99,8 @@ internal object TopTenRanking {
         nielsen: NielsenLists? = null,
         history: Map<LocalDate, Map<String, Double>> = emptyMap(),
         today: LocalDate = LocalDate.now(),
-        services: List<StreamingServiceSize> = StreamingServiceSizes.all
+        services: List<StreamingServiceSize> = StreamingServiceSizes.all,
+        showLimit: Int = LIST_SIZE
     ): CombinedTopTen {
         val scored = score(charts, netflixViews, nielsen, services)
         val earlier = history.mapNotNull { (date, scores) ->
@@ -115,7 +114,7 @@ internal object TopTenRanking {
             title.copy(score = nielsen?.adjust(title.item, average) ?: average)
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
-        return CombinedTopTen(shows = shows.best(), movies = movies.best())
+        return CombinedTopTen(shows = shows.best(showLimit), movies = movies.best())
     }
 
     /** One day's scores of all listed shows, to pass to [combine] as history on later days. */
@@ -131,8 +130,8 @@ internal object TopTenRanking {
         val isShow get() = isSeriesLikeType(item.apiType)
     }
 
-    private fun List<ScoredTitle>.best(): List<MetaPreview> =
-        sortedByDescending { it.score }.take(LIST_SIZE).map { it.item }
+    private fun List<ScoredTitle>.best(limit: Int = LIST_SIZE): List<MetaPreview> =
+        sortedByDescending { it.score }.take(limit).map { it.item }
 
     private fun score(
         charts: List<ServiceChart>,
@@ -140,25 +139,27 @@ internal object TopTenRanking {
         nielsen: NielsenLists?,
         services: List<StreamingServiceSize>
     ): List<ScoredTitle> {
-        class Entry(val item: MetaPreview) {
-            val pointsByService = linkedMapOf<StreamingServiceSize, Double>()
-        }
-
-        val entries = linkedMapOf<String, Entry>()
+        val entries = linkedMapOf<String, ScoredTitle>()
         // The biggest service first, so that equal scores and artwork always resolve the same way.
         charts.sortedByDescending { weight(it.service, services) }.forEach { chart ->
             val weight = weight(chart.service, services)
             val items = chart.items.distinctBy { it.identity() }.take(LIST_SIZE)
             val audiences = audiences(items, netflixViews.takeIf { chart.service.id == NETFLIX })
             items.forEachIndexed { index, item ->
-                val entry = entries.getOrPut(item.identity()) { Entry(item) }
                 val kind = if (isSeriesLikeType(item.apiType)) NielsenLists.Kind.SHOWS else NielsenLists.Kind.MOVIES
                 val factor = nielsen?.serviceFactor(chart.service, weight, kind) ?: 1.0
-                // A service can list a title twice, in a mixed list and in its own type's list.
-                entry.pointsByService.merge(chart.service, weight * factor * audiences[index], ::maxOf)
+                val title = ScoredTitle(item, item.identity(), weight * factor * audiences[index])
+                // Only a title's strongest list counts. Adding them up favoured titles for being on
+                // several services, whose viewers are often the same people.
+                val best = entries[title.identity]
+                if (best == null) {
+                    entries[title.identity] = title
+                } else if (title.score > best.score) {
+                    entries[title.identity] = best.copy(score = title.score)
+                }
             }
         }
-        return entries.map { (identity, entry) -> ScoredTitle(entry.item, identity, score(entry.pointsByService)) }
+        return entries.values.toList()
     }
 
     /**
@@ -196,15 +197,6 @@ internal object TopTenRanking {
         }
         return groups.flatMap { (average, count) -> List(count) { average } }
     }
-
-    private fun score(pointsByService: Map<StreamingServiceSize, Double>): Double =
-        pointsByService.entries
-            .groupBy { (service, _) -> service.bundle ?: service.id }
-            .values
-            .sumOf { group ->
-                val best = group.maxOf { it.value }
-                best + (group.sumOf { it.value } - best) * BUNDLED_REPEAT_FACTOR
-            }
 
     private fun MetaPreview.identity(): String {
         val kind = if (isSeriesLikeType(apiType)) "series" else apiType.lowercase(Locale.ROOT)

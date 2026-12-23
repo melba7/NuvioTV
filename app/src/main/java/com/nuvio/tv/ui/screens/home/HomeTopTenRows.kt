@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.core.topten.KidsShows
 import com.nuvio.tv.core.topten.ServiceChart
 import com.nuvio.tv.core.topten.StoredTopTen
 import com.nuvio.tv.core.topten.StreamingServiceSize
@@ -51,6 +52,9 @@ private const val TOP_TEN_MAX_AGE_WHILE_FOCUSED_MS = 24 * 60 * 60 * 1000L
 /** Lets the rest of Home load first when there is already something to show. */
 private const val TOP_TEN_REFRESH_DELAY_MS = 5_000L
 private const val TOP_TEN_CONCURRENCY = 3
+
+/** Enough to still fill the row once children's shows are taken out. */
+private const val TOP_TEN_SHOW_CANDIDATES = 30
 
 /** Below this share of the total weight a result is shown but not kept, and is tried again. */
 private const val TOP_TEN_MIN_COVERAGE = 0.8
@@ -123,11 +127,12 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         val today = LocalDate.now()
         val history = topTenStore.readHistory(profileId, signature)
         if (profileId != profileManager.activeProfileId.value) return@launch
-        val fresh = StoredTopTen(
-            signature,
-            System.currentTimeMillis(),
-            TopTenRanking.combine(charts, netflixViews, nielsen, history, today)
+        val ranked = TopTenRanking.combine(
+            charts, netflixViews, nielsen, history, today, showLimit = TOP_TEN_SHOW_CANDIDATES
         )
+        val lists = ranked.copy(shows = withoutKidsShows(ranked.shows))
+        if (profileId != profileManager.activeProfileId.value) return@launch
+        val fresh = StoredTopTen(signature, System.currentTimeMillis(), lists)
 
         val wantedWeight = sources.sumOf { TopTenRanking.weight(it.service) }
         val loadedWeight = charts.sumOf { TopTenRanking.weight(it.service) }
@@ -153,6 +158,31 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
             replaceFocused = force || storedAge > TOP_TEN_MAX_AGE_WHILE_FOCUSED_MS
         )
     }
+}
+
+/** The first ten [shows] that are not made for children, in the same order. */
+private suspend fun HomeViewModel.withoutKidsShows(shows: List<MetaPreview>): List<MetaPreview> {
+    val kept = mutableListOf<MetaPreview>()
+    for (show in shows) {
+        if (kept.size == TopTenRanking.LIST_SIZE) break
+        if (!isKidsShow(show)) kept += show
+    }
+    return kept
+}
+
+private suspend fun HomeViewModel.isKidsShow(show: MetaPreview): Boolean {
+    if (KidsShows.isKnown(show.name) || KidsShows.isKidsShow(show.genres, show.ageRating)) return true
+    // Add-ons often leave the age rating out and call a children's cartoon just "Animation".
+    val details = try {
+        tmdbService.ensureTmdbId(show.id, show.apiType, show.imdbId)
+            ?.let { tmdbMetadataService.fetchEnrichment(it, show.type, language = "en") }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w(HomeViewModel.TAG, "Combined Top 10: no details for ${show.id}", error)
+        null
+    }
+    return details != null && KidsShows.isKidsShow(details.genres, details.ageRating)
 }
 
 private suspend fun HomeViewModel.loadTopTenCharts(sources: List<TopTenSource>): List<ServiceChart> =

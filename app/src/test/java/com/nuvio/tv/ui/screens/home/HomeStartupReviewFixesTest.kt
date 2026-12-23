@@ -163,6 +163,37 @@ class HomeStartupReviewFixesTest {
     }
 
     @Test
+    fun `children's shows leave the combined Top 10 and their service's own row stays`() = runHomeTest {
+        val addon = topTenAddon()
+        val viewModel = newViewModel(
+            catalogRepository = topTenRepository(),
+            tmdbService = mockk(relaxed = true) {
+                coEvery { ensureTmdbId(any(), any(), any()) } answers { firstArg() }
+            },
+            tmdbMetadataService = mockk(relaxed = true) {
+                coEvery { fetchEnrichment(any(), any(), any()) } answers {
+                    if (firstArg<String>() == "netflix_series_2") throw java.io.IOException("down")
+                    mockk {
+                        every { genres } returns listOf("Animation")
+                        every { ageRating } returns if (firstArg<String>() == "netflix_series_1") "TV-Y" else "TV-MA"
+                    }
+                }
+            }
+        )
+        viewModel.addonsCache = listOf(addon)
+        viewModel._uiState.update { it.copy(homeLayout = HomeLayout.MODERN, layoutPreferencesReady = true) }
+        launch { viewModel.loadAllCatalogsPipeline(listOf(addon), installedAddonsLoaded = true) }
+        advance(2_000)
+
+        assertEquals(
+            listOf("netflix_series_2", "hulu_series_1", "hulu_series_2"),
+            viewModel.readCatalogRow(TOP_TEN_SHOWS_KEY)?.items?.map { it.id }
+        )
+        assertEquals(2, viewModel.readCatalogRow(TOP_TEN_MOVIES_KEY)?.items?.count { "netflix" in it.id })
+        assertTrue("netflix:series" in viewModel.homeRowKeys())
+    }
+
+    @Test
     fun `an incomplete combined Top 10 does not replace the saved one`() = runHomeTest {
         val addon = topTenAddon()
         val sources = findTopTenSources(listOf(addon), emptySet())
@@ -1098,6 +1129,8 @@ class HomeStartupReviewFixesTest {
         },
         watchedSeriesStateHolder: WatchedSeriesStateHolder? = null,
         metaPreviewEnricher: MetaPreviewEnricher = mockk(relaxed = true),
+        tmdbService: com.nuvio.tv.core.tmdb.TmdbService = mockk(relaxed = true),
+        tmdbMetadataService: com.nuvio.tv.core.tmdb.TmdbMetadataService = mockk(relaxed = true),
         topTenStore: com.nuvio.tv.core.topten.TopTenStore = mockk {
             coEvery { read(any()) } returns null
             coEvery { readHistory(any(), any()) } returns emptyMap()
@@ -1157,8 +1190,8 @@ class HomeStartupReviewFixesTest {
             mdbListSettingsDataStore = mockk(relaxed = true),
             traktSettingsDataStore = traktSettingsDataStore,
             authSessionNoticeDataStore = authSessionNoticeDataStore,
-            tmdbService = mockk(relaxed = true),
-            tmdbMetadataService = mockk(relaxed = true),
+            tmdbService = tmdbService,
+            tmdbMetadataService = tmdbMetadataService,
             mdbListRepository = mdbListRepository,
             imdbEpisodeRatingsRepository = mockk(relaxed = true),
             trailerService = mockk(relaxed = true),
