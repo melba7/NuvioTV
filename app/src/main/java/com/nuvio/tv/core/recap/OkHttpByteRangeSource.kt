@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
@@ -27,6 +28,8 @@ class OkHttpByteRangeSource(
     private val maxRequests: Int = DEFAULT_MAX_REQUESTS,
     /** Where the link led somebody else who has opened it, if anybody has. Null when nobody else opens it. */
     private val knownAddress: (() -> String?)? = null,
+    /** True while somebody else is about to open the link, or waits for its answer. */
+    private val isBeingOpened: () -> Boolean = { false },
 ) : ByteRangeSource {
     private val client = client.newBuilder()
         // A queue of its own: in the player's queue these reads would wait for the video, and the
@@ -83,9 +86,16 @@ class OkHttpByteRangeSource(
 
     private fun addressFoundByOthers(): String? = knownAddress?.invoke()?.takeIf { it != badAddress }
 
-    /** A link can leave one request without an answer while it answers the next one, of somebody else, at once. */
+    /**
+     * A server that is slow to answer is not to be asked twice at the same moment, so whoever opens the link already goes
+     * first. After that a link can still leave one request without an answer while it answers the next one at once.
+     */
     private suspend fun readFromLink(start: Long, length: Int): ByteArray? {
         if (knownAddress == null) return readFrom(url, start, length)
+        withTimeoutOrNull(OTHERS_PATIENCE_MS) {
+            while (isBeingOpened() && knownAddress.invoke() == null) delay(LOOK_EVERY_MS)
+        }
+        addressFoundByOthers()?.let { return readFrom(it, start, length) }
         return coroutineScope {
             val answer = async { readFrom(url, start, length) }
             val address = async {
@@ -184,6 +194,7 @@ class OkHttpByteRangeSource(
         const val CALL_TIMEOUT_SECONDS = 12L
         const val LOOK_EVERY_MS = 100L
         const val ANSWER_PATIENCE_MS = 500L
+        const val OTHERS_PATIENCE_MS = 90_000L
         val SKIPPED_HEADERS = listOf("Range", "Accept-Encoding", "Content-Length", "Host")
     }
 }

@@ -9,7 +9,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Reports the url the stream was actually served from whenever opening it followed a redirect.
+ * Reports the url the stream was actually served from whenever opening it followed a redirect, and with [onOpened]
+ * whenever it was opened at all.
  *
  * Only opens of [requestedUrl] are reported, so sidecar subtitles loading through the same chain
  * never count. It sits below the disk cache, which reads cached spans without opening the network.
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference
 internal class RedirectReportingDataSource(
     private val upstream: DataSource,
     private val requestedUrl: String,
+    private val onOpened: (servedFrom: String) -> Unit = {},
     private val onRedirect: (resolvedUrl: String) -> Unit
 ) : DataSource by upstream, androidx.media3.common.ByteBufferDataReader {
 
@@ -33,6 +35,7 @@ internal class RedirectReportingDataSource(
         val length = upstream.open(dataSpec)
         if (dataSpec.uri.toString() == requestedUrl) {
             val resolvedUrl = upstream.uri?.toString()
+            onOpened(resolvedUrl ?: requestedUrl)
             if (resolvedUrl != null && canonicalStreamUrl(resolvedUrl) != canonicalStreamUrl(requestedUrl)) {
                 onRedirect(resolvedUrl)
             }
@@ -47,12 +50,13 @@ internal class RedirectReportingDataSource(
     class Factory(
         private val upstream: DataSource.Factory,
         private val requestedUrl: String,
+        private val onOpened: (servedFrom: String) -> Unit = {},
         private val onRedirect: (resolvedUrl: String) -> Unit
     ) : DataSource.Factory {
         private val lastReportedUrl = AtomicReference<String?>(null)
 
         override fun createDataSource(): DataSource =
-            RedirectReportingDataSource(upstream.createDataSource(), requestedUrl) { resolvedUrl ->
+            RedirectReportingDataSource(upstream.createDataSource(), requestedUrl, onOpened) { resolvedUrl ->
                 if (lastReportedUrl.getAndSet(resolvedUrl) != resolvedUrl) onRedirect(resolvedUrl)
             }
     }

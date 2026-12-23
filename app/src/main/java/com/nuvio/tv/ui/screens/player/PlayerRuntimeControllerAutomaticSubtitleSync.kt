@@ -79,7 +79,10 @@ internal fun PlayerRuntimeController.prefetchAutoSyncIndex(
 ) {
     AutoSyncPreferences.ensureLoaded(context)
     if (!AutoSyncPreferences.isEnabled(context)) return
-    EmbeddedSubtitleTimelineLoader.prefetch(scope, url, headers)
+    scope.launch {
+        awaitLink(url)
+        EmbeddedSubtitleTimelineLoader.prefetch(scope, url, headers)
+    }
 }
 
 /** The user picked [subtitle]: check only that subtitle, never swap in another one. */

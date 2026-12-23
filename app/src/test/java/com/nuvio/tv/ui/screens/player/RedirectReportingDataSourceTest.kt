@@ -28,6 +28,7 @@ class RedirectReportingDataSourceTest {
     private val file = ByteArray(600 * 1024) { (it * 31 + 7).toByte() }
     private val server = MockWebServer()
     private val reported = mutableListOf<String>()
+    private val opened = mutableListOf<String>()
 
     // Where /play currently redirects; null serves the file at /play itself.
     @Volatile private var redirectTarget: String? = "/release-b"
@@ -81,7 +82,9 @@ class RedirectReportingDataSourceTest {
     private fun url(path: String) = server.url(path).toString()
 
     private fun reportingFactory(upstream: DataSource.Factory = OkHttpDataSource.Factory(OkHttpClient())) =
-        RedirectReportingDataSource.Factory(upstream, url("/play")) { resolvedUrl -> reported += resolvedUrl }
+        RedirectReportingDataSource.Factory(upstream, url("/play"), onOpened = { opened += it }) { resolvedUrl ->
+            reported += resolvedUrl
+        }
 
     private fun readAll(factory: DataSource.Factory, path: String = "/play", position: Long = 0L): ByteArray {
         val source = factory.createDataSource()
@@ -135,6 +138,19 @@ class RedirectReportingDataSourceTest {
     fun `a redirect on another url through the same chain is not reported`() {
         readAll(reportingFactory(), path = "/subtitle")
         assertEquals(emptyList<String>(), reported)
+    }
+
+    @Test
+    fun `every open tells where the stream is served from, with and without a redirect`() {
+        val factory = reportingFactory()
+        readAll(factory)
+        readAll(factory, position = 300L * 1024L)
+        redirectTarget = null
+        readAll(factory)
+        assertEquals(listOf(url("/release-b"), url("/release-b"), url("/play")), opened)
+
+        readAll(factory, path = "/subtitle")
+        assertEquals(3, opened.size)
     }
 
     @Test

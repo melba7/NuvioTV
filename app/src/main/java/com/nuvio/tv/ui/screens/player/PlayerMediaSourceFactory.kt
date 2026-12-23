@@ -83,6 +83,12 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     // Called on a loader thread with the url a progressive stream opened at after a redirect.
     @Volatile var onStreamRedirected: ((requestedUrl: String, resolvedUrl: String) -> Unit)? = null
 
+    /** Called on a loader thread whenever a progressive stream has been opened, with the url it is served from. */
+    @Volatile var onStreamOpened: ((requestedUrl: String, servedFrom: String) -> Unit)? = null
+
+    private val helpScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var helpWithSlowLink: Job? = null
+
     /** Parts to leave out of what is played, for the media sources created from now on. */
     @Volatile var seamlessCuts: SeamlessCuts? = null
 
@@ -121,6 +127,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
 
     fun unlockStartupPrefetch() {
         parallelStartupPrefetchUnlocked.set(true)
+        helpWithSlowLink?.cancel()
     }
 
     var useParallelConnections: Boolean = PlayerSettings.DEFAULT_USE_PARALLEL_CONNECTIONS
@@ -197,6 +204,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         clearKeys: String? = null
     ): MediaSource {
         val sanitizedHeaders = sanitizeHeaders(headers)
+        helpWithSlowLink?.cancel()
         // A Blu-ray folder plays its feature playlist, clip by clip.
         val playlist = (bluray as? BlurayPlaylistResolver.RemoteLayout.Playlist)?.let { it.segmentUrls to it.durationsMs }
             ?: BlurayPlaylistResolver.resolve(url)?.let { local -> local.segments.map { Uri.fromFile(it).toString() } to local.durationsMs }
@@ -277,9 +285,16 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         )
         val useChunkSessionSource = !nativeUsenet && useParallelConnections && !isHls && !isDash
         parallelStartupPrefetchUnlocked.set(!useChunkSessionSource)
+        val patientOpener = if (useChunkSessionSource && !directLoopback) {
+            PatientOpener(playbackHttpClient, url, sanitizedHeaders)
+        } else {
+            null
+        }
+        val help = patientOpener?.let { helpScope.launch { it.helpWhenSlow() } }
+        helpWithSlowLink = help
         val networkProgressiveFactory: DataSource.Factory = if (useChunkSessionSource) {
             val sessionConnections = parallelConnectionCount
-            val okHttpFactory = OkHttpDataSource.Factory(playbackHttpClient).apply {
+            val okHttpFactory = OkHttpDataSource.Factory(patientOpener ?: playbackHttpClient).apply {
                 setDefaultRequestProperties(sanitizedHeaders)
                 if (sanitizedHeaders.none { it.key.equals("User-Agent", ignoreCase = true) }) {
                     setUserAgent(DEFAULT_USER_AGENT)
@@ -314,7 +329,15 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             httpDataSourceFactory
         }
         val progressiveUpstreamFactory: DataSource.Factory =
-            RedirectReportingDataSource.Factory(networkProgressiveFactory, url) { resolvedUrl ->
+            RedirectReportingDataSource.Factory(
+                networkProgressiveFactory,
+                url,
+                onOpened = { servedFrom ->
+                    patientOpener?.noteOpened()
+                    help?.cancel()
+                    onStreamOpened?.invoke(url, servedFrom)
+                }
+            ) { resolvedUrl ->
                 onStreamRedirected?.invoke(url, resolvedUrl)
             }
 
@@ -465,6 +488,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     }
 
     fun shutdown() {
+        helpWithSlowLink?.cancel()
         ParallelRangeDataSource.releaseRetainedSession()
     }
 

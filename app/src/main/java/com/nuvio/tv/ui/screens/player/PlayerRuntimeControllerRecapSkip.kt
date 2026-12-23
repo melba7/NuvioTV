@@ -94,6 +94,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts) } }
         launch { withoutDisturbing { followParts(parts) } }
         launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
+        launch { withoutDisturbing { keepNextEpisodeReady() } }
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
@@ -103,7 +104,10 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     season = season,
                     episode = episode,
                     video = if (readable) {
-                        OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers, knownAddress = address)
+                        OkHttpByteRangeSource(
+                            PlayerPlaybackNetworking.playbackHttpClient, url, headers,
+                            knownAddress = address, isBeingOpened = { isWaitingForLink(url) },
+                        )
                     } else null,
                     fileName = fileName,
                     showName = showName,

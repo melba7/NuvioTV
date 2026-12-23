@@ -201,10 +201,8 @@ class PlayerRuntimeController(
     internal val rememberedAudioName: String? = navigationArgs.rememberedAudioName
     internal val cloudSessionToken: String? = navigationArgs.cloudSessionToken
     internal val mediaSourceFactory = PlayerMediaSourceFactory(context.applicationContext).apply {
-        onStreamRedirected = { requestedUrl, resolvedUrl ->
-            openedLink = requestedUrl to resolvedUrl
-            handleStreamRedirect(requestedUrl, resolvedUrl)
-        }
+        onStreamOpened = { requestedUrl, servedFrom -> openedLink = requestedUrl to servedFrom }
+        onStreamRedirected = { requestedUrl, resolvedUrl -> handleStreamRedirect(requestedUrl, resolvedUrl) }
     }
 
     /** The link of the stream being played and where it led, once the player has opened it. */
