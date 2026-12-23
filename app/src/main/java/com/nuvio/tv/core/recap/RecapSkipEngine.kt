@@ -507,7 +507,7 @@ class RecapSkipEngine(
                 text = RecapEpisodeText.from(fitted.cues)
                 from = TextSource.DOWNLOAD_ON_VIDEO_TIMING
             } else {
-                if (!fitsVideoLength(cues, knownDurationMs(request))) return false
+                if (!fitsVideoLength(cues, videoMark.lengthMs.takeIf { it > 0L } ?: knownDurationMs(request))) return false
                 text = RecapEpisodeText.from(cues)
                 from = TextSource.DOWNLOAD
             }

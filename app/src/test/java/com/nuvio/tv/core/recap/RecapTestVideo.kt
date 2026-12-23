@@ -12,10 +12,14 @@ internal object RecapTestVideo {
         val stored: ByteArray get() = ByteArray(bytes) { (timeMs shr it % 4 * 8).toByte() }
     }
 
-    fun build(vararg tracks: List<RecapCue>, pictures: List<Picture> = emptyList()): ByteArray {
+    fun build(
+        vararg tracks: List<RecapCue>,
+        pictures: List<Picture> = emptyList(),
+        lengthMs: Long = if (tracks.isEmpty()) pictures.last().timeMs else lengthMs(*tracks),
+    ): ByteArray {
         val info = element(
             0x1549A966,
-            element(0x2AD7B1, number(1_000_000)) + element(0x4489, number(lengthMs(*tracks).toDouble().toRawBits()))
+            element(0x2AD7B1, number(1_000_000)) + element(0x4489, number(lengthMs.toDouble().toRawBits()))
         )
         val trackList = element(
             0x1654AE6B,

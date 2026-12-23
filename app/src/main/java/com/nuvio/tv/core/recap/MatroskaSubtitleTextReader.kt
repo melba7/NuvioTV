@@ -65,12 +65,16 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     private var timestampScaleNs = 1_000_000L
     private var clusterHeaderGuess = -1
     private var videoTrackNumber = -1L
+
+    /** Where the index of a file without subtitles is, until it is needed for the pictures. */
+    private var unreadIndexAt = -1L
     var tracks: List<Track> = emptyList()
         private set
 
     /** The key pictures of the video, known from the index alone, in time order. */
     var keyPictures: List<KeyPicture> = emptyList()
         private set
+
     /** Null when the pictures cannot be taken from the file as they are. */
     var videoFormat: VideoFormat? = null
         private set
@@ -143,7 +147,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val tracksBytes = fetchElement(probe, tracksAt, MAX_TRACKS_BYTES) ?: return false
         val found = parseTracks(tracksBytes)
         if (found.isEmpty()) {
-            tracks = emptyList()
+            unreadIndexAt = cuesAt
             return true
         }
         val cuesBytes = fetchElement(probe, cuesAt, MAX_CUES_BYTES) ?: return false
@@ -327,6 +331,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         onKeyPicture: ((timeMs: Long, bytes: ByteArray) -> Unit)? = null,
         beforeEach: suspend () -> Unit = {},
     ): Boolean {
+        findKeyPictures()
         val first = keyPictures.lastOrNull { it.timeMs <= fromMs } ?: return false
         val last = keyPictures.firstOrNull { it.timeMs > untilMs } ?: return false
         if (last.position - first.position !in 1..MAX_PICTURES_BYTES) return false
@@ -344,6 +349,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         beforeEach: suspend () -> Unit = {},
         onKeyPicture: (timeMs: Long, bytes: ByteArray) -> Unit,
     ): Boolean {
+        findKeyPictures()
         for ((i, key) in keyPictures.withIndex()) {
             if (key.timeMs !in fromMs..untilMs) continue
             val endsAt = keyPictures.getOrNull(i + 1)?.position ?: return false
@@ -354,6 +360,13 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             if (!isRead) return false
         }
         return true
+    }
+
+    /** Nobody waits for the index of a file without subtitles when it is opened, so that is read only now. */
+    private suspend fun findKeyPictures() {
+        val indexAt = unreadIndexAt.takeIf { it >= 0 } ?: return
+        unreadIndexAt = -1L
+        parseCues(fetchElement(ByteArray(0), indexAt, MAX_CUES_BYTES) ?: return, emptyList())
     }
 
     /**

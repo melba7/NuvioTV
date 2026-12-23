@@ -7,7 +7,10 @@ supported by the Nuvio team.
 ## What is different
 
 - In reality shows, the opening recap and the previews around ad breaks are found from the
-  subtitles and skipped. The switch is in Settings > Playback, "Skip Recaps and Previews".
+  subtitles and the pictures, and skipped. The switch is in Settings > Playback, "Skip Recaps and
+  Previews".
+- A link that is slow to answer is given more time and asked again on the side, where the player
+  would otherwise start over every 15 seconds.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
   big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists

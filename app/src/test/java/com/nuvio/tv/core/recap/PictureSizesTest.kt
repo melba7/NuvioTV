@@ -65,6 +65,25 @@ class PictureSizesTest {
     }
 
     @Test
+    fun `finds the pictures of a file without subtitles when they are needed`() = runBlocking {
+        val pictures = List(480) { Picture(it * 1_001L / 24, if (it % 48 == 0) 90_000 else 9_000, isKey = it % 48 == 0) }
+        val file = RecapTestVideo.build(pictures = pictures)
+        val reader = MatroskaSubtitleTextReader { start, length -> file.copyOfRange(start.toInt(), minOf(file.size, start.toInt() + length)) }
+        assertTrue(reader.open())
+        assertEquals(emptyList<Any>(), reader.tracks)
+        val requests = reader.requests
+
+        val keys = LinkedHashMap<Long, ByteArray>()
+        assertTrue(reader.readKeyPictures(6_000, 12_000, onKeyPicture = keys::put))
+        assertEquals(listOf(6_006L, 8_008L, 10_010L), keys.keys.toList())
+        // Two for the index, which is not asked for again.
+        assertEquals(requests + 2 + 3, reader.requests)
+        val log = VideoPictureLog()
+        assertTrue(reader.readPictureSizes(6_006, 7_900, log))
+        assertEquals(48, log.size)
+    }
+
+    @Test
     fun `a decoder is given start codes in place of lengths`() {
         val stored = byteArrayOf(0, 0, 0, 2, 9, 16, 0, 0, 0, 3, 101, 7, 8)
         assertArrayEquals(byteArrayOf(0, 0, 0, 1, 9, 16, 0, 0, 0, 1, 101, 7, 8), withStartCodes(stored, lengthBytes = 4))

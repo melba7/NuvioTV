@@ -7,7 +7,10 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -19,8 +22,8 @@ import okhttp3.Response
 /**
  * Helps the player with a link that is slow to answer. An add-on can need most of a minute to find a video, while the
  * player gives up each request after 15 seconds and asks again, and the add-on may then have to start over. So the
- * player's first request may wait for longer. In case that one got lost, this asks the link once more after a while.
- * What it gets then is kept for the player, whose own request is given up: it tries again at once and finds the video.
+ * player's first request may wait for longer. In case that one got lost, this asks the link again after a while. What
+ * it gets then is kept for the player, whose own request is given up: it tries again at once and finds the video.
  */
 internal class PatientOpener(
     private val client: OkHttpClient,
@@ -47,16 +50,22 @@ internal class PatientOpener(
         unanswered.clear()
     }
 
-    suspend fun helpWhenSlow() {
-        delay(slowAfterMs)
-        if (isOpened) return
-        val askedAtMs = SystemClock.uptimeMillis()
-        val head = LinkHead.read(client, link, headers)
-        val tookMs = SystemClock.uptimeMillis() - askedAtMs
-        Log.i(TAG, "SLOW_LINK: asked once more, ${if (head == null) "no video" else "found the video"} after $tookMs ms")
-        if (head == null || isOpened) return
-        head.keepFor(link)
-        unanswered.forEach { it.cancel() }
+    suspend fun helpWhenSlow(): Unit = coroutineScope {
+        val helpers = this
+        for (request in 1..MORE_REQUESTS) {
+            delay(slowAfterMs)
+            if (isOpened) break
+            launch {
+                val askedAtMs = SystemClock.uptimeMillis()
+                val head = LinkHead.read(client, link, headers)
+                val tookMs = SystemClock.uptimeMillis() - askedAtMs
+                Log.i(TAG, "SLOW_LINK: request $request more ${if (head == null) "found no video" else "found the video"} after $tookMs ms")
+                if (head == null || isOpened) return@launch
+                head.keepFor(link)
+                unanswered.forEach { it.cancel() }
+                helpers.cancel()
+            }
+        }
     }
 
     private companion object {
@@ -64,6 +73,7 @@ internal class PatientOpener(
 
         /** Links that answer at all mostly do so sooner. */
         const val SLOW_AFTER_MS = 9_000L
+        const val MORE_REQUESTS = 2
         const val FIRST_PATIENCE_SECONDS = 40L
     }
 }

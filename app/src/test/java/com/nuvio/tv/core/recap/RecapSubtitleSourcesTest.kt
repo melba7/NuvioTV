@@ -966,6 +966,35 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `an episode read ahead is looked at even if its file has no subtitles`() = runBlocking {
+        val script = RecapTestScript(33)
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
+        val lines = RecapTestEpisode().apply {
+            say("Previously on the show", pauseAfterMs = 700)
+            montage(before.filterIndexed { index, _ -> index % 12 == 5 }.take(20).map { it.text })
+            silence(9_000)
+            sayAll(script.sentences(400), pauseAfterMs = 1_500)
+        }.cues
+        val firstNewMs = (lines[20].endMs + 6_300) * 24 / 1_001 * 1_001 / 24
+        val pictures = List(24 * 120) { index ->
+            val timeMs = index * 1_001L / 24
+            RecapTestVideo.Picture(timeMs, if (index % 48 == 0) 9_000 else if (timeMs == firstNewMs) 8_000 else 2_000, isKey = index % 48 == 0)
+        }
+        suspend fun endOfRecap(lengthMs: Long): Long? {
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) before else if (number == 5) lines else null }
+            val video = RecapTestVideo.build(pictures = pictures, lengthMs = lengthMs)
+            engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "Show.S01E05.mkv", isPlaying = false)) {}
+            val text = store.load("tt0000001", 1, 5) ?: return null
+            return store.loadSeen("tt0000001", 1, 5, text.video!!)?.ends?.values?.single()
+        }
+
+        assertEquals(firstNewMs, endOfRecap(lengthMs = RecapTestVideo.lengthMs(lines)))
+        // Those words belong to a longer video than this one.
+        assertNull(endOfRecap(lengthMs = RecapTestVideo.lengthMs(lines) / 2))
+    }
+
+    @Test
     fun `an episode read ahead opens behind its title card, wherever the words have the end of the recap`() = runBlocking {
         val script = RecapTestScript(33)
         val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues

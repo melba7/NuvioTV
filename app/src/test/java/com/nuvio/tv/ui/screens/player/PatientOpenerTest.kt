@@ -139,6 +139,24 @@ class PatientOpenerTest {
     }
 
     @Test
+    fun `the link is asked a third time when the second request gets lost as well`() {
+        repeat(2) { answers.add(::noAnswer) }
+        val opener = PatientOpener(client, link, emptyMap(), slowAfterMs = 300)
+        val help = scope.launch { opener.helpWhenSlow() }
+        val source = sources(opener, help).createDataSource()
+        val spec = DataSpec(Uri.parse(link))
+
+        val waited = measureTime { assertThrows(HttpDataSource.HttpDataSourceException::class.java) { source.open(spec) } }
+        assertTrue("gave up after $waited", waited < 3.seconds)
+        assertEquals(videoBytes, source.open(spec))
+        runBlocking { help.join() }
+
+        assertEquals(3, timesAsked("/link"))
+        assertArrayEquals(piece(0, 1000), source.read(1000))
+        source.close()
+    }
+
+    @Test
     fun `a link that answers in time is asked once`() {
         answers.add { leadToVideo().setHeadersDelay(200, TimeUnit.MILLISECONDS) }
         val opener = PatientOpener(client, link, emptyMap(), slowAfterMs = 600)
@@ -171,7 +189,7 @@ class PatientOpenerTest {
     fun `the player's own answer counts when it comes first`() {
         answers.add { leadToVideo().setHeadersDelay(800, TimeUnit.MILLISECONDS) }
         answers.add(::noAnswer)
-        val opener = PatientOpener(client, link, emptyMap(), slowAfterMs = 300)
+        val opener = PatientOpener(client, link, emptyMap(), slowAfterMs = 500)
         val help = scope.launch { opener.helpWhenSlow() }
         val source = sources(opener, help).createDataSource()
 
@@ -188,7 +206,7 @@ class PatientOpenerTest {
     fun `an answer that is no video leaves the player's request alone`() {
         for (other in listOf({ MockResponse().setResponseCode(500) }, { MockResponse().setResponseCode(200).setBody("no") })) {
             answers.add { leadToVideo().setHeadersDelay(900, TimeUnit.MILLISECONDS) }
-            answers.add(other)
+            repeat(2) { answers.add(other) }
             val opener = PatientOpener(client, link, emptyMap(), slowAfterMs = 300)
             val help = scope.launch { opener.helpWhenSlow() }
             val source = sources(opener, help).createDataSource()
@@ -198,7 +216,7 @@ class PatientOpenerTest {
             source.close()
             ParallelRangeDataSource.releaseRetainedSession()
         }
-        assertEquals(4, timesAsked("/link"))
+        assertEquals(6, timesAsked("/link"))
     }
 
     @Test
