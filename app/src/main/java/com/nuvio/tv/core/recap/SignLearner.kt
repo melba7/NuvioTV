@@ -12,7 +12,7 @@ import kotlin.math.min
  * certain where the others start. A box that is like the first one but has other letters is not the
  * same: the names of people look like that.
  *
- * Tried out on 22 previews in six episodes of four seasons, with any two shots in place of the first
+ * Tried out on 24 previews in seven episodes of five seasons, with any two shots in place of the first
  * ones: it found the sign of the season each time, and never anything else.
  */
 internal class SignLearner {
@@ -140,15 +140,15 @@ internal class SignLearner {
         const val BEFORE_MS = 100_000L
         const val BEHIND_MS = 5_000L
 
-        /** The same sign differs by one or two from preview to preview, as what is behind it shines through. */
+        /** The same sign differs a little from preview to preview, as what is behind it shines through. */
         const val BRIGHTNESS_OFF = 6f
         const val BRIGHTNESS_SPREAD = 12f
-        const val COLOUR_OFF = 4f
+        const val COLOUR_OFF = 6f
         const val COLOUR_SPREAD = 6f
         const val FEWEST_FIELDS = 6
         const val FEWEST_COLOURS = 2
         const val GREY = 128
-        const val STRONG = 30
+        const val STRONG = 25
 
         const val SHORTEST_OPENING_MS = 150L
         const val LONGEST_OPENING_MS = 1_100L

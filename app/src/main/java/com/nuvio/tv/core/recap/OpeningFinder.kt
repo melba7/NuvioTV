@@ -16,7 +16,9 @@ internal class OpeningFinder(
     private val lines: List<Line>,
     private val stream: RecapWordStream,
     private val vocabulary: RecapVocabulary,
-    private val earlier: List<RecapWordStream>,
+    /** The words of earlier episodes, and how many episodes back each of them is. */
+    private val earlier: List<Pair<RecapWordStream, Int>>,
+    private val hints: OpeningHints,
 ) {
     /** The recap runs from line [first] to line [last]. */
     class Found(val first: Int, val last: Int, val matched: Int, val judged: Int)
@@ -24,26 +26,34 @@ internal class OpeningFinder(
     fun find(): Found? {
         val spoken = lines.indices.filter { lines[it].isSpoken && lines[it].startMs <= SEARCH_MS }
         if (spoken.size < MIN_LINES) return null
-        val marker = spoken.firstOrNull { lines[it].startMs <= MARKER_SEARCH_MS && isMarker(lines[it]) }
 
         // How well each telling line is found in an earlier episode; NaN when it tells nothing.
         val score = FloatArray(spoken.size) { Float.NaN }
         if (earlier.isNotEmpty()) for (k in spoken.indices) {
             val words = stream.lineWords[spoken[k]]
             if (!RecapMatcher.isJudged(words, vocabulary)) continue
-            score[k] = earlier.maxOf { RecapMatcher.find(words, it, vocabulary)?.score ?: 0f }
+            score[k] = earlier.maxOf { RecapMatcher.find(words, it.first, vocabulary)?.score ?: 0f }
         }
-        val first = if (marker != null) spoken.indexOf(marker) else firstRepeated(lines, spoken, score) ?: return null
-        val found = OpeningEnds(lines, spoken, first, score).all.maxByOrNull { it.total } ?: return null
-        // The words prove it, or else a clear title card after the announcement.
-        if (!found.isMatched && (marker == null || !found.hasTitle)) return null
-        return Found(spoken[first], spoken[found.at], found.matched, found.judged)
+        val foundAgain = FoundAgain(earlier.map { it.second })
+        val first = announcement(lines, spoken, hints) ?: firstRepeated(lines, spoken, score, foundAgain) ?: return null
+        val end = OpeningEnds(lines, spoken, first, score, foundAgain, RecapLength(hints.lengths)).best ?: return null
+        return Found(spoken[first], spoken[end.at], end.matched, end.judged)
     }
 
     companion object {
-        private val MARKERS = listOf("previously on", "previously in", "last time on", "last week on", "last season on")
+        private val MARKERS = listOf(
+            "previously on", "previous on", "previously in", "last time on", "last week on", "last season on",
+        )
 
-        fun isMarker(line: Line): Boolean {
+        /** Which of the [spoken] lines announces a recap. */
+        fun announcement(lines: List<Line>, spoken: List<Int>, hints: OpeningHints): Int? =
+            spoken.indices.firstOrNull { k ->
+                val line = lines[spoken[k]]
+                if (line.startMs > MARKER_SEARCH_MS) return null
+                isMarker(line) || (k == 0 && hints.isShowName(line.words))
+            }
+
+        private fun isMarker(line: Line): Boolean {
             if (line.kind != LineKind.SPEECH) return false
             val words = line.words
             if (words.isEmpty()) return false
@@ -52,8 +62,15 @@ internal class OpeningFinder(
             return MARKERS.any { text.contains(it) }
         }
 
-        /** The first of the [spoken] lines that was said before and is followed by more such lines. */
-        fun firstRepeated(lines: List<Line>, spoken: List<Int>, score: FloatArray): Int? {
+        /**
+         * Which of the [spoken] lines a recap without an announcement starts with: the first line of all when
+         * enough of what follows was said before, or else the first one followed by many that were.
+         */
+        fun firstRepeated(lines: List<Line>, spoken: List<Int>, score: FloatArray, foundAgain: FoundAgain): Int? {
+            val firstMs = lines[spoken.firstOrNull() ?: return null].startMs
+            val opening = spoken.indices.filter { lines[spoken[it]].startMs - firstMs <= MARKER_SEARCH_MS && !score[it].isNaN() }
+            val hits = opening.count { score[it] >= HIT }
+            if (foundAgain.forRecap(hits, opening.size - hits) >= SURELY) return 0
             for (k in spoken.indices) {
                 if (lines[spoken[k]].startMs > MARKER_SEARCH_MS) return null
                 if (score[k].isNaN() || score[k] < HIT) continue
@@ -67,5 +84,8 @@ internal class OpeningFinder(
         const val MARKER_SEARCH_MS = 45_000L
         private const val MIN_LINES = 4
         const val HIT = 0.7f
+
+        /** Twenty times as likely, as a natural logarithm. */
+        private const val SURELY = 3f
     }
 }

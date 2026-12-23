@@ -97,6 +97,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers, knownAddress = address)
                     } else null,
                     fileName = fileName,
+                    showName = contentName,
                     otherTrackTimelines = {
                         if (!readable) {
                             emptyList()

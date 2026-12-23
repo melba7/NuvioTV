@@ -46,9 +46,25 @@ class SignLearnerTest {
     }
 
     @Test
+    fun `a faint box is learned too, even if what is behind it shines through`() {
+        val first = preview { film.newSign(isFaint = true) }
+        val second = preview { film.newSign(isFaint = true, shines = 5) }
+
+        assertNull(learn(first))
+        val sign = checkNotNull(learn(second))
+
+        val looks = film.looks(everythingIn = first - 5_000..second + 5_000)
+        for (startMs in listOf(first, second)) {
+            assertTrue(looks.filter { it.timeMs in startMs - 5_000..startMs + 5_000 }.mapNotNull { sign.startSeenIn(it) }.let { told -> told.size > 40 && told.all { startMs in it } })
+        }
+    }
+
+    @Test
     fun `the names of two people are not a sign`() {
         assertNull(learn(preview { film.newSign(letters = 1) }))
         assertNull(learn(preview { film.newSign(letters = 2) }))
+        assertNull(learn(preview { film.newSign(letters = 3, isFaint = true) }))
+        assertNull(learn(preview { film.newSign(letters = 4, isFaint = true) }))
         // This one has been seen before.
         assertNotNull(learn(preview { film.newSign(letters = 1) }))
     }

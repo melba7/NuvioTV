@@ -8,6 +8,17 @@ import org.junit.Test
 
 class RecapDetectorTest {
 
+    /** Compares with the [earlier] episodes, of which the last one was on right before this one. */
+    private fun detect(
+        current: RecapTestEpisode,
+        vararg earlier: RecapTestEpisode,
+        hints: OpeningHints = OpeningHints(),
+    ): List<RecapSegment> = RecapDetector.search(
+        current.text(),
+        earlier.mapIndexed { index, episode -> EarlierEpisode(episode.text(), earlier.size - index) },
+        hints = hints,
+    ).segments
+
     @Test
     fun `opening recap built from two earlier episodes is found and ends before new material`() {
         val script = RecapTestScript(1)
@@ -22,7 +33,7 @@ class RecapDetectorTest {
         third.silence(6_000)
         val newLines = third.sayAll(script.sentences(300))
 
-        val segments = RecapDetector.detect(third.text(), listOf(first.text(), second.text()))
+        val segments = detect(third, first, second)
         val recap = segments.single { it.kind == RecapSegmentKind.RECAP }
 
         assertEquals(0L, recap.startMs)
@@ -44,7 +55,7 @@ class RecapDetectorTest {
         current.silence(5_000)
         val newLines = current.sayAll(script.sentences(200))
 
-        val recap = RecapDetector.detect(current.text(), listOf(earlier.text()))
+        val recap = detect(current, earlier)
             .single { it.kind == RecapSegmentKind.RECAP }
         assertTrue(recap.endMs >= recapLines.last().endMs)
         assertTrue(recap.endMs <= newLines.first().startMs)
@@ -59,7 +70,7 @@ class RecapDetectorTest {
         current.silence(20_000)
         val newLines = current.sayAll(script.sentences(200))
 
-        val recap = RecapDetector.detect(current.text(), emptyList()).single()
+        val recap = detect(current).single()
 
         assertEquals(RecapSegmentKind.RECAP, recap.kind)
         assertEquals(0L, recap.startMs)
@@ -76,7 +87,7 @@ class RecapDetectorTest {
         current.silence(6_000)
         current.sayAll(script.sentences(200))
 
-        assertTrue(RecapDetector.detect(current.text(), emptyList()).isEmpty())
+        assertTrue(detect(current).isEmpty())
     }
 
     @Test
@@ -91,10 +102,112 @@ class RecapDetectorTest {
         current.silence(20_000)
         val newLines = current.sayAll(script.sentences(200))
 
-        val recap = RecapDetector.detect(current.text(), listOf(earlier.text())).single()
+        val recap = detect(current, earlier).single()
 
         assertTrue(recap.endMs >= lastClip.last().endMs)
         assertTrue(recap.endMs <= newLines.first().startMs)
+    }
+
+    @Test
+    fun `lines missing from an episode some time back do not end the recap`() {
+        val script = RecapTestScript(37)
+        val fourBack = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        // The recap goes back that far once. Its other scenes are of episodes that are not known.
+        current.montage((40..44).map { fourBack.cues[it].text } + script.sentences(8))
+        current.silence(16_000)
+        val last = current.montage(script.sentences(26)).last()
+        current.silence(20_000)
+        val newLines = current.sayAll(script.sentences(200))
+
+        val found = RecapDetector.search(current.text(), listOf(EarlierEpisode(fourBack.text(), 4))).segments.single()
+
+        assertTrue("ends at ${found.endMs}, after the last line at ${last.endMs}", found.endMs >= last.endMs)
+        assertTrue(found.endMs <= newLines.first().startMs)
+    }
+
+    @Test
+    fun `phrases that are said in every episode do not make a short recap long`() {
+        val script = RecapTestScript(42)
+        val phrases = script.sentences(8)
+        val earlier = RecapTestEpisode().apply { for (phrase in phrases) { sayAll(script.sentences(30)); say(phrase) } }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val last = current.montage((60..72).map { earlier.cues[it].text }).last()
+        current.silence(10_000)
+        val newLines = phrases.flatMap { phrase -> current.sayAll(script.sentences(4)) + current.say(phrase) }
+        current.silence(8_000)
+        current.sayAll(script.sentences(200))
+
+        val found = detect(current, earlier).first()
+
+        assertEquals(last.endMs, found.talk!!.lastWordMs)
+        assertTrue(found.endMs <= newLines.first().startMs)
+    }
+
+    @Test
+    fun `the length of the recaps in other episodes tells two pauses apart`() {
+        val script = RecapTestScript(38)
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val first = current.montage(script.sentences(24)).last()
+        current.silence(20_000)
+        val second = current.montage(script.sentences(24)).last()
+        current.silence(20_000)
+        current.sayAll(script.sentences(200))
+        fun endIn(seasonOf: RecapCue): Long {
+            val lengths = List(3) { RecapLength.Known(seasonOf.endMs - current.cues.first().startMs, isSure = true) }
+            return detect(current, hints = OpeningHints(lengths = lengths)).single().talk!!.lastWordMs
+        }
+
+        assertEquals(first.endMs, endIn(first))
+        assertEquals(second.endMs, endIn(second))
+    }
+
+    @Test
+    fun `of two ends that are about as likely the earlier one is taken`() {
+        val script = RecapTestScript(39)
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val first = current.montage(script.sentences(34)).last()
+        current.silence(20_000)
+        current.montage(script.sentences(9))
+        current.silence(20_000)
+        current.sayAll(script.sentences(200))
+
+        assertEquals(first.endMs, detect(current).single().talk!!.lastWordMs)
+    }
+
+    @Test
+    fun `the name of the show in the first line announces a recap`() {
+        val script = RecapTestScript(40)
+        fun episode(firstLine: String) = RecapTestEpisode().apply {
+            say(firstLine)
+            montage(script.sentences(40))
+            silence(20_000)
+            sayAll(script.sentences(200))
+        }
+        val hints = OpeningHints(showName = "The Long Way: Caf\u00E9 Edition")
+
+        assertEquals(RecapSegmentKind.RECAP, detect(episode("..The Long Way..."), hints = hints).single().kind)
+        assertEquals(RecapSegmentKind.RECAP, detect(episode("CAFE EDITION"), hints = hints).single().kind)
+        assertTrue("without the name", detect(episode("..The Long Way...")).isEmpty())
+        assertTrue("a single word", detect(episode("Way"), hints = hints).isEmpty())
+        assertTrue("more than the name", detect(episode("This is the long way"), hints = hints).isEmpty())
+    }
+
+    @Test
+    fun `a recap that nobody announces and that starts at once is told by its first lines`() {
+        val script = RecapTestScript(41)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        // Half of the lines come from an episode that is not known.
+        val last = current.montage((40..80).flatMap { listOf(earlier.cues[it].text, script.sentence()) }).last()
+        current.silence(20_000)
+        current.sayAll(script.sentences(200))
+
+        assertEquals(last.endMs, detect(current, earlier).single().talk!!.lastWordMs)
     }
 
     @Test
@@ -103,7 +216,7 @@ class RecapDetectorTest {
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
 
-        assertTrue(RecapDetector.detect(current.text(), listOf(earlier.text())).isEmpty())
+        assertTrue(detect(current, earlier).isEmpty())
     }
 
     @Test
@@ -123,7 +236,7 @@ class RecapDetectorTest {
         val realThree = episode.sayAll(sceneThree)
         episode.sayAll(script.sentences(40))
 
-        val segments = RecapDetector.detect(episode.text(), emptyList())
+        val segments = detect(episode)
         val found = segments.single()
 
         assertEquals(RecapSegmentKind.PREVIEW, found.kind)
@@ -154,7 +267,7 @@ class RecapDetectorTest {
         episode.silence(3_000)
         episode.sayAll(script.sentences(80))
 
-        for (segment in RecapDetector.detect(episode.text(), emptyList())) {
+        for (segment in detect(episode)) {
             for (line in scene) {
                 assertTrue("real scene is untouched", line.endMs <= segment.startMs || line.startMs >= segment.endMs)
             }
@@ -181,7 +294,7 @@ class RecapDetectorTest {
         episode.say("[speaking Spanish]")
         episode.sayAll(sceneThree.subList(32, 60))
 
-        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+        val found = detect(episode).single()
 
         assertEquals(RecapSegmentKind.PREVIEW, found.kind)
         assertTrue("covers the first clip", found.startMs <= start.startMs)
@@ -200,7 +313,7 @@ class RecapDetectorTest {
         val next = episode.sayAll(script.sentences(60)).first()
         episode.sayAll(scene)
 
-        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+        val found = detect(episode).single()
 
         assertTrue(found.endMs <= next.startMs)
     }
@@ -217,7 +330,7 @@ class RecapDetectorTest {
         val next = episode.sayAll(script.sentences(40)).first()
         episode.sayAll(scene)
 
-        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+        val found = detect(episode).single()
 
         assertEquals(RecapSegmentKind.PREVIEW, found.kind)
         assertTrue(found.startMs <= preview.first().startMs)
@@ -235,7 +348,7 @@ class RecapDetectorTest {
         episode.sayAll(script.sentences(40))
         episode.sayAll(scene)
 
-        assertTrue(RecapDetector.detect(episode.text(), emptyList()).isEmpty())
+        assertTrue(detect(episode).isEmpty())
     }
 
     @Test
@@ -254,7 +367,7 @@ class RecapDetectorTest {
         episode.sayAll(scene.subList(6, 8))
         episode.sayAll(script.sentences(20))
 
-        val found = RecapDetector.detect(episode.text(), emptyList())
+        val found = detect(episode)
 
         assertTrue(found.none { it.startMs < original.last().endMs && it.endMs > original.first().startMs })
     }
@@ -268,7 +381,7 @@ class RecapDetectorTest {
             episode.say("oh my god")
             episode.say("i do not know what to do")
         }
-        assertTrue(RecapDetector.detect(episode.text(), emptyList()).isEmpty())
+        assertTrue(detect(episode).isEmpty())
     }
 
     @Test

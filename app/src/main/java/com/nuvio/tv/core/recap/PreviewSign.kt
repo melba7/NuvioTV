@@ -28,13 +28,15 @@ internal class PreviewSign(
     val standsUntilMs: Long,
     /** How the brightness changes from [FADES_FROM_MS] on, in steps of [FADE_STEP_MS], when it does. */
     private val fading: List<IntArray> = emptyList(),
+    /** How far the brightness of a picture can be from [brightness], on average. */
+    private val mostBrightnessOff: Int = MOST_BRIGHTNESS_OFF,
 ) {
     private val brightnessAt = row * PictureLook.COLUMNS + column
     private val blueAt = PictureLook.BRIGHTNESS_FIELDS + row / 2 * PictureLook.COLUMNS / 2 + colourColumn
     private val redAt = blueAt + PictureLook.COLOUR_FIELDS
 
     fun isIn(look: PictureLook): Boolean =
-        hasColours(look) && off(look, brightnessAt, brightness) <= MOST_BRIGHTNESS_OFF * brightness.size
+        hasColours(look) && off(look, brightnessAt, brightness) <= mostBrightnessOff * brightness.size
 
     private fun hasColours(look: PictureLook): Boolean =
         off(look, blueAt, blue) + off(look, redAt, red) <= MOST_COLOUR_OFF * (blue.size + red.size)
@@ -131,6 +133,11 @@ internal class PreviewSign(
             PreviewSign(
                 15, 3, intArrayOf(105, 130, 171, 145, 119, 171, 122), 2, intArrayOf(139, 155, 157), intArrayOf(114, 100, 95),
                 opensInMs = 550L..600L, standsUntilMs = 3_500,
+            ),
+            // Crimson, a bit higher up and smaller. Its letters hardly stand out, so the numbers have to be closer.
+            PreviewSign(
+                14, 3, intArrayOf(80, 78, 99, 106, 91, 78, 84), 2, intArrayOf(127, 126, 126), intArrayOf(147, 161, 159),
+                opensInMs = 500L..650L, standsUntilMs = 2_300, mostBrightnessOff = 5,
             ),
             // Orange to yellow. It gets a little darker while it stands, and did so in the same way in fourteen
             // previews of two episodes.

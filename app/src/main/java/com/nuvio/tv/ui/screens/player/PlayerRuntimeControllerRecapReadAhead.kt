@@ -24,7 +24,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
     val next = nextEpisodeVideo ?: return
     val season = next.season ?: return
     val episode = next.episode ?: return
-    if (_uiState.value.nextEpisode?.hasAired != true || recapSkipRepository.isReady(showId, season, episode)) return
+    if (_uiState.value.nextEpisode?.hasAired != true || recapSkipRepository.isReady(showId, season, episode, contentName)) return
     for (stream in streamsOf(next)) {
         val ready = (directDebridResolver.resolveToPlayableStream(stream, season, episode) as? DirectDebridPlayableResult.Success)?.stream
         val url = ready?.getStreamUrl()
@@ -40,6 +40,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
                 episode = episode,
                 video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers),
                 fileName = ready.behaviorHints?.filename ?: streamFilenameFromUrl(url),
+                showName = contentName,
                 isPlaying = false,
                 playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
                 note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },

@@ -14,9 +14,11 @@ import com.nuvio.tv.core.recap.RecapEpisodeText.LineKind
  * Tried out on 129 episodes: compared with two earlier episodes, it gives the same answer as all of the
  * lines, after 18 of them on average instead of 75.
  */
-internal class QuickOpening : MatroskaSubtitleTextReader.Order {
+internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : MatroskaSubtitleTextReader.Order {
     private val vocabulary = RecapVocabulary()
-    private val earlier = ArrayList<RecapWordStream>()
+    private val length = RecapLength(hints.lengths)
+    private val earlier = ArrayList<Pair<RecapWordStream, Int>>()
+    private var foundAgain = FoundAgain(emptyList())
     private var lines: MutableList<Line> = ArrayList()
     private var words = emptyArray<IntArray>()
     private var isRead = BooleanArray(0)
@@ -49,9 +51,10 @@ internal class QuickOpening : MatroskaSubtitleTextReader.Order {
 
     /** From now on the lines are looked for in this earlier episode as well, which takes a TV a moment to prepare. */
     @Synchronized
-    fun compareWith(episode: RecapEpisodeText) {
-        if (episode.lines.isEmpty()) return
-        earlier.add(RecapWordStream(episode, vocabulary))
+    fun compareWith(episode: EarlierEpisode) {
+        if (episode.text.lines.isEmpty()) return
+        earlier.add(RecapWordStream(episode.text, vocabulary) to episode.episodesBack)
+        foundAgain = FoundAgain(earlier.map { it.second })
         for (index in lines.indices) if (isRead[index]) judge(index)
         look()
     }
@@ -72,7 +75,7 @@ internal class QuickOpening : MatroskaSubtitleTextReader.Order {
 
     private fun judge(index: Int) {
         if (earlier.isEmpty() || !RecapMatcher.isJudged(words[index], vocabulary)) return
-        score[index] = earlier.maxOf { RecapMatcher.find(words[index], it, vocabulary)?.score ?: 0f }
+        score[index] = earlier.maxOf { RecapMatcher.find(words[index], it.first, vocabulary)?.score ?: 0f }
     }
 
     private fun look() {
@@ -82,33 +85,28 @@ internal class QuickOpening : MatroskaSubtitleTextReader.Order {
         val scores = FloatArray(spoken.size) { score[spoken[it]] }
         val telling = LinkedHashSet<Int>()
         val firstLines = lines.indices.take(ANNOUNCED_WITHIN_LINES)
-        val marker = firstLines.firstOrNull { lines[it].startMs <= OpeningFinder.MARKER_SEARCH_MS && OpeningFinder.isMarker(lines[it]) }
-        val first = when {
-            marker != null -> spoken.indexOf(marker)
+        val first = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints) ?: when {
             // Until the announcement has been read, it is taken to be there.
             firstLines.any { !isRead[it] } -> 0.also { telling.addAll(firstLines) }
             // Some recaps are not announced, but their first lines have been said before.
             earlier.isEmpty() -> return
-            else -> OpeningFinder.firstRepeated(lines, spoken, scores) ?: run {
+            else -> OpeningFinder.firstRepeated(lines, spoken, scores, foundAgain) ?: run {
                 wanted = lines.indices.take(LINES_WITHOUT_ANNOUNCEMENT).filter { !isRead[it] }
                 return
             }
         }
         if (first !in spoken.indices) return
-        val ends = OpeningEnds(lines, spoken, first, scores) { isRead[it] }.all
-        val best = ends.maxByOrNull { it.total } ?: return
-        val rivals = ends.filter { it !== best && it.mostTotal > best.total - CLEARLY }.sortedByDescending { it.mostTotal }
+        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, length) { isRead[it] }
+        val likeliest = ends.likeliest ?: return
+        val best = ends.best ?: likeliest
+        val rivals = ends.all.filter { it !== best && it.mostTotal > likeliest.total - CLEARLY }.sortedByDescending { it.mostTotal }
         for (end in listOf(best) + rivals) telling.addAll(around(end, spoken))
         if (earlier.isNotEmpty()) for (rival in rivals) {
             telling.addAll(between(minOf(rival.at, best.at) + 1, maxOf(rival.at, best.at), spoken))
         }
         wanted = telling.filter { !isRead[it] }
-        if (wanted.isNotEmpty()) return
-        // Compared with an earlier episode, the other lines would change nothing any more.
-        if (earlier.isEmpty() && rivals.any { it.total > best.total - CLEARLY }) return
-        if (best.isMatched || (marker != null && best.hasTitle)) {
-            found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged)
-        }
+        // The other lines would change nothing any more.
+        if (wanted.isEmpty() && best.isFounded) found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged)
     }
 
     /** The last words before the pause, the first ones after it, and what is in between. */

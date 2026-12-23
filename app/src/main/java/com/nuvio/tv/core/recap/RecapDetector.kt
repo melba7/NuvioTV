@@ -32,36 +32,33 @@ object RecapDetector {
         internal fun previewEndingAt(blackMs: Long): RecapSegment? = previews?.endingAt(blackMs)?.let { preview(lines, it) }
     }
 
-    fun detect(
+    internal fun search(
         current: RecapEpisodeText,
-        earlierEpisodes: List<RecapEpisodeText>,
+        earlierEpisodes: List<EarlierEpisode>,
         options: Options = Options(),
-    ): List<RecapSegment> = search(current, earlierEpisodes, options).segments
-
-    fun search(
-        current: RecapEpisodeText,
-        earlierEpisodes: List<RecapEpisodeText>,
-        options: Options = Options(),
-    ): Result = Search(current, earlierEpisodes, options).finish()
+        hints: OpeningHints = OpeningHints(),
+    ): Result = Search(current, earlierEpisodes, options, hints).finish()
 
     /**
      * The search in two steps. The recap comes first in the episode, and finding it takes a small
      * part of the time that the previews take.
      */
-    class Search(
+    internal class Search(
         current: RecapEpisodeText,
-        earlierEpisodes: List<RecapEpisodeText>,
+        earlierEpisodes: List<EarlierEpisode>,
         private val options: Options = Options(),
+        hints: OpeningHints = OpeningHints(),
     ) {
         private val lines = current.lines
         private val isWorthIt = lines.size >= MIN_LINES_TO_JUDGE
         private val vocabulary = RecapVocabulary()
-        private val earlier =
-            if (isWorthIt) earlierEpisodes.filter { it.lines.isNotEmpty() }.map { RecapWordStream(it, vocabulary) } else emptyList()
+        private val earlier = if (!isWorthIt) emptyList() else {
+            earlierEpisodes.filter { it.text.lines.isNotEmpty() }.map { RecapWordStream(it.text, vocabulary) to it.episodesBack }
+        }
         private val stream = RecapWordStream(current, vocabulary)
 
         val opening: RecapSegment? = if (isWorthIt && options.findOpeningRecap) {
-            OpeningFinder(lines, stream, vocabulary, earlier).find()?.let { opening(lines, it) }
+            OpeningFinder(lines, stream, vocabulary, earlier, hints).find()?.let { opening(lines, it) }
         } else null
 
         fun finish(): Result {
@@ -125,7 +122,7 @@ object RecapDetector {
     }
 
     private const val MIN_LINES_TO_JUDGE = 20
-    private const val SNAP_TO_START_MS = 12_000L
+    private const val SNAP_TO_START_MS = 16_000L
 
     /** Measured on the pictures of an episode: how long they go on after the last word. */
     private const val PREVIEW_TAIL_MS = 6_000L

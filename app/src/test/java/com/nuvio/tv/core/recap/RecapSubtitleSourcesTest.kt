@@ -329,6 +329,40 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `the other episodes of a season tell how long its recaps are`() = runBlocking {
+        val script = RecapTestScript(35)
+        val episode = RecapTestEpisode()
+        episode.say("Previously on the show")
+        val first = episode.montage(script.sentences(40)).last()
+        episode.silence(20_000)
+        val second = episode.montage(script.sentences(16)).last()
+        episode.silence(20_000)
+        episode.sayAll(script.sentences(300), pauseAfterMs = 1_500)
+        val video = RecapTestVideo.build(episode.cues)
+
+        /** Where the recap ends when those of three other episodes, of the season and show given, are that long. */
+        suspend fun lastWordMs(othersEndMs: Long, showId: String, season: Int): Long {
+            val store = RecapSubtitleStore(folder.newFolder())
+            val recap = RecapSegment(
+                startMs = 0L, endMs = othersEndMs + 5_000, kind = RecapSegmentKind.RECAP, matchedLines = 30, judgedLines = 32,
+                talk = RecapSegment.Talk(0L, 1_000L, othersEndMs, othersEndMs + 20_000),
+            )
+            // One that was on after this episode counts as well.
+            for (other in listOf(1, 2, 8)) store.saveFound(showId, season, other, RecapFoundParts(listOf(recap), 1, 500))
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            RecapSkipEngine(store) { _, _, _ -> null }
+                .run(RecapSkipEngine.Request("tt0000001", 4, 5, source(video))) { updates.add(it) }
+            assertEquals("told right the first time", updates.first().segments.first().talk, updates.last().segments.first().talk)
+            return updates.last().segments.first().talk!!.lastWordMs
+        }
+
+        assertEquals(first.endMs, lastWordMs(first.endMs, "tt0000001", season = 4))
+        assertEquals(second.endMs, lastWordMs(second.endMs, "tt0000001", season = 4))
+        assertEquals("another season", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 3))
+        assertEquals("another show", first.endMs, lastWordMs(second.endMs, "tt0000002", season = 4))
+    }
+
+    @Test
     fun `a slow server only has to tell a few lines before the recap is known`() = runBlocking {
         val script = RecapTestScript(34)
         val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }
@@ -357,7 +391,6 @@ class RecapSubtitleSourcesTest {
         }
 
         val firstLines = lines.count { it.startMs < 4 * 60_000L }
-        println("READS $readsUntilKnown of $firstLines")
         assertTrue("$readsUntilKnown reads for $firstLines lines", readsUntilKnown * 2 < firstLines)
         assertEquals(RecapSegmentKind.RECAP, updates.first().segments.single().kind)
         assertEquals(1, updates.first().earlierEpisodes)

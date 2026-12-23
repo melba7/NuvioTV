@@ -64,6 +64,19 @@ class RecapSubtitleStore(
         null
     }
 
+    /** What was found in the episodes of a season, by their number. */
+    @Synchronized
+    internal fun loadFoundInSeason(showId: String, season: Int): Map<Int, RecapFoundParts> =
+        showDirectory(showId).listFiles().orEmpty().mapNotNull { file ->
+            val (_, episode) = parseName(file.name, FOUND_SUFFIX)?.takeIf { it.first == season } ?: return@mapNotNull null
+            val found = try {
+                RecapFoundParts.decode(file.readText())
+            } catch (_: Exception) {
+                null
+            }
+            found?.let { episode to it }
+        }.toMap()
+
     /** Keeps what the pictures of [video] have shown about the parts of an episode. */
     @Synchronized
     internal fun saveSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark, seen: SeenEdges) {
@@ -131,8 +144,9 @@ class RecapSubtitleStore(
     private fun seenFileFor(showId: String, season: Int, episode: Int): File =
         File(showDirectory(showId), "s${season}e$episode$SEEN_SUFFIX")
 
-    private fun parseName(name: String): Pair<Int, Int>? {
-        val match = NAME.matchEntire(name) ?: return null
+    /** The season and the episode that a file is about, if its name ends with [suffix]. */
+    private fun parseName(name: String, suffix: String = SUFFIX): Pair<Int, Int>? {
+        val match = NAME.matchEntire(name.takeIf { it.endsWith(suffix) }?.removeSuffix(suffix) ?: return null) ?: return null
         return (match.groupValues[1].toIntOrNull() ?: return null) to (match.groupValues[2].toIntOrNull() ?: return null)
     }
 
@@ -142,6 +156,6 @@ class RecapSubtitleStore(
         const val SUFFIX = ".lines.gz"
         const val FOUND_SUFFIX = ".parts"
         const val SEEN_SUFFIX = ".edges"
-        val NAME = Regex("s(\\d+)e(\\d+)\\.lines\\.gz")
+        val NAME = Regex("s(\\d+)e(\\d+)")
     }
 }

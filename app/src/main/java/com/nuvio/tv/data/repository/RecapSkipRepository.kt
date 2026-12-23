@@ -48,7 +48,8 @@ class RecapSkipRepository @Inject constructor(
     private val recentMisses = LruCache<String, Long>(RECENT_MISSES)
 
     /** True when an episode can be opened right behind its recap. */
-    suspend fun isReady(showId: String, season: Int, episode: Int): Boolean = engine.isReady(showId, season, episode)
+    suspend fun isReady(showId: String, season: Int, episode: Int, showName: String?): Boolean =
+        engine.isReady(showId, season, episode, showName)
 
     /** To be called when the app starts, as an update of it can find other parts than before. */
     suspend fun renewParts() {

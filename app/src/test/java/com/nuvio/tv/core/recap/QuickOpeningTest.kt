@@ -1,7 +1,6 @@
 package com.nuvio.tv.core.recap
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,8 +10,7 @@ class QuickOpeningTest {
     private fun QuickOpening.begin(cues: List<RecapCue>) = begin(cues.map { it.startMs..it.endMs })
 
     /** Reads one line after the other, in the order asked for, until the end is clear. Returns how many that took. */
-    private fun QuickOpening.readUntilClear(cues: List<RecapCue>): Int {
-        val left = cues.indices.toMutableSet()
+    private fun QuickOpening.readUntilClear(cues: List<RecapCue>, left: MutableSet<Int> = cues.indices.toMutableSet()): Int {
         while (opening == null && left.isNotEmpty()) {
             val index = next { it in left } ?: left.first()
             left.remove(index)
@@ -22,7 +20,8 @@ class QuickOpeningTest {
     }
 
     private fun recapOf(cues: List<RecapCue>, vararg earlier: RecapTestEpisode): RecapSegment? =
-        RecapDetector.detect(RecapEpisodeText.from(cues), earlier.map { it.text() }).firstOrNull { it.kind == RecapSegmentKind.RECAP }
+        RecapDetector.search(RecapEpisodeText.from(cues), earlier.map { EarlierEpisode(it.text(), 1) }).segments
+            .firstOrNull { it.kind == RecapSegmentKind.RECAP }
 
     @Test
     fun `the end of a recap is clear long before all of its lines have been read`() {
@@ -37,7 +36,7 @@ class QuickOpeningTest {
         current.silence(12_000)
         current.sayAll(script.sentences(40))
         val quick = QuickOpening().apply {
-            compareWith(earlier.text())
+            compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
 
@@ -60,7 +59,7 @@ class QuickOpeningTest {
         current.say("[crowd cheering]", pauseAfterMs = 5_000)
         current.sayAll(script.sentences(40))
         val quick = QuickOpening().apply {
-            compareWith(earlier.text())
+            compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
 
@@ -80,7 +79,7 @@ class QuickOpeningTest {
         current.silence(12_000)
         current.sayAll(script.sentences(40))
         val quick = QuickOpening().apply {
-            compareWith(earlier.text())
+            compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
 
@@ -99,7 +98,7 @@ class QuickOpeningTest {
         current.silence(12_000)
         current.sayAll(script.sentences(40))
         val quick = QuickOpening().apply {
-            compareWith(earlier.text())
+            compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
 
@@ -108,25 +107,40 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `without earlier episodes only a clear title card tells`() {
+    fun `without earlier episodes the pauses alone have to tell`() {
         val script = RecapTestScript(55)
-        fun episode(secondPauseMs: Long) = RecapTestEpisode().apply {
-            say("Previously on the show")
-            montage(script.sentences(42))
-            silence(16_000)
-            montage(script.sentences(8))
-            silence(secondPauseMs)
-            sayAll(script.sentences(40))
-        }.cues
-        val twoPauses = QuickOpening().apply { begin(episode(16_000)) }
-        val onePause = QuickOpening().apply { begin(episode(500)) }
+        val sentences = script.sentences(90)
+        for (secondPauseMs in listOf(500L, 16_000L)) {
+            val current = RecapTestEpisode()
+            current.say("Previously on the show")
+            val last = current.montage(sentences.take(42)).last()
+            current.silence(16_000)
+            current.montage(sentences.subList(42, 50))
+            current.silence(secondPauseMs)
+            current.sayAll(sentences.drop(50))
+            val quick = QuickOpening().apply { begin(current.cues) }
 
-        twoPauses.readUntilClear(episode(16_000))
-        val reads = onePause.readUntilClear(episode(500))
+            val reads = quick.readUntilClear(current.cues)
 
-        assertNull(twoPauses.opening)
-        assertNotNull(onePause.opening)
-        assertTrue("$reads lines read", reads <= 10)
+            assertTrue("$reads lines read", reads <= 15)
+            assertEquals("the earlier one of two", last.endMs, quick.opening!!.talk!!.lastWordMs)
+            assertEquals(recapOf(current.cues)!!.talk, quick.opening!!.talk)
+        }
+    }
+
+    @Test
+    fun `nothing is said to be the end of a recap when no pause looks like it`() {
+        val script = RecapTestScript(57)
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        current.montage(script.sentences(12))
+        current.silence(6_000)
+        current.sayAll(script.sentences(80))
+        val quick = QuickOpening().apply { begin(current.cues) }
+
+        quick.readUntilClear(current.cues)
+
+        assertNull(quick.opening)
     }
 
     @Test
@@ -141,11 +155,15 @@ class QuickOpeningTest {
         current.silence(16_000)
         current.sayAll(script.sentences(40))
         val quick = QuickOpening().apply { begin(current.cues) }
-        quick.readUntilClear(current.cues)
-        assertNull("two pauses are about as likely", quick.opening)
+        val left = current.cues.indices.toMutableSet()
+        quick.readUntilClear(current.cues, left)
+        assertTrue("two pauses are about as likely", quick.opening!!.talk!!.lastWordMs < last.endMs)
 
-        quick.compareWith(earlier.text())
+        quick.compareWith(EarlierEpisode(earlier.text(), 1))
 
+        assertNull("the words tell more, and have to be read first", quick.opening)
+        val reads = quick.readUntilClear(current.cues, left)
         assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
+        assertTrue("$reads of ${current.cues.size} lines read", reads <= 25)
     }
 }

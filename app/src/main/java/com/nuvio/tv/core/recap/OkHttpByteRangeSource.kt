@@ -4,7 +4,10 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -22,8 +25,8 @@ class OkHttpByteRangeSource(
     private val url: String,
     private val headers: Map<String, String>,
     private val maxRequests: Int = DEFAULT_MAX_REQUESTS,
-    /** Where the link led somebody else who has opened it, if anybody has. */
-    private val knownAddress: () -> String? = { null },
+    /** Where the link led somebody else who has opened it, if anybody has. Null when nobody else opens it. */
+    private val knownAddress: (() -> String?)? = null,
 ) : ByteRangeSource {
     private val client = client.newBuilder()
         // A queue of its own: in the player's queue these reads would wait for the video, and the
@@ -67,7 +70,7 @@ class OkHttpByteRangeSource(
     }
 
     private suspend fun readOnce(start: Long, length: Int): ByteArray? {
-        val direct = resolvedUrl ?: knownAddress()?.takeIf { it != badAddress }
+        val direct = resolvedUrl ?: addressFoundByOthers()
         if (direct != null) {
             readFrom(direct, start, length)?.let { return it }
             // The direct address may have expired; go back to the original link.
@@ -75,7 +78,34 @@ class OkHttpByteRangeSource(
             resolvedUrl = null
             if (closed) return null
         }
-        return readFrom(url, start, length)
+        return readFromLink(start, length)
+    }
+
+    private fun addressFoundByOthers(): String? = knownAddress?.invoke()?.takeIf { it != badAddress }
+
+    /** A link can leave one request without an answer while it answers the next one, of somebody else, at once. */
+    private suspend fun readFromLink(start: Long, length: Int): ByteArray? {
+        if (knownAddress == null) return readFrom(url, start, length)
+        return coroutineScope {
+            val answer = async { readFrom(url, start, length) }
+            val address = async {
+                var found = addressFoundByOthers()
+                while (found == null) {
+                    delay(LOOK_EVERY_MS)
+                    found = addressFoundByOthers()
+                }
+                // The answer can be on its way as well by now.
+                delay(ANSWER_PATIENCE_MS)
+                found
+            }
+            select {
+                answer.onAwait { it }
+                address.onAwait {
+                    answer.cancel()
+                    readFrom(it, start, length)
+                }
+            }.also { address.cancel() }
+        }
     }
 
     private suspend fun readFrom(address: String, start: Long, length: Int): ByteArray? {
@@ -152,6 +182,8 @@ class OkHttpByteRangeSource(
         const val MAX_AT_ONCE = 10
         const val RETRY_DELAY_MS = 500L
         const val CALL_TIMEOUT_SECONDS = 12L
+        const val LOOK_EVERY_MS = 100L
+        const val ANSWER_PATIENCE_MS = 500L
         val SKIPPED_HEADERS = listOf("Range", "Accept-Encoding", "Content-Length", "Host")
     }
 }
