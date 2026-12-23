@@ -11,6 +11,7 @@ import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.Video
+import com.nuvio.tv.domain.model.flattenInSearchOrder
 import com.nuvio.tv.domain.model.scraperIdFromPluginBingeGroup
 import kotlinx.coroutines.delay
 
@@ -23,40 +24,49 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
     val next = nextEpisodeVideo ?: return
     val season = next.season ?: return
     val episode = next.episode ?: return
-    if (_uiState.value.nextEpisode?.hasAired != true || recapSkipRepository.hasRead(showId, season, episode)) return
-    val stream = sameReleaseOf(next)
-    val url = stream?.getStreamUrl()
-    if (url == null || !isReadableInPieces(url)) {
-        Log.d(RECAP_SKIP_TAG, "next episode: not to be had from the same release")
-        return
+    if (_uiState.value.nextEpisode?.hasAired != true || recapSkipRepository.isReady(showId, season, episode)) return
+    for (stream in streamsOf(next)) {
+        val ready = (directDebridResolver.resolveToPlayableStream(stream, season, episode) as? DirectDebridPlayableResult.Success)?.stream
+        val url = ready?.getStreamUrl()
+        if (url == null || !isReadableInPieces(url)) {
+            Log.d(RECAP_SKIP_TAG, "next episode: a link that cannot be read ahead")
+            continue
+        }
+        val headers = PlayerMediaSourceFactory.sanitizeHeaders(ready.behaviorHints?.proxyHeaders?.request)
+        val done = recapSkipRepository.detect(
+            RecapSkipEngine.Request(
+                showId = showId,
+                season = season,
+                episode = episode,
+                video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers),
+                fileName = ready.behaviorHints?.filename,
+                isPlaying = false,
+                playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
+                note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },
+            )
+        ) {}
+        if (done) return
     }
-    val headers = PlayerMediaSourceFactory.sanitizeHeaders(stream.behaviorHints?.proxyHeaders?.request)
-    recapSkipRepository.detect(
-        RecapSkipEngine.Request(
-            showId = showId,
-            season = season,
-            episode = episode,
-            video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers),
-            fileName = stream.behaviorHints?.filename,
-            isPlaying = false,
-            playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
-            note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },
-        )
-    ) {}
 }
 
-/** The [next] episode as the same release from the same source, ready to be played, or null. */
-private suspend fun PlayerRuntimeController.sameReleaseOf(next: Video): Stream? {
-    val type = contentType ?: return null
+/**
+ * Where to read the [next] episode from, best first. The same release from the same source is what
+ * plays next. When there is none, the first ones in the list have to do: their words are also those
+ * of another release whose subtitles have the same times, and that shows as soon as it is opened.
+ */
+private suspend fun PlayerRuntimeController.streamsOf(next: Video): List<Stream> {
+    val type = contentType ?: return emptyList()
+    val nextEpisode = next.episode ?: return emptyList()
     val bingeGroup = currentStreamBingeGroup?.takeIf { it.isNotBlank() }
-    val fileName = FilenameEpisodeMatcher.buildNextFilename(
-        filename = currentFilename.orEmpty(),
-        currentSeason = currentSeason,
-        currentEpisode = currentEpisode ?: return null,
-        nextSeason = next.season,
-        nextEpisode = next.episode ?: return null,
-    )
-    if (bingeGroup == null && fileName == null) return null
+    val fileName = currentEpisode?.let {
+        FilenameEpisodeMatcher.buildNextFilename(
+            filename = currentFilename.orEmpty(),
+            currentSeason = currentSeason,
+            currentEpisode = it,
+            nextSeason = next.season,
+            nextEpisode = nextEpisode,
+        )
+    }
 
     // The same search as the one made when the next episode is played, which then uses its results.
     val continuingPlugin = scraperIdFromPluginBingeGroup(bingeGroup) != null
@@ -72,16 +82,27 @@ private suspend fun PlayerRuntimeController.sameReleaseOf(next: Video): Stream? 
         contentId = contentId,
     ).collect { if (it is NetworkResult.Success) results = it.data }
 
-    val streams = results.flatMap { it.streams }.filter { !it.isExternal() && !it.isUsenet() }
+    val streams = StreamAutoPlaySelector.orderAddonStreams(results, emptyList(), firstAddonName = currentAddonName)
+        .flattenInSearchOrder()
+        .filter { !it.isExternal() && !it.isUsenet() }
     val sameGroup = if (bingeGroup != null) streams.filter { it.behaviorHints?.bingeGroup == bingeGroup } else emptyList()
     fun List<Stream>.withFileName() = firstOrNull { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, fileName) }
     val same = sameGroup.withFileName()
         ?: bingeGroup?.let { StreamAutoPlaySelector.selectBingeGroupMatch(streams, it) }
         ?: streams.withFileName()
-        ?: return null
-    return (directDebridResolver.resolveToPlayableStream(same, next.season, next.episode) as? DirectDebridPlayableResult.Success)
-        ?.stream
+    val others = streams.filter { it.getStreamUrl() != null || it.isDirectDebrid() }
+        .filterNot { NOT_READY.containsMatchIn("${it.name} ${it.title} ${it.description}") }
+        .take(MAX_OTHER_RELEASES)
+    Log.d(
+        RECAP_SKIP_TAG,
+        "next episode: ${results.size} sources, ${streams.size} streams, ${sameGroup.size} of the same group, " +
+            if (same != null) "the same release is there" else "trying ${others.size} other releases"
+    )
+    return if (same != null) listOf(same) else others
 }
 
+/** How add-ons mark a stream that would first have to be fetched for the viewer. */
+private val NOT_READY = Regex("uncached|download|\u23F3|\u2B07", RegexOption.IGNORE_CASE)
+private const val MAX_OTHER_RELEASES = 2
 private const val READ_AHEAD_AFTER_MS = 60_000L
 private const val READ_AHEAD_PATIENCE_MS = 60_000L

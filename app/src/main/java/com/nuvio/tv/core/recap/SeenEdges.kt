@@ -10,12 +10,15 @@ internal class SeenEdges(
     val starts: Map<RecapSegment.Talk, Long>,
     /** What the words took for a preview and turned out to be a scene. */
     val scenes: Set<RecapSegment.Talk>,
+    /** Where parts end that do not end in black. */
+    val ends: Map<RecapSegment.Talk, Long> = emptyMap(),
 ) {
     /** [video] is the one the pictures are of. */
     fun encode(video: RecapVideoMark): String = buildString {
         append(HEADER).append('\t').append(video.lengthMs).append('\t').append(video.nameHash).append('\n')
         for (black in blacks) row(BLACK, black.fromMs, black.untilMs)
         for ((talk, startMs) in starts) row(START, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, startMs)
+        for ((talk, endMs) in ends) row(END, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, endMs)
         for (talk in scenes) row(SCENE, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs)
     }
 
@@ -27,9 +30,10 @@ internal class SeenEdges(
 
     companion object {
         /** Goes up whenever the pictures are read in another way than before. */
-        private const val HEADER = "recap-edges-2"
+        private const val HEADER = "recap-edges-3"
         private const val BLACK = "black"
         private const val START = "start"
+        private const val END = "end"
         private const val SCENE = "scene"
 
         /** Null when [encoded] is not about [video]. */
@@ -39,17 +43,19 @@ internal class SeenEdges(
             if (head[2].toIntOrNull() != video.nameHash || !video.hasLength(head[1].toLongOrNull() ?: return null)) return null
             val blacks = ArrayList<BlackScreen>()
             val starts = HashMap<RecapSegment.Talk, Long>()
+            val ends = HashMap<RecapSegment.Talk, Long>()
             val scenes = HashSet<RecapSegment.Talk>()
             for (row in rows.drop(1)) {
                 val times = row.drop(1).map { it.toLongOrNull() ?: return null }
                 when {
                     row[0] == BLACK && times.size == 2 -> blacks.add(BlackScreen(times[0], times[1]))
                     row[0] == START && times.size == 5 -> starts[talk(times)] = times[4]
+                    row[0] == END && times.size == 5 -> ends[talk(times)] = times[4]
                     row[0] == SCENE && times.size == 4 -> scenes.add(talk(times))
                     else -> return null
                 }
             }
-            return SeenEdges(blacks, starts, scenes)
+            return SeenEdges(blacks, starts, scenes, ends)
         }
 
         private fun talk(times: List<Long>) = RecapSegment.Talk(times[0], times[1], times[2], times[3])

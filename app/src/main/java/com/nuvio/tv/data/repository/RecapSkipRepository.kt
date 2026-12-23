@@ -47,9 +47,8 @@ class RecapSkipRepository @Inject constructor(
     private val recentFiles = LruCache<String, List<RecapCue>>(RECENT_FILES)
     private val recentMisses = LruCache<String, Long>(RECENT_MISSES)
 
-    /** True when the words of an episode have been read before. */
-    suspend fun hasRead(showId: String, season: Int, episode: Int): Boolean =
-        withContext(Dispatchers.IO) { store.load(showId, season, episode)?.isCurrentFormat == true }
+    /** True when an episode can be opened right behind its recap. */
+    suspend fun isReady(showId: String, season: Int, episode: Int): Boolean = engine.isReady(showId, season, episode)
 
     /** Keeps what the pictures of [video] have shown about the parts of an episode, for the next time. */
     internal suspend fun saveSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark, seen: SeenEdges) {
@@ -94,11 +93,15 @@ class RecapSkipRepository @Inject constructor(
         }
     }
 
-    /** Adds what pictures look like, in numbers, to the file with the ones before. */
+    /**
+     * Adds what pictures look like, in numbers, to the file with the ones before. That file is
+     * large, so there is only one: that of the episode played last.
+     */
     fun addLooks(season: Int, episode: Int, rows: String) {
         try {
             val directory = context.getExternalFilesDir("recap-skip") ?: return
-            val file = File(directory, "S${season}E$episode-looks.txt")
+            val file = File(directory, "S${season}E$episode$LOOKS_SUFFIX")
+            directory.listFiles().orEmpty().filter { it.name.endsWith(LOOKS_SUFFIX) && it != file }.forEach { it.delete() }
             if (file.length() > MAX_LOOKS_BYTES) file.delete()
             file.appendText(rows)
         } catch (_: Exception) {
@@ -213,7 +216,8 @@ class RecapSkipRepository @Inject constructor(
         const val MIN_USABLE_LINES = 100
         const val RECENT_FILES = 8
         const val RECENT_MISSES = 64
-        const val MAX_LOOKS_BYTES = 40L * 1024 * 1024
+        const val LOOKS_SUFFIX = "-looks.txt"
+        const val MAX_LOOKS_BYTES = 16L * 1024 * 1024
         const val MISS_MEMORY_MS = 10 * 60_000L
     }
 }

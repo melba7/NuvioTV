@@ -256,6 +256,106 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return cues.filterNotNull()
     }
 
+    /**
+     * Notes how much every picture shown from [fromMs] to [untilMs] takes in [log], which means
+     * reading all of the video there. Returns false when that is too much or not possible.
+     */
+    internal suspend fun readPictureSizes(
+        fromMs: Long,
+        untilMs: Long,
+        log: VideoPictureLog,
+        beforeEach: suspend () -> Unit = {},
+    ): Boolean {
+        val first = keyPictures.lastOrNull { it.timeMs <= fromMs } ?: return false
+        val last = keyPictures.firstOrNull { it.timeMs > untilMs } ?: return false
+        if (last.position - first.position !in 1..MAX_PICTURES_BYTES) return false
+        // Where in the file the bytes begin that are at hand, and where in them the next element is.
+        var bytesAt = first.position
+        var bytes = ByteArray(0)
+        var p = -1
+        var clusterTicks = Long.MIN_VALUE
+        val firstTicks = first.timeMs * 1_000_000L / timestampScaleNs
+        while (bytesAt + maxOf(p, 0) < last.position) {
+            val element = if (p < 0) null else Ebml.element(bytes, p)
+            // The head of a block is enough, but a group tells only at its end what it needs.
+            val needed = when {
+                element == null -> p + BLOCK_HEAD_BYTES
+                element.id == ID_BLOCK_GROUP -> element.end.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                else -> element.dataStart + BLOCK_HEAD_BYTES
+            }
+            if (p < 0 || needed > bytes.size) {
+                if (needed > MAX_BLOCK_BYTES + maxOf(p, 0)) return false
+                beforeEach()
+                val more = fetch(bytesAt + bytes.size, PICTURES_READ_BYTES) ?: return false
+                val kept = if (p < 0) bytes else bytes.copyOfRange(minOf(p, bytes.size), bytes.size)
+                bytesAt += bytes.size - kept.size
+                bytes = kept + more
+                p = if (p < 0) firstBlockIn(bytes) ?: return false else 0
+                continue
+            }
+            if (element == null) return false
+            when (element.id) {
+                ID_CLUSTER -> {
+                    p = element.dataStart
+                    continue
+                }
+                ID_TIMESTAMP -> clusterTicks = Ebml.unsigned(bytes, element)
+                ID_SIMPLE_BLOCK, ID_BLOCK_GROUP -> pictureIn(bytes, element)?.let { picture ->
+                    // The first one is known from the index, and tells when its cluster starts.
+                    if (clusterTicks == Long.MIN_VALUE) clusterTicks = firstTicks - picture.ticks
+                    log.add(ticksToMs(clusterTicks + picture.ticks), picture.bytes, picture.isKey)
+                }
+            }
+            if (element.size < 0) return false
+            // The rest of a block may not be at hand yet; nothing in it is needed.
+            val end = element.end
+            if (end > bytes.size) {
+                bytesAt += end
+                bytes = ByteArray(0)
+                p = 0
+            } else p = end.toInt()
+        }
+        return true
+    }
+
+    private class StoredPicture(val ticks: Long, val bytes: Int, val isKey: Boolean)
+
+    /** The picture in a block of the video track, or null when it is a block of another one. */
+    private fun pictureIn(bytes: ByteArray, element: Ebml.Element): StoredPicture? {
+        var block = element
+        var isKey = false
+        if (element.id == ID_BLOCK_GROUP) {
+            var inner: Ebml.Element? = null
+            isKey = true
+            Ebml.children(bytes, element.dataStart, element.end.toInt()) { child ->
+                if (child.id == ID_BLOCK) inner = child
+                if (child.id == ID_REFERENCE_BLOCK) isKey = false
+            }
+            block = inner ?: return null
+        }
+        val number = Ebml.vint(bytes, block.dataStart) ?: return null
+        if (number.value != videoTrackNumber) return null
+        val head = block.dataStart + number.length
+        val ticks = ((bytes[head].toInt() shl 8) or (bytes[head + 1].toInt() and 0xFF)).toShort().toLong()
+        if (element.id == ID_SIMPLE_BLOCK) isKey = bytes[head + 2].toInt() and 0x80 != 0
+        return StoredPicture(ticks, (block.end - head - 3).toInt(), isKey)
+    }
+
+    /** The index gives a place up to the length of a cluster's header before the block itself. */
+    private fun firstBlockIn(bytes: ByteArray): Int? = (0..MAX_CLUSTER_HEADER_BYTES).firstOrNull { offset ->
+        val element = Ebml.element(bytes, offset) ?: return@firstOrNull false
+        when (element.id) {
+            ID_CLUSTER -> true
+            ID_SIMPLE_BLOCK -> element.size in 5..MAX_BLOCK_BYTES && Ebml.vint(bytes, element.dataStart)?.value == videoTrackNumber
+            ID_BLOCK_GROUP -> {
+                val block = Ebml.element(bytes, element.dataStart)
+                element.size in 5..MAX_BLOCK_BYTES && block?.id == ID_BLOCK &&
+                    Ebml.vint(bytes, block.dataStart)?.value == videoTrackNumber
+            }
+            else -> false
+        }
+    }
+
     /** True when the index says where each line is, which this reader needs. */
     fun canRead(track: Track): Boolean =
         track.isText && track.compression != COMPRESSION_UNSUPPORTED &&
@@ -460,6 +560,13 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val MAX_LINE_MS = 15_000L
         private const val MIN_TRACK_LINES = 30
 
+        /** Some 15 seconds of the largest videos. */
+        private const val MAX_PICTURES_BYTES = 60L * 1024 * 1024
+        private const val PICTURES_READ_BYTES = 1024 * 1024
+        private const val MAX_BLOCK_BYTES = 8 * 1024 * 1024
+        private const val BLOCK_HEAD_BYTES = 16
+        private const val MAX_CLUSTER_HEADER_BYTES = 12
+
         private const val COMPRESSION_NONE = 0
         private const val COMPRESSION_ZLIB = 1
         private const val COMPRESSION_HEADER_STRIPPING = 2
@@ -499,10 +606,12 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val ID_CUE_RELATIVE_POSITION = 0xF0L
         private const val ID_CUE_DURATION = 0xB2L
         private const val ID_CLUSTER = 0x1F43B675L
+        private const val ID_TIMESTAMP = 0xE7L
         private const val ID_SIMPLE_BLOCK = 0xA3L
         private const val ID_BLOCK_GROUP = 0xA0L
         private const val ID_BLOCK = 0xA1L
         private const val ID_BLOCK_DURATION = 0x9BL
+        private const val ID_REFERENCE_BLOCK = 0xFBL
         private const val TRACK_TYPE_VIDEO = 1L
         private const val TRACK_TYPE_SUBTITLE = 17L
     }

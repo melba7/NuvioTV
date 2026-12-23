@@ -11,6 +11,7 @@ import org.junit.Test
 class PartPlannerTest {
     private val film = Film()
     private var planner = PartPlanner()
+    private val looks = PictureLooks()
 
     @Test
     fun `the words give the edges until the pictures are there`() {
@@ -51,9 +52,93 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `of two cuts close together the first one counts`() {
+        film.scene(until = 58_000)
+        film.shot(until = 65_600)
+        val start = film.shot(until = 65_940)
+        film.shot(until = 92_300)
+        val part = preview(beforeEndMs = 58_000, firstWordMs = 66_900, lastWordMs = 90_000, nextMs = 104_000)
+
+        val startMs = plan(listOf(part)).single().startMs
+
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+    }
+
+    @Test
     fun `starts with the second shot of a preview when nobody talks in its first one`() {
         // The sizes do not tell that from a scene that ends in silence. It starts at 4.76 s.
         assertStartsAt(8_008, REAL_START_1, beforeEndMs = 0, firstWordMs = 9_400)
+    }
+
+    @Test
+    fun `what the pictures look like tells better where a preview starts than their sizes`() {
+        film.scene(until = 58_000)
+        val start = film.shot(until = 62_000)
+        film.shot(until = 65_600)
+        film.scene(until = 92_300)
+        film.black(2_045)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 58_000, place = 1)
+        seen.shot(untilMs = 62_000, place = 3, camera = 1)
+        seen.preview(untilMs = 92_300, place = 3)
+        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 90_000, nextMs = 104_000)
+
+        // As long as not all of them have been looked at, the sizes have to do.
+        looks.add(seen, everythingIn = 53_000L..60_000L)
+        assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs > start + 1_000)
+        assertEquals(listOf(56_000L..64_500L), planner.stretchesToSee(listOf(part)))
+        looks.add(seen, everythingIn = 53_000L..67_500L)
+        val startMs = plan(listOf(part), positionMs = 20_000).single().startMs
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+        assertEquals(1, planner.seen.starts.size)
+        assertTrue(planner.stretchesToSee(listOf(part)).isEmpty())
+    }
+
+    @Test
+    fun `a guess holds until the pictures have been looked at, however late that is`() {
+        film.scene(until = 58_000)
+        val start = film.shot(until = 62_000)
+        film.shot(until = 65_600)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 58_000, place = 1)
+        seen.shot(untilMs = 62_000, place = 3, camera = 1)
+        seen.preview(untilMs = 92_300, place = 3)
+        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 90_000, nextMs = 104_000)
+
+        looks.add(seen, everythingIn = 0L..0L)
+        val guess = plan(listOf(part), positionMs = 55_000)
+        assertTrue(guess.single().startMs > start + 1_000)
+        assertEquals(guess, plan(listOf(part), positionMs = 56_000))
+        // The next time it is looked for again.
+        assertTrue(planner.seen.starts.isEmpty())
+        looks.add(seen, everythingIn = 53_000L..67_500L)
+        val startMs = plan(listOf(part), positionMs = 57_000).single().startMs
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+    }
+
+    @Test
+    fun `a start is judged when the whole preview has been looked at, or at the last moment`() {
+        film.scene(until = 58_000)
+        val start = film.shot(until = 62_000)
+        film.shot(until = 65_600)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 58_000, place = 1)
+        seen.shot(untilMs = 62_000, place = 3, camera = 1)
+        seen.preview(untilMs = 92_300, place = 3)
+        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 90_000, nextMs = 104_000)
+
+        val all = seen.looks(everythingIn = 53_000L..67_500L)
+        all.filter { it.timeMs < 74_000 }.forEach { looks.add(it) }
+        assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs > start + 1_000)
+        val atLast = plan(listOf(part), positionMs = 49_000)
+        assertTrue(atLast.single().startMs in start - 170..start)
+        assertTrue(planner.seen.starts.isEmpty())
+        all.filter { it.timeMs >= 74_000 }.forEach { looks.add(it) }
+        assertEquals(atLast, plan(listOf(part), positionMs = 50_000))
+        assertEquals(1, planner.seen.starts.size)
     }
 
     @Test
@@ -261,7 +346,9 @@ class PartPlannerTest {
         parts: List<RecapSegment>,
         previewEndingAt: (Long) -> RecapSegment? = NOTHING,
         positionMs: Long = 45_000,
-    ) = planner.plan(parts, previewEndingAt, film.log, positionMs)
+    ) = planner.plan(parts, previewEndingAt, film.log, positionMs, looks.takeIf { it.count > 0 })
+
+    private fun PictureLooks.add(seen: LookFilm, everythingIn: LongRange) = seen.looks(everythingIn).forEach { add(it) }
 
     private fun preview(beforeEndMs: Long, firstWordMs: Long, lastWordMs: Long, nextMs: Long, isCertain: Boolean = true) =
         RecapSegment(

@@ -530,7 +530,7 @@ class RecapSubtitleSourcesTest {
         engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "Show.S01E05.mkv")) {}
 
         val sameMs = RecapTestVideo.lengthMs(episode.cues)
-        for ((lengthMs, readsAgain) in listOf(sameMs to false, sameMs + 1_000 to true)) {
+        for (lengthMs in listOf(sameMs, sameMs + 1_000)) {
             val reads = IntArray(1)
             var looks = 0
             val updates = ArrayList<RecapSkipEngine.Update>()
@@ -542,7 +542,8 @@ class RecapSubtitleSourcesTest {
             ) { updates.add(it) }
 
             assertTrue("after $looks looks", looks > 3)
-            assertEquals(readsAgain, reads[0] > 0)
+            // Only the index, in case the length does not fit, and none of the words.
+            assertTrue("${reads[0]} reads", reads[0] <= 4)
             assertEquals(RecapSkipEngine.TextSource.SAVED, updates.last().source)
             assertEquals(episode.previews.size, updates.first().segments.size)
         }
@@ -632,6 +633,67 @@ class RecapSubtitleSourcesTest {
         assertEquals("nothing is read from the video that is playing", 0, reads[0])
         assertEquals(listOf(false, true), updates.map { it.complete })
         for (update in updates) assertEquals(episode.previews.size, update.segments.size)
+    }
+
+    @Test
+    fun `an episode read ahead opens with the first picture after its recap`() = runBlocking {
+        val script = RecapTestScript(33)
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
+        val lines = RecapTestEpisode().apply {
+            say("Previously on the show", pauseAfterMs = 700)
+            montage(before.filterIndexed { index, _ -> index % 12 == 5 }.take(20).map { it.text })
+            silence(9_000)
+            sayAll(script.sentences(400), pauseAfterMs = 1_500)
+        }.cues
+        val lastWordMs = lines[20].endMs
+        // The title card stands still, and the scene behind it does not.
+        val firstNewMs = (lastWordMs + 6_300) * 24 / 1_001 * 1_001 / 24
+        val pictures = List(24 * 120) { index ->
+            val timeMs = index * 1_001L / 24
+            val bytes = when {
+                index % 48 == 0 -> 9_000
+                timeMs < lastWordMs + 1_000 -> 2_000 + index % 7 * 100
+                timeMs < firstNewMs -> 300 + index % 5 * 10
+                timeMs == firstNewMs -> 8_000
+                else -> 2_000 + index % 7 * 100
+            }
+            RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
+        }
+        val video = RecapTestVideo.build(lines, pictures = pictures)
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) before else null }
+        suspend fun readAhead(name: String, bytes: ByteArray, reads: IntArray = IntArray(1)) = engine.run(
+            RecapSkipEngine.Request("tt0000001", 1, 5, source(bytes, reads), fileName = name, isPlaying = false)
+        ) { throw AssertionError("nothing is reported about an episode that is not playing") }
+        suspend fun opensAt(name: String): Long {
+            var openedAtMs = -1L
+            engine.run(
+                RecapSkipEngine.Request(
+                    "tt0000001", 1, 5, source(video), fileName = name, durationMs = { RecapTestVideo.lengthMs(lines) },
+                )
+            ) { update ->
+                if (openedAtMs < 0L) openedAtMs = PartPlanner(seenBefore = update.seenBefore)
+                    .plan(update.segments, { null }, VideoPictureLog(), positionMs = 0L).first().endMs
+            }
+            return openedAtMs
+        }
+
+        assertFalse(engine.isReady("tt0000001", 1, 5))
+        assertTrue(readAhead("Show.S01E05.mkv", video))
+        assertTrue(engine.isReady("tt0000001", 1, 5))
+        assertEquals(firstNewMs, opensAt("Show.S01E05.mkv"))
+
+        // Another release with the same words has the same pictures.
+        assertEquals(firstNewMs, opensAt("Show.S01E05.Other.mkv"))
+
+        // Words that were read by an earlier version still have to be looked at.
+        val text = checkNotNull(store.load("tt0000001", 1, 5))
+        folder.root.walk().filter { it.extension == "parts" || it.extension == "edges" }.forEach { it.delete() }
+        assertFalse(engine.isReady("tt0000001", 1, 5))
+        assertNotNull("its parts are known from now on", store.loadFound("tt0000001", 1, 5, text))
+        assertTrue(readAhead("Show.S01E05.Other.mkv", video))
+        assertTrue(engine.isReady("tt0000001", 1, 5))
+        assertEquals(firstNewMs, opensAt("Show.S01E05.Other.mkv"))
     }
 
     @Test

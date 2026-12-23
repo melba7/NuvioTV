@@ -338,7 +338,7 @@ internal class PreviewFinder(
 
         /** How much earlier another start may be, and how much worse it may fit. */
         const val OTHER_START_MS = 40_000L
-        const val OTHER_START_FIT = 7f
+        const val OTHER_START_FIT = 4f
 
         /** One in ten is longer than this, and few are much longer. */
         const val USUAL_LENGTH_MS = 40_000L

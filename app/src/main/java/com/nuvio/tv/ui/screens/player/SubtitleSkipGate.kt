@@ -51,7 +51,7 @@ internal class SubtitleSkipGate {
         lastTimeMs = nowMs
 
         val part = intervals.firstOrNull {
-            it.isFoundFromSubtitles && positionMs >= it.startTime * 1000 && positionMs < it.endTime * 1000 - WORTH_SKIPPING_MS
+            it.isFoundFromSubtitles && positionMs >= it.startTime * 1000 - EARLY_MS && positionMs < it.endTime * 1000 - WORTH_SKIPPING_MS
         }
         if (part == null) {
             tries = 0
@@ -75,14 +75,20 @@ internal class SubtitleSkipGate {
         return part
     }
 
-    private companion object {
-        const val NOT_SEEN = -1L
-        const val JUMP_SLACK_MS = 1_000L
-        const val WAIT_AFTER_JUMP_MS = 1_500L
-        const val BEGINNING_MS = 1_500L
-        const val WAIT_AFTER_SKIP_MS = 4_000L
-        const val LEAVE_OUT_SLACK_MS = 1_000L
-        const val WORTH_SKIPPING_MS = 500L
-        const val MAX_TRIES = 3
+    companion object {
+        /**
+         * The picture stands still until the jump is over. This much before the part that is one of
+         * the scene, and not the first one of the part.
+         */
+        const val EARLY_MS = 100L
+
+        private const val NOT_SEEN = -1L
+        private const val JUMP_SLACK_MS = 1_000L
+        private const val WAIT_AFTER_JUMP_MS = 1_500L
+        private const val BEGINNING_MS = 1_500L
+        private const val WAIT_AFTER_SKIP_MS = 4_000L
+        private const val LEAVE_OUT_SLACK_MS = 1_000L
+        private const val WORTH_SKIPPING_MS = 500L
+        private const val MAX_TRIES = 3
     }
 }

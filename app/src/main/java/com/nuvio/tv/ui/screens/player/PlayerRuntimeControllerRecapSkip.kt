@@ -77,6 +77,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     recapSkipJob = scope.launch {
         launch { withoutDisturbing { watchPictures(key) } }
         launch { withoutDisturbing { reportPictures(season, episode, parts) } }
+        launch { withoutDisturbing { noteSlowOpening() } }
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts) } }
         launch { withoutDisturbing { followParts(parts) } }
         withoutDisturbing {
@@ -139,6 +140,18 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     }
 }
 
+/** Tells the log what was waited for when a video takes long to open, without any addresses. */
+private suspend fun PlayerRuntimeController.noteSlowOpening() {
+    val startedAtMs = SystemClock.elapsedRealtime()
+    while (!hasRenderedFirstFrame) delay(LOOK_EVERY_MS)
+    val tookMs = SystemClock.elapsedRealtime() - startedAtMs
+    if (tookMs < SLOW_OPENING_MS) return
+    Log.d(RECAP_SKIP_TAG, "opening the video took $tookMs ms")
+    for (event in PlaybackConnectionEvents.recentEvents()) {
+        Log.d(RECAP_SKIP_TAG, event.replace(Regex("host=\\S*|err=.*"), "").trim())
+    }
+}
+
 /** Has the pictures looked at for as long as parts are searched for in this episode. */
 private suspend fun PlayerRuntimeController.watchPictures(key: String) {
     pictureWatch.mayDecode = { hasRenderedFirstFrame }
@@ -148,15 +161,6 @@ private suspend fun PlayerRuntimeController.watchPictures(key: String) {
     } finally {
         if (recapSkipKey == null || recapSkipKey == key) pictureWatch.isWanted = false
     }
-}
-
-/** The stretches in which previews start, as far as the words tell. */
-private fun List<RecapSegment>.stretchesWithStarts(): List<LongRange> = mapNotNull { part ->
-    val talk = part.talk
-    if (part.kind != RecapSegmentKind.PREVIEW || talk == null) return@mapNotNull null
-    val fromMs = minOf(part.starts.minOfOrNull { it.beforeEndMs } ?: talk.beforeEndMs, talk.firstWordMs - LEAST_BEFORE_START_MS)
-    val untilMs = maxOf(part.starts.maxOfOrNull { it.firstWordMs } ?: 0L, talk.firstWordMs)
-    maxOf(fromMs, talk.firstWordMs - MOST_BEFORE_START_MS) - AROUND_START_MS..untilMs + AROUND_START_MS
 }
 
 /** Runs a piece of this feature so that it can never stop playback, not even when memory runs short. */
@@ -202,30 +206,31 @@ private suspend fun PlayerRuntimeController.planParts(
     parts: RecapParts,
 ) {
     val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
-    var planner = PartPlanner(previewsEndInBlack)
+    val note = { text: String -> Log.d(RECAP_SKIP_TAG, text).let {} }
+    var planner = PartPlanner(previewsEndInBlack, note = note)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
-    var watchedFor: List<RecapSegment>? = null
     while (true) {
         withTimeoutOrNull(PLAN_EVERY_MS) { parts.changed.receive() }
         val search = parts.previewEndingAt ?: continue
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore)
+            planner = PartPlanner(previewsEndInBlack, seenBefore, note)
             keptCount = planner.seenCount
         }
         val found = parts.found
         val log = videoPictureLog
-        if (found !== watchedFor) {
-            watchedFor = found
-            pictureWatch.closely = found.stretchesWithStarts()
-        }
-        val basis = listOf(planner, found, search, log, log.size)
+        val stretches = planner.stretchesToSee(found)
+        if (stretches != pictureWatch.closely) pictureWatch.closely = stretches
+        // An episode whose starts have all been seen before needs no second decoder.
+        pictureWatch.isWanted = stretches.isNotEmpty() || found.isEmpty()
+        val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
+        val basis = listOf(planner, found, search, log, log.size, looks, looks?.count)
         if (basis != plannedWith) {
             plannedWith = basis
             val positionMs = currentPlaybackPositionMs() ?: 0L
-            val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs) }
+            val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks) }
             showPlan(parts, planned)
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
             val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
@@ -266,7 +271,7 @@ private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
             if (!startPastPart(parts, positionMs)) skipPartFoundFromSubtitles(positionMs)
             checkLastCut(positionMs)
             val untilPartMs = parts.planned.minOfOrNull { part ->
-                (part.startMs - positionMs).let { if (it > 0L) it else Long.MAX_VALUE }
+                (part.startMs - SubtitleSkipGate.EARLY_MS - positionMs).let { if (it > 0L) it else Long.MAX_VALUE }
             } ?: Long.MAX_VALUE
             // To be there when the next part starts, and not up to a quarter of a second later.
             val speed = _uiState.value.playbackSpeed.coerceAtLeast(0.25f)
@@ -551,10 +556,7 @@ private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
 internal const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40
 private const val VIDEO_IN_STORE_MS = 10_000L
-private const val PICTURE_REPORT_EVERY_MS = 15_000L
-private const val LEAST_BEFORE_START_MS = 10_000L
-private const val MOST_BEFORE_START_MS = 30_000L
-private const val AROUND_START_MS = 4_000L
+private const val PICTURE_REPORT_EVERY_MS = 30_000L
 private const val MAX_ATTEMPTS = 4
 private const val RETRY_AFTER_MS = 20_000L
 private const val PLAN_EVERY_MS = 500L
@@ -562,6 +564,7 @@ private const val LOOK_EVERY_MS = 250L
 private const val LOOK_WHILE_LOADING_MS = 50L
 private const val SHORTEST_LOOK_MS = 15L
 private const val WORTH_SKIPPING_MS = 500L
+private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 
 /** The stock player keeps up to 137 MB for a video with a high bit rate; no more than that. */

@@ -29,23 +29,34 @@ internal class PartPlanner(
     private val previewsEndInBlack: Boolean = false,
     /** What the pictures showed when this video was played before. */
     seenBefore: SeenEdges? = null,
+    private val note: (String) -> Unit = {},
 ) {
     // What the pictures have settled. It stays when those pictures are long gone.
     private val blacks = TreeMap<Long, BlackScreen>()
     private val starts = HashMap<RecapSegment.Talk, Long>()
+    private val startsForNow = HashMap<RecapSegment.Talk, Long>()
+
+    /** How many looks there were to go by when the start of a part was last searched for. */
+    private val judgedWith = HashMap<RecapSegment.Talk, Int>()
     private val scenes = HashSet<RecapSegment.Talk>()
+    private val ends = HashMap<RecapSegment.Talk, Long>()
 
     init {
         if (seenBefore != null) {
             seenBefore.blacks.forEach { blacks[it.fromMs] = it }
             starts.putAll(seenBefore.starts)
             scenes.addAll(seenBefore.scenes)
+            ends.putAll(seenBefore.ends)
         }
     }
 
     /** What the pictures have shown so far, and a number that grows whenever there is more to it. */
-    val seen: SeenEdges get() = SeenEdges(ArrayList(blacks.values), HashMap(starts), HashSet(scenes))
-    val seenCount: Int get() = blacks.size + starts.size + scenes.size
+    val seen: SeenEdges get() = SeenEdges(ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends))
+    val seenCount: Int get() = blacks.size + starts.size + scenes.size + ends.size
+
+    /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
+    fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
+        parts.filter { it.talk !in starts }.mapNotNull { part -> part.pauses?.let { StartFinder.stretchToSee(it) } }
 
     /** What was found by looking again before a black screen, by the time of that screen. */
     private val foundBefore = HashMap<Long, RecapSegment?>()
@@ -58,18 +69,21 @@ internal class PartPlanner(
     /**
      * The parts to skip, in order. [previewEndingAt] looks for a preview in the words before a
      * black screen; it is asked once for each of them, as long as it is the same function.
+     * [looks] is null when nobody looks at the pictures of this video.
      */
     fun plan(
         parts: List<RecapSegment>,
         previewEndingAt: (blackMs: Long) -> RecapSegment?,
         log: VideoPictureLog,
         positionMs: Long,
+        looks: PictureLooks? = null,
     ): List<PlannedPart> {
         if (previewEndingAt !== search) {
             search = previewEndingAt
             foundBefore.clear()
         }
         val pictures = log.between(positionMs - BEHIND_MS, positionMs + AHEAD_MS)
+        val now = Now(pictures, looks, positionMs)
         for (black in BlackScreens.find(pictures)) {
             if (blacks.values.none { it.fromMs < black.untilMs && black.fromMs < it.untilMs }) blacks[black.fromMs] = black
         }
@@ -88,7 +102,7 @@ internal class PartPlanner(
             val overlapping = left.filter { it.startMs < part.endMs && part.startMs < it.endMs }
             left.removeAll(overlapping)
             val first = overlapping.filter { it.isCertain && it.startMs < part.startMs }.minByOrNull { it.startMs } ?: part
-            planned.add(planned(first, pictures, black.untilMs, endsInBlack = true))
+            planned.add(planned(first, now, black.untilMs, endsInBlack = true))
         }
         // Not every release of a show has the black screens, so this one has to show it as well.
         val blackIsMissed = seenToEndInBlack >= if (previewsEndInBlack) 1 else ENOUGH_TO_EXPECT_BLACK
@@ -96,7 +110,8 @@ internal class PartPlanner(
             // The words of some parts are not enough by themselves.
             if (!part.isCertain) continue
             if (blackIsMissed && part.kind == RecapSegmentKind.PREVIEW && isScene(part, pictures)) continue
-            planned.add(planned(part, pictures, part.endMs, endsInBlack = false))
+            val endMs = if (part.kind == RecapSegmentKind.RECAP) endOfRecap(part, pictures) else part.endMs
+            planned.add(planned(part, now, endMs, endsInBlack = false))
         }
         planned.sortBy { it.startMs }
         val out = ArrayList<PlannedPart>(planned.size)
@@ -106,9 +121,12 @@ internal class PartPlanner(
         return out
     }
 
-    private fun planned(part: RecapSegment, pictures: List<Picture>, endMs: Long, endsInBlack: Boolean): PlannedPart {
-        val startMs = startOf(part, pictures)
-        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, pictures), endsInBlack)
+    /** What is known at the moment of planning. */
+    private class Now(val pictures: List<Picture>, val looks: PictureLooks?, val positionMs: Long)
+
+    private fun planned(part: RecapSegment, now: Now, endMs: Long, endsInBlack: Boolean): PlannedPart {
+        val startMs = startOf(part, now)
+        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack)
     }
 
     /** True when nothing is said between the part and the black screen. */
@@ -129,22 +147,81 @@ internal class PartPlanner(
     }
 
     /**
-     * The first picture of a part. It is the last clear cut before its first word: a part is cut so
-     * tightly that somebody talks within a second or two, while a scene often ends with a few looks
-     * in which nothing is said.
+     * The first picture after a recap. A title card stands between it and the first new scene. That
+     * hardly moves, so its pictures take little to store, and the one behind it stands out.
      */
-    private fun startOf(part: RecapSegment, pictures: List<Picture>): Long {
+    private fun endOfRecap(part: RecapSegment, pictures: List<Picture>): Long {
+        val talk = part.talk ?: return part.endMs
+        ends[talk]?.let { return it }
+        val untilMs = latestEndOfRecap(talk)
+        // What comes before the end that the words give is not loaded when the episode opens there.
+        val known = loadedAround(pictures, part.endMs) ?: return part.endMs
+        val lastKey = pictures.last { it.isKey && it.timeMs <= known.last || it.timeMs <= known.first }
+        val cut = HardCuts.find(
+            pictures,
+            fromMs = max(talk.lastWordMs + SHORTEST_TITLE_MS, known.first + HardCuts.NEEDS_BEFORE_MS),
+            untilMs = min(untilMs, lastKey.timeMs - HardCuts.NEEDS_AFTER_MS),
+        ).firstOrNull { it.strength >= UNMISTAKABLE }
+        if (cut == null && known.last < untilMs + HardCuts.NEEDS_AFTER_MS) return part.endMs
+        return (cut?.timeMs ?: part.endMs).also { ends[talk] = it }
+    }
+
+    /**
+     * The first picture of a part. What the pictures look like tells it best. Until that is known,
+     * or when it never is, their sizes have to do.
+     */
+    private fun startOf(part: RecapSegment, now: Now): Long {
         val talk = part.talk ?: return part.startMs
         if (part.startMs == 0L) return 0L
         starts[talk]?.let { return it }
+        val pauses = part.pauses?.takeIf { now.looks != null }
+        if (now.looks != null && pauses != null) startByLooks(talk, pauses, now.looks, now)?.let { return it }
+        startsForNow[talk]?.let { return it }
+        val guessed = startBySizes(talk, now.pictures) ?: return part.startMs
+        when {
+            pauses == null -> starts[talk] = guessed
+            // The player reads what comes there by now.
+            now.positionMs > guessed - NOTICE_MS -> startsForNow[talk] = guessed
+        }
+        return guessed
+    }
+
+    /**
+     * What it looks like is only judged once the rest of the preview has been looked at too, as
+     * that is what its start is compared with. When time is running out, what is there has to do.
+     */
+    private fun startByLooks(
+        talk: RecapSegment.Talk,
+        pauses: List<RecapSegment.Start>,
+        looks: PictureLooks,
+        now: Now,
+    ): Long? {
+        val known = looks.between(pauses.minOf { it.beforeEndMs } - StartFinder.SCENE_MS, talk.lastWordMs + 1)
+        val isComplete = known.isNotEmpty() && known.last().timeMs >= talk.lastWordMs - LONGEST_WITHOUT_KEY_MS
+        val isLastMoment = now.positionMs > StartFinder.stretchToSee(pauses).first - NOTICE_MS
+        if (!isComplete && (!isLastMoment || talk in startsForNow)) return null
+        // It takes some time, so not again and again with the same pictures.
+        if (judgedWith.put(talk, known.size) == known.size) return null
+        val seen = StartFinder(known).find(pauses, talk.lastWordMs, note) ?: return null
+        val startMs = lastWholeGroup(now.pictures, seen)
+        if (isComplete) starts[talk] = startMs else startsForNow[talk] = startMs
+        return startMs
+    }
+
+    /**
+     * It is the last clear cut before the first word: a part is cut so tightly that somebody talks
+     * within a second or two, while a scene often ends with a few looks in which nothing is said.
+     */
+    private fun startBySizes(talk: RecapSegment.Talk, pictures: List<Picture>): Long? {
         val pauseMs = talk.firstWordMs - talk.beforeEndMs
         val fromMs = max(talk.beforeEndMs + min(SCENE_GOES_ON_MS, pauseMs / 2), talk.firstWordMs - LONGEST_LEAD_MS)
         val untilMs = talk.firstWordMs + FIRST_WORD_SLACK_MS
-        if (!areLoaded(pictures, fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return part.startMs
+        if (!areLoaded(pictures, fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return null
         val cuts = HardCuts.find(pictures, fromMs, untilMs)
-        val clearest = cuts.maxOfOrNull { it.strength } ?: 0f
-        val startMs = cuts.lastOrNull { it.strength >= clearest * NEARLY_AS_CLEAR }?.timeMs ?: part.startMs
-        return lastWholeGroup(pictures, startMs).also { starts[talk] = it }
+        val clearest = cuts.maxOfOrNull { it.strength } ?: return null
+        val clear = cuts.filter { it.strength >= clearest * NEARLY_AS_CLEAR }
+        val first = clear.first { clear.last().timeMs - it.timeMs <= SHORTEST_SHOT_MS }
+        return lastWholeGroup(pictures, first.timeMs)
     }
 
     /**
@@ -163,6 +240,17 @@ internal class PartPlanner(
         return key.timeMs > startMs && endMs - key.timeMs <= LONGEST_DECODED_MS && areLoaded(pictures, key.timeMs, endMs)
     }
 
+    /** From when to when all pictures around [timeMs] are known, or null when that one is not. */
+    private fun loadedAround(pictures: List<Picture>, timeMs: Long): LongRange? {
+        val at = pictures.indexOfLast { it.timeMs <= timeMs }
+        if (at < 0 || timeMs - pictures[at].timeMs > BlackScreens.HOLE_MS) return null
+        var first = at
+        while (first > 0 && pictures[first].timeMs - pictures[first - 1].timeMs <= BlackScreens.HOLE_MS) first--
+        var last = at
+        while (last < pictures.lastIndex && pictures[last + 1].timeMs - pictures[last].timeMs <= BlackScreens.HOLE_MS) last++
+        return pictures[first].timeMs..pictures[last].timeMs
+    }
+
     private fun areLoaded(pictures: List<Picture>, fromMs: Long, untilMs: Long): Boolean {
         val first = pictures.indexOfLast { it.timeMs <= fromMs }
         val last = pictures.indexOfFirst { it.timeMs >= untilMs }
@@ -171,26 +259,52 @@ internal class PartPlanner(
         return true
     }
 
-    private companion object {
+    companion object {
+        /** After its last word a recap goes on for at least this long, title card included. */
+        private const val SHORTEST_TITLE_MS = 2_000L
+        private const val LONGEST_TITLE_MS = 14_000L
+
+        /** The sound of a new scene can begin before its picture. */
+        private const val SOUND_AHEAD_MS = 600L
+
+        /** Cuts between two moving shots are hardly ever this clear. */
+        private const val UNMISTAKABLE = 3f
+
+        /** Which pictures have to be known to see where the recap with this [talk] ends. */
+        fun stretchToSeeEndOf(talk: RecapSegment.Talk): LongRange =
+            talk.lastWordMs + SHORTEST_TITLE_MS - HardCuts.NEEDS_BEFORE_MS..latestEndOfRecap(talk) + HardCuts.NEEDS_AFTER_MS
+
+        private fun latestEndOfRecap(talk: RecapSegment.Talk): Long =
+            min(talk.nextMs, talk.lastWordMs + LONGEST_TITLE_MS) + SOUND_AHEAD_MS
+
         /** Far enough back for the start of a preview whose end has just been loaded. */
-        const val BEHIND_MS = 60_000L
-        const val AHEAD_MS = 150_000L
-        const val WORDS_SLACK_MS = 700L
-        const val LONGEST_TAIL_MS = 15_000L
-        const val LONGEST_BLACK_MS = 7_000L
-        const val MIN_LENGTH_MS = 3_000L
-        const val ENOUGH_TO_EXPECT_BLACK = 3
+        private const val BEHIND_MS = 60_000L
+        private const val AHEAD_MS = 150_000L
+        private const val WORDS_SLACK_MS = 700L
+        private const val LONGEST_TAIL_MS = 15_000L
+        private const val LONGEST_BLACK_MS = 7_000L
+        private const val MIN_LENGTH_MS = 3_000L
+        private const val ENOUGH_TO_EXPECT_BLACK = 3
+
+        /** The player reads the sound some six seconds before it is heard. */
+        private const val NOTICE_MS = 8_000L
+
+        /** Key pictures are at most this far apart, as a rule. */
+        private const val LONGEST_WITHOUT_KEY_MS = 6_000L
 
         /** A scene goes on for at least this long after its last word. */
-        const val SCENE_GOES_ON_MS = 1_200L
+        private const val SCENE_GOES_ON_MS = 1_200L
 
         /** A preview shows pictures for at most this long before its first word. */
-        const val LONGEST_LEAD_MS = 5_500L
-        const val FIRST_WORD_SLACK_MS = 100L
-        const val NEARLY_AS_CLEAR = 0.7f
-        const val GROUP_MS = 700L
+        private const val LONGEST_LEAD_MS = 5_500L
+        private const val FIRST_WORD_SLACK_MS = 100L
+        private const val NEARLY_AS_CLEAR = 0.7f
+
+        /** Two cuts closer together than this are one change of scene. */
+        private const val SHORTEST_SHOT_MS = 500L
+        private const val GROUP_MS = 700L
 
         /** Decoding more pictures than this without showing them would take longer than a jump. */
-        const val LONGEST_DECODED_MS = 5_000L
+        private const val LONGEST_DECODED_MS = 5_000L
     }
 }

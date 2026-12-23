@@ -31,6 +31,14 @@ data class RecapSegment(
     /** The pauses it can start in, when the words leave that open. */
     val starts: List<Start> = emptyList(),
 ) {
+    /** The pauses in which the pictures have to show where it starts. Only previews need that. */
+    internal val pauses: List<Start>?
+        get() = when {
+            kind != RecapSegmentKind.PREVIEW || talk == null -> null
+            starts.isEmpty() -> listOf(Start(talk.beforeEndMs, talk.firstWordMs, 0f))
+            else -> starts
+        }
+
     /** The part can start in the pause from [beforeEndMs] to [firstWordMs]. */
     data class Start(
         val beforeEndMs: Long,

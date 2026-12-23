@@ -1,0 +1,361 @@
+package com.nuvio.tv.core.recap
+
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Finds the first picture of a preview in what the pictures look like.
+ *
+ * The words leave a pause or two in which it can start, and in most of them there are several
+ * cuts: a scene often ends with a few looks in which nothing is said, and a preview can begin with
+ * one. Which side such a shot belongs to shows in the pictures. The scene has shown most of its
+ * camera angles before, and the shots of the preview are of another place, in other colours, which
+ * is shown again in the rest of the preview.
+ *
+ * The figures were measured on the pictures around the previews of a reality show episode.
+ */
+internal class StartFinder(looks: List<PictureLook>) {
+    private val looks: List<PictureLook> = looks.sortedBy { it.timeMs }
+    private val compared = HashMap<Long, ComparedLook>()
+
+    /** A shot, with how much it looks like the scene before it and like the preview behind it. */
+    class Shot(
+        val startMs: Long,
+        val endMs: Long,
+        /** How much of the picture changes its colour at the cut that the shot starts with. */
+        val cut: Float,
+        /** The pause it starts in, or null when something is said while it starts. */
+        val pause: RecapSegment.Start?,
+        /** Null when there are too few pictures to compare it with. */
+        val scene: Likeness?,
+        val preview: Likeness?,
+    )
+
+    /** How well some pictures match the likest ones among others. From 0 to 1, where 1 is the same. */
+    class Likeness(
+        /** The same things in the same places. */
+        val angle: Float,
+        /** The same colours, wherever they are. */
+        val colours: Float,
+        /** The same without regard to how bright they are. */
+        val tint: Float,
+    )
+
+    /**
+     * The shots in which the part can start, or null when not all the pictures there are known.
+     * Whatever is shown up to [untilMs] belongs to the part.
+     */
+    fun shots(starts: List<RecapSegment.Start>, untilMs: Long): List<Shot>? {
+        val stretch = stretchToSee(starts)
+        val near = looks.filter { it.timeMs in stretch }
+        if (near.size < 2 || near.first().timeMs > stretch.first + MAX_GAP_MS || near.last().timeMs < stretch.last - MAX_GAP_MS) return null
+        for (i in 1 until near.size) if (near[i].timeMs - near[i - 1].timeMs > MAX_GAP_MS) return null
+
+        val cuts = cutsIn(near)
+        val edges = listOf(0) + cuts.map { it.first } + near.size
+        val shots = ArrayList<Shot>()
+        for (i in 0 until edges.size - 1) {
+            val first = edges[i]
+            val end = edges[i + 1]
+            val startMs = near[first].timeMs
+            val endMs = near[end - 1].timeMs
+            val pause = starts.firstOrNull { startMs in it.beforeEndMs - WORDS_SLACK_MS..it.firstWordMs + FIRST_WORD_SLACK_MS }
+            // The scenes and places change, so the nearest pictures whose side is known say the most.
+            val sceneUntilMs = pause?.beforeEndMs ?: starts.filter { it.beforeEndMs < startMs }.maxOfOrNull { it.beforeEndMs } ?: starts[0].beforeEndMs
+            val previewFromMs = pause?.firstWordMs ?: starts.filter { it.firstWordMs > startMs }.minOfOrNull { it.firstWordMs } ?: starts.last().firstWordMs
+            val shown = sortedSetOf(min(end - 1, first + 2), (first + end) / 2, max(first, end - 3)).map { near[it] }
+            shots += Shot(
+                startMs, endMs, cut = cuts.firstOrNull { it.first == first }?.second ?: 0f, pause = pause,
+                scene = likeness(shown, references(sceneUntilMs - SCENE_MS, sceneUntilMs, startMs, endMs)),
+                preview = likeness(shown, references(previewFromMs, untilMs, startMs, endMs)),
+            )
+        }
+        return shots
+    }
+
+    /**
+     * The first picture of a part that goes on until [untilMs] at least and can start in the pauses
+     * [starts], or null when the pictures do not tell. [note] is told what was seen.
+     */
+    fun find(starts: List<RecapSegment.Start>, untilMs: Long, note: (String) -> Unit = {}): Long? {
+        val shots = shots(starts, untilMs) ?: return null
+        var best: Shot? = null
+        var most = Float.NEGATIVE_INFINITY
+        // How much more all the shots so far look like the scene than like the preview.
+        var sceneSoFar = 0f
+        for (shot in shots) {
+            var score = Float.NaN
+            if (shot.pause != null && shot.cut > 0f) {
+                val leadS = max(0L, shot.pause.firstWordMs - shot.startMs) / 1_000f
+                score = shot.pause.fit + sceneSoFar - leadS / USUAL_LEAD_S
+                if (score > most) {
+                    most = score
+                    best = shot
+                }
+            }
+            note(shot.describe(score))
+            sceneSoFar += sceneRatherThanPreview(shot)
+        }
+        return best?.startMs
+    }
+
+    /** As a natural logarithm: how much likelier such a shot is in the scene than in the preview. */
+    private fun sceneRatherThanPreview(shot: Shot): Float {
+        val scene = shot.scene ?: return 0f
+        val preview = shot.preview ?: return 0f
+        val difference = ANGLE_WEIGHT * (scene.angle - preview.angle) +
+            COLOURS_WEIGHT * (scene.colours - preview.colours) +
+            TINT_WEIGHT * (scene.tint - preview.tint)
+        return (difference + LIKE_NEITHER).coerceIn(-MOST_PER_SHOT, MOST_PER_SHOT)
+    }
+
+    private fun Shot.describe(score: Float): String {
+        fun Likeness?.show() = if (this == null) "-" else String.format(Locale.US, "%.2f %.2f %.2f", angle, colours, tint)
+        return String.format(
+            Locale.US, "shot %d-%d cut %.2f, like the scene %s, like the preview %s, %s", startMs, endMs, cut,
+            scene.show(), preview.show(), if (score.isNaN()) "-" else String.format(Locale.US, "%.1f", score),
+        )
+    }
+
+    /** Pictures to compare with, half a second or more apart, none of them from the shot itself. */
+    private fun references(fromMs: Long, untilMs: Long, shotFromMs: Long, shotUntilMs: Long): List<PictureLook> {
+        val out = ArrayList<PictureLook>()
+        for (look in looks) {
+            if (look.timeMs !in fromMs..untilMs || look.timeMs in shotFromMs..shotUntilMs) continue
+            if (out.isEmpty() || look.timeMs - out.last().timeMs >= REFERENCE_EVERY_MS) out.add(look)
+        }
+        return out
+    }
+
+    private fun likeness(shown: List<PictureLook>, references: List<PictureLook>): Likeness? {
+        if (references.size < FEWEST_REFERENCES) return null
+        var angle = 0f
+        var colours = 0f
+        var tint = 0f
+        for (look in shown) {
+            val here = compared(look)
+            var sameAngle = 0f
+            var sameColours = 0f
+            var sameTint = 0f
+            for (reference in references) {
+                val there = compared(reference)
+                sameAngle = max(sameAngle, here.sameAngle(there))
+                sameColours = max(sameColours, here.colours.shared(there.colours))
+                sameTint = max(sameTint, here.tint.shared(there.tint))
+            }
+            angle += sameAngle
+            colours += sameColours
+            tint += sameTint
+        }
+        return Likeness(angle / shown.size, colours / shown.size, tint / shown.size)
+    }
+
+    private fun compared(look: PictureLook) = compared.getOrPut(look.timeMs) { ComparedLook(look) }
+
+    /**
+     * Which of [near] start a new shot, and how clearly. When people or the camera move, much of
+     * the picture changes, but its colours stay.
+     */
+    private fun cutsIn(near: List<PictureLook>): List<Pair<Int, Float>> {
+        val changes = FloatArray(near.size)
+        for (i in 1 until near.size) changes[i] = 1f - compared(near[i - 1]).colours.shared(compared(near[i]).colours)
+        val cuts = ArrayList<Pair<Int, Float>>()
+        for (i in 1 until near.size) {
+            if (changes[i] < CLEAR_CHANGE) continue
+            val around = (max(1, i - BESIDE)..min(near.size - 1, i + BESIDE)).filter { it != i }.map { changes[it] }.sorted()
+            val usual = around[around.size / 2]
+            if (changes[i] - 2 * usual >= CLEAR_CHANGE && difference(near[i - 1], near[i]) >= LEAST_DIFFERENCE) cuts.add(i to changes[i])
+        }
+        return cuts
+    }
+
+    private fun difference(a: PictureLook, b: PictureLook): Float {
+        var brightness = 0
+        var colour = 0
+        for (i in 0 until PictureLook.BRIGHTNESS_FIELDS) brightness += abs((a.fields[i].toInt() and 0xFF) - (b.fields[i].toInt() and 0xFF))
+        for (i in PictureLook.BRIGHTNESS_FIELDS until PictureLook.FIELDS) colour += abs((a.fields[i].toInt() and 0xFF) - (b.fields[i].toInt() and 0xFF))
+        return brightness.toFloat() / PictureLook.BRIGHTNESS_FIELDS + 2f * colour / PictureLook.COLOUR_FIELDS
+    }
+
+    companion object {
+        /** Where all the pictures have to be known to find a start in one of the pauses [starts]. */
+        fun stretchToSee(starts: List<RecapSegment.Start>): LongRange {
+            val lastMs = starts.maxOf { it.firstWordMs }
+            return max(starts.minOf { it.beforeEndMs }, lastMs - LONGEST_PAUSE_MS) - AROUND_MS..lastMs + AROUND_MS
+        }
+
+        /** How much of the scene before a pause it is compared with. */
+        const val SCENE_MS = 100_000L
+
+        /** The first word of a preview comes this soon after its first picture, on average. */
+        private const val USUAL_LEAD_S = 1.8f
+
+        private const val ANGLE_WEIGHT = 4f
+        private const val COLOURS_WEIGHT = 10f
+        private const val TINT_WEIGHT = 6f
+
+        /** For a shot of something that is not seen anywhere else. Previews have more of those. */
+        private const val LIKE_NEITHER = -0.4f
+        private const val MOST_PER_SHOT = 5f
+
+        private const val LONGEST_PAUSE_MS = 30_000L
+        private const val AROUND_MS = 1_000L
+
+        /** Pictures that no other needs are not looked at; there can be a few of them in a row. */
+        private const val MAX_GAP_MS = 400L
+        private const val WORDS_SLACK_MS = 300L
+        private const val FIRST_WORD_SLACK_MS = 50L
+        private const val REFERENCE_EVERY_MS = 480L
+        private const val FEWEST_REFERENCES = 3
+
+        /** A cut changes the colours of at least 0.14 more of the picture, and anything else 0.05. */
+        private const val CLEAR_CHANGE = 0.1f
+        private const val LEAST_DIFFERENCE = 9f
+        private const val BESIDE = 7
+    }
+}
+
+/** A look in the form in which it is quick to compare. */
+private class ComparedLook(look: PictureLook) {
+    private val brightness = FloatArray(PictureLook.BRIGHTNESS_FIELDS) { (look.fields[it].toInt() and 0xFF).toFloat() }
+
+    /** The middle of the picture, without its mean and in units of its contrast. */
+    private val middle: FloatArray by lazy(LazyThreadSafetyMode.NONE) {
+        val mean = meanAt(MAX_ROWS, MAX_COLUMNS)
+        val scale = scales[scales.size / 2]
+        FloatArray(MIDDLE_ROWS * MIDDLE_COLUMNS) {
+            (brightness[at(MAX_ROWS + it / MIDDLE_COLUMNS, MAX_COLUMNS + it % MIDDLE_COLUMNS)] - mean) * scale
+        }
+    }
+
+    /** One divided by the contrast of what is in the middle when the camera has moved a little. */
+    private val scales: FloatArray by lazy(LazyThreadSafetyMode.NONE) {
+        FloatArray(ROW_SHIFTS * COLUMN_SHIFTS) { shift ->
+            val top = shift / COLUMN_SHIFTS
+            val left = shift % COLUMN_SHIFTS
+            val mean = meanAt(top, left)
+            var square = 0f
+            for (row in top until top + MIDDLE_ROWS) for (column in left until left + MIDDLE_COLUMNS) {
+                val apart = brightness[at(row, column)] - mean
+                square += apart * apart
+            }
+            1f / (sqrt(square) + LEAST_CONTRAST)
+        }
+    }
+
+    val colours: Mixture
+    val tint: Mixture
+
+    init {
+        val bright = FloatArray(PictureLook.COLOUR_FIELDS) {
+            val row = it / (PictureLook.COLUMNS / 2) * 2
+            val column = it % (PictureLook.COLUMNS / 2) * 2
+            (brightness[at(row, column)] + brightness[at(row, column + 1)] + brightness[at(row + 1, column)] + brightness[at(row + 1, column + 1)]) / 4
+        }
+        fun plane(from: Int) = FloatArray(PictureLook.COLOUR_FIELDS) { (look.fields[from + it].toInt() and 0xFF).toFloat() }
+        val blue = plane(PictureLook.BRIGHTNESS_FIELDS)
+        val red = plane(PictureLook.BRIGHTNESS_FIELDS + PictureLook.COLOUR_FIELDS)
+        colours = Mixture(bright to 32f, blue to 7f, red to 7f)
+        tint = Mixture(blue to 4f, red to 4f)
+    }
+
+    /** How much the two pictures are shot from the same place; the camera may have moved a little. */
+    fun sameAngle(other: ComparedLook): Float {
+        var best = -1f
+        for (top in 0 until ROW_SHIFTS) for (left in 0 until COLUMN_SHIFTS) {
+            var sum = 0f
+            var here = 0
+            for (row in 0 until MIDDLE_ROWS) {
+                val there = at(top + row, left)
+                for (column in 0 until MIDDLE_COLUMNS) sum += middle[here++] * other.brightness[there + column]
+            }
+            best = max(best, sum * other.scales[top * COLUMN_SHIFTS + left])
+        }
+        return best
+    }
+
+    private fun meanAt(top: Int, left: Int): Float {
+        var sum = 0f
+        for (row in top until top + MIDDLE_ROWS) for (column in left until left + MIDDLE_COLUMNS) sum += brightness[at(row, column)]
+        return sum / (MIDDLE_ROWS * MIDDLE_COLUMNS)
+    }
+
+    private fun at(row: Int, column: Int) = row * PictureLook.COLUMNS + column
+
+    private companion object {
+        const val MAX_ROWS = 2
+        const val MAX_COLUMNS = 3
+        const val ROW_SHIFTS = 2 * MAX_ROWS + 1
+        const val COLUMN_SHIFTS = 2 * MAX_COLUMNS + 1
+        const val MIDDLE_ROWS = PictureLook.ROWS - 2 * MAX_ROWS
+        const val MIDDLE_COLUMNS = PictureLook.COLUMNS - 2 * MAX_COLUMNS
+
+        /** Keeps a grey wall from looking like any other grey wall. */
+        const val LEAST_CONTRAST = 40f
+    }
+}
+
+/**
+ * How much of a picture has which colour. Each number of [planes] is taken in steps of the size
+ * that comes with it, and what lies between two steps counts for both of them, in part.
+ */
+private class Mixture(vararg planes: Pair<FloatArray, Float>) {
+    private val colours: IntArray
+    private val shares: IntArray
+
+    init {
+        val fields = planes[0].first.size
+        val corners = 1 shl planes.size
+        // The colour in the upper half and its share in the lower one, so that sorting puts the
+        // same colours together.
+        val parts = LongArray(fields * corners)
+        for (field in 0 until fields) for (corner in 0 until corners) {
+            var colour = 0
+            var share = WHOLE.toFloat() / fields
+            for (number in planes.indices) {
+                val value = planes[number].first[field] / planes[number].second
+                val above = corner shr number and 1
+                val rest = value - value.toInt()
+                colour = colour * STEPS + value.toInt() + above
+                share *= if (above == 1) rest else 1f - rest
+            }
+            parts[field * corners + corner] = (colour.toLong() shl 32) + share.toLong()
+        }
+        parts.sort()
+        val colours = IntArray(parts.size)
+        val shares = IntArray(parts.size)
+        var count = 0
+        for (part in parts) {
+            val colour = (part shr 32).toInt()
+            val share = part.toInt()
+            if (share == 0) continue
+            if (count == 0 || colours[count - 1] != colour) colours[count++] = colour
+            shares[count - 1] += share
+        }
+        this.colours = colours.copyOf(count)
+        this.shares = shares.copyOf(count)
+    }
+
+    /** From 0 to 1: how much of the two pictures can be put together from the same colours. */
+    fun shared(other: Mixture): Float {
+        var here = 0
+        var there = 0
+        var sum = 0
+        while (here < colours.size && there < other.colours.size) {
+            val colour = colours[here]
+            val otherColour = other.colours[there]
+            if (colour == otherColour) sum += min(shares[here], other.shares[there])
+            if (colour <= otherColour) here++
+            if (otherColour <= colour) there++
+        }
+        return sum.toFloat() / WHOLE
+    }
+
+    private companion object {
+        const val STEPS = 128
+        const val WHOLE = 1 shl 24
+    }
+}

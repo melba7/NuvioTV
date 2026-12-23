@@ -32,6 +32,13 @@ class SubtitleSkipGateTest {
     }
 
     @Test
+    fun `the jump begins while the last picture of the scene is on screen`() {
+        assertNull(gate.partToSkip(listOf(preview), 99_850L, nowMs, true))
+        nowMs += 60
+        assertEquals(preview, gate.partToSkip(listOf(preview), 99_910L, nowMs, true))
+    }
+
+    @Test
     fun `the same preview is skipped again every time`() {
         repeat(3) {
             assertEquals(100_000L, play(95_000, 140_000))

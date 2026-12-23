@@ -85,6 +85,24 @@ class RecapSkipEngine(
         val previewEndingAt: (blackMs: Long) -> RecapSegment? = { null },
     )
 
+    /**
+     * True when everything is there to open an episode behind its recap: its words, the parts in them,
+     * and the first picture after the recap. Parts that were found by an older search are renewed.
+     */
+    suspend fun isReady(showId: String, season: Int, episode: Int): Boolean = withContext(Dispatchers.IO) {
+        val text = store.load(showId, season, episode)?.takeIf { it.isCurrentFormat } ?: return@withContext false
+        val found = store.loadFound(showId, season, episode, text) ?: run {
+            val earlier = store.loadEarlier(showId, season, episode, MAX_EARLIER_EPISODES).map { it.text }
+            val segments = withContext(Dispatchers.Default) { RecapDetector.search(text, earlier, RecapDetector.Options()) }.segments
+            RecapFoundParts(segments, earlier.size, text.lineCount).also { store.saveFound(showId, season, episode, it) }
+        }
+        val recap = found.segments.recapTalk ?: return@withContext true
+        text.video == null || store.loadSeen(showId, season, episode, text.video)?.ends?.containsKey(recap) == true
+    }
+
+    private val List<RecapSegment>.recapTalk: RecapSegment.Talk?
+        get() = firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk
+
     /** Returns false when the words could not be read to the end, so it is worth trying again. */
     suspend fun run(request: Request, emit: suspend (Update) -> Unit): Boolean = coroutineScope {
         val earlier = TreeMap<Long, RecapEpisodeText>()
@@ -176,7 +194,8 @@ class RecapSkipEngine(
             else if (request.positionMs() >= MIN_RESUME_MS) waitUntil(PLAYER_PATIENCE_MS, request.isOnScreen)
             reader != null && open(reader, request)
         }
-        if (saved == null) opened.start()
+        // Another file than last time needs its index as well, to see whether the saved words fit it.
+        if (!hasSameName) opened.start()
 
         withContext(Dispatchers.IO) {
             store.loadEarlier(request.showId, request.season, request.episode, MAX_EARLIER_EPISODES)
@@ -208,11 +227,25 @@ class RecapSkipEngine(
             }
         }
 
+        /** For an episode that is played later: the parts are compared now, and known when it is opened. */
+        suspend fun prepare(text: RecapEpisodeText) {
+            val others = lock.withLock { earlier.values.toList() }
+            val segments = withContext(Dispatchers.Default) { RecapDetector.search(text, others, request.options) }.segments
+            keep(request, text, segments, others.size)
+            request.note("${segments.size} parts found")
+            if (reader != null) seeEndOfRecap(request, reader, text.video ?: return, segments)
+        }
+
         /** The words saved when this episode was opened before are those of the video as well. */
         suspend fun useSaved(text: RecapEpisodeText): Boolean {
+            request.note("own subtitles: saved earlier, ${text.lineCount} lines, after ${sinceStartMs()} ms")
+            if (!request.isPlaying) {
+                topUp.join()
+                prepare(text)
+                return true
+            }
             // Nothing has to be read from the video.
             opened.cancel()
-            request.note("own subtitles: saved earlier, ${text.lineCount} lines, after ${sinceStartMs()} ms")
             val found = foundInSaved?.await()
             lock.withLock {
                 current = text
@@ -266,7 +299,13 @@ class RecapSkipEngine(
         if (saved != null && timelines.any { hasSameTiming(saved, it) } && !isOfAnotherVideo()) {
             download.cancel()
             val text = saved.of(videoMark)
-            withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
+            withContext(Dispatchers.IO) {
+                // The recap ends with the same words in both, and so with the same picture.
+                val ends = saved.video?.let { store.loadSeen(request.showId, request.season, request.episode, it) }?.ends.orEmpty()
+                seenOfThis = store.loadSeen(request.showId, request.season, request.episode, videoMark)
+                    ?: SeenEdges(emptyList(), emptyMap(), emptySet(), ends)
+                store.save(request.showId, request.season, request.episode, text)
+            }
             return@coroutineScope useSaved(text)
         }
         foundInSaved?.cancel()
@@ -317,12 +356,7 @@ class RecapSkipEngine(
             beginning?.cancel()
             withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text.of(videoMark)) }
             topUp.join()
-            if (request.isPlaying) return
-            // Compared now, so that the parts are known the moment the episode is opened.
-            val others = lock.withLock { earlier.values.toList() }
-            val found = withContext(Dispatchers.Default) { RecapDetector.search(text, others, request.options) }
-            keep(request, text, found.segments, others.size)
-            request.note("${found.segments.size} parts found")
+            if (!request.isPlaying) prepare(text.of(videoMark))
         }
 
         /**
@@ -415,6 +449,29 @@ class RecapSkipEngine(
         withContext(Dispatchers.IO) {
             store.saveFound(request.showId, request.season, request.episode, RecapFoundParts(segments, earlierEpisodes, text.lineCount))
         }
+    }
+
+    /** Looks at the pictures of [video] behind the recap, so that it can open with the first new one. */
+    private suspend fun seeEndOfRecap(
+        request: Request,
+        reader: MatroskaSubtitleTextReader,
+        video: RecapVideoMark,
+        segments: List<RecapSegment>,
+    ) {
+        val talk = segments.recapTalk ?: return
+        val seenBefore = withContext(Dispatchers.IO) { store.loadSeen(request.showId, request.season, request.episode, video) }
+        if (seenBefore?.ends?.containsKey(talk) == true) return
+        val stretch = PartPlanner.stretchToSeeEndOf(talk)
+        val pictures = VideoPictureLog()
+        val isRead = quietly {
+            reader.readPictureSizes(stretch.first, stretch.last, pictures) { request.playbackFirst.await() }
+        }
+        val planner = PartPlanner(seenBefore = seenBefore)
+        planner.plan(segments.filter { it.talk == talk }, { null }, pictures, positionMs = stretch.first)
+        val endMs = planner.seen.ends[talk]
+        request.note("the recap ends at ${endMs ?: "an unknown time"} ms, ${pictures.size} pictures read" + if (isRead == true) "" else ", not all")
+        if (endMs == null) return
+        withContext(Dispatchers.IO) { store.saveSeen(request.showId, request.season, request.episode, video, planner.seen) }
     }
 
     /**

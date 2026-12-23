@@ -2,10 +2,13 @@
 
 package com.nuvio.tv.ui.screens.player
 
+import android.graphics.ImageFormat
+import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.media.MediaFormat
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import androidx.media3.common.Format
@@ -13,6 +16,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.recap.PictureLook
 import com.nuvio.tv.core.recap.PictureLooks
+import com.nuvio.tv.core.recap.PictureUse
 import java.io.ByteArrayOutputStream
 
 /**
@@ -21,7 +25,8 @@ import java.io.ByteArrayOutputStream
  *
  * It takes copies of what the player loads, and a second decoder, which runs on the processor and
  * not in the TV's video chip, turns them into [looks]. One picture every two seconds or so is
- * enough to know a place again. Only [closely] around the starts all of them are looked at.
+ * enough to know a place again. Only [closely] around the starts it takes all of them that others
+ * need to be decoded. The rest cannot be told apart from those in the video either.
  *
  * Nothing depends on it: without a decoder, or when it is too slow, there are just no looks.
  */
@@ -58,6 +63,12 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     private var isBroken = false
 
+    /** True when what comes in is looked at, so that there will be looks of it before long. */
+    val isLooking: Boolean get() = isWanted && !isBroken && isPossible
+
+    @Volatile
+    private var isPossible = false
+
     // Only used by the thread that loads the video.
     private var format: Format? = null
     private var setUp = ByteArray(0)
@@ -65,10 +76,12 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     private var isClose = false
     private var keyMs = NONE
     private var longestGroupMs = 0L
+    private var use = PictureUse(isHevc = false)
 
     override fun onNewVideo() {
         onJump()
         format = null
+        isPossible = false
         longestGroupMs = 0L
         looks = PictureLooks()
         synchronized(waiting) {
@@ -79,6 +92,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
 
     override fun onFormat(format: Format) {
         this.format = format.takeIf { isSupported(it) }
+        isPossible = this.format != null
+        use = PictureUse(isHevc = format.sampleMimeType == MimeTypes.VIDEO_H265)
         val headers = ByteArrayOutputStream()
         format.initializationData.forEach { headers.write(it) }
         setUp = headers.toByteArray()
@@ -100,7 +115,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             val untilMs = timeMs + longestGroupMs.coerceIn(SHORTEST_GROUP_MS, LONGEST_GROUP_MS)
             isClose = closely.any { it.first <= untilMs && it.last >= timeMs }
             group = Group(format, setUp, looks)
-        } else if (!isClose) return
+        } else if (!isClose || !use.isNeededByOthers(data, offset, length)) return
         val group = group ?: return
         if (group.bytes + length > MAX_GROUP_BYTES) return
         group.pictures.add(Stored(timeMs, data.copyOfRange(offset, offset + length)))
@@ -196,11 +211,11 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val SHORTEST_GROUP_MS = 2_500L
         const val LONGEST_GROUP_MS = 12_000L
         const val MAX_GROUP_BYTES = 12 * 1024 * 1024
-        const val MAX_WAITING_BYTES = 40 * 1024 * 1024
+        const val MAX_WAITING_BYTES = 32 * 1024 * 1024
         const val LOOK_EVERY_MS = 100L
         const val IDLE_MS = 30_000L
         const val NOTE_EVERY = 100
-        const val REST = 0.5f
+        const val REST = 0.25f
         const val LONGEST_REST_MS = 500L
     }
 }
@@ -230,7 +245,7 @@ private class PictureDecoder(val format: Format) {
     }
 
     private fun MediaCodecInfo.isSoftwareDecoder(mimeType: String): Boolean {
-        val isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) isSoftwareOnly && !isAlias else {
+        val isSoftware = if (Build.VERSION.SDK_INT >= 29) isSoftwareOnly && !isAlias else {
             name.startsWith("OMX.google.") || name.startsWith("c2.android.")
         }
         return !isEncoder && isSoftware && supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
@@ -268,7 +283,9 @@ private class PictureDecoder(val format: Format) {
         codec.flush()
     }
 
-    private fun lookAt(timeMs: Long, image: android.media.Image): PictureLook {
+    private fun lookAt(timeMs: Long, image: Image): PictureLook {
+        // Anything else has more than one byte for every point.
+        check(image.format == ImageFormat.YUV_420_888) { "format ${image.format}" }
         val planes = image.planes.map { PictureLook.Companion.Plane(it.buffer, it.rowStride, it.pixelStride) }
         val shown = image.cropRect
         return PictureLook.of(timeMs, shown.width(), shown.height(), planes[0], planes[1], planes[2])
