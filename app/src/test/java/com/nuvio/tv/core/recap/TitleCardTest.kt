@@ -137,6 +137,43 @@ class TitleCardTest {
     }
 
     @Test
+    fun `where the recap ends is settled once its card has been seen, or would have been`() {
+        fun upTo(looks: PictureLooks, untilMs: Long) = PictureLooks().also { some -> looks.between(0, untilMs).forEach { some.add(it) } }
+
+        // Nothing is said in the last 12 seconds of the recap, so its shots end where the card could.
+        val opening = Opening(TitleCard.KNOWN.first())
+        val part = listOf(recap(lastWordMs = 108_000, nextMs = 150_000))
+        val planner = PartPlanner()
+        fun endMs(looks: PictureLooks?) = planner.plan(part, nothing, opening.log, positionMs = 108_000, looks).single().endMs
+        val someLooks = upTo(opening.looks, 116_000)
+        assertTrue(endMs(someLooks) < 120_000)
+        assertFalse(planner.isEndSettled(part, someLooks))
+        assertEquals(opening.newSceneMs, endMs(opening.looks))
+        assertTrue(planner.isEndSettled(part, opening.looks))
+
+        // The sizes know the end of one that is new, too. But that no other card comes shows only later.
+        val ofNewSeason = Opening(newCard)
+        val lastWordMs = ofNewSeason.newSceneMs - 6_500
+        val itsPart = listOf(recap(lastWordMs, nextMs = 150_000))
+        // One that the other episodes of the season had is still to come if it was not there.
+        val expected = TitleCards(listOf(TitleCards.Seen(2, 3, TitleCard.KNOWN.first())), season = 2, episode = 5)
+        for (cards in listOf(TitleCards(season = 2, episode = 5), expected)) {
+            val itsPlanner = PartPlanner(cards = cards)
+            for ((untilMs, isSettled) in listOf(lastWordMs + 10_000 to false, lastWordMs + 23_000 to !cards.isOneExpected)) {
+                val looks = upTo(ofNewSeason.looks, untilMs)
+                assertEquals(ofNewSeason.newSceneMs, itsPlanner.plan(itsPart, nothing, ofNewSeason.log, positionMs = lastWordMs, looks).single().endMs)
+                assertEquals(isSettled, itsPlanner.isEndSettled(itsPart, looks))
+            }
+            // Where nobody looks at the pictures there is nothing to wait for.
+            assertTrue(itsPlanner.isEndSettled(itsPart, looks = null))
+            assertFalse(itsPlanner.isEndSettled(emptyList(), looks = null))
+            // Nor when all of that was seen the last time.
+            assertTrue(PartPlanner(seenBefore = itsPlanner.seen, cards = cards).isEndSettled(itsPart, PictureLooks()))
+        }
+        assertFalse(PartPlanner().isEndSettled(itsPart, looks = null))
+    }
+
+    @Test
     fun `the first new picture can come right behind the last one that was looked at`() {
         // The key pictures come every 2.002 seconds, so the card goes on for another one, two or more pictures.
         for (cardUntilMs in listOf(122_165L, 122_210L, 122_250L, 122_300L, 122_500L, 123_900L, 124_090L)) {

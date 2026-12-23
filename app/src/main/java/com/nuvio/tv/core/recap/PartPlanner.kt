@@ -33,7 +33,7 @@ internal class PartPlanner(
     /** True when it is known from earlier that the previews of this show end in a black screen. */
     private val previewsEndInBlack: Boolean = false,
     /** What the pictures showed when this video was played before. */
-    seenBefore: SeenEdges? = null,
+    private val seenBefore: SeenEdges? = null,
     /** Those that its previews can begin with. More are learned while planning. */
     private val signs: PreviewSigns = PreviewSigns(),
     /** Those that can stand behind its recap. They are learned as well. */
@@ -76,7 +76,24 @@ internal class PartPlanner(
             ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends), signed.all, behindCard.timeMs, isCardLookedFor,
         )
     val seenCount: Int
-        get() = blacks.size + starts.size + scenes.size + ends.size + signed.count + if (behindCard.timeMs != null) 1 else 0
+        get() = blacks.size + starts.size + scenes.size + ends.size + signed.count +
+            (if (behindCard.timeMs != null) 1 else 0) + if (isCardLookedFor) 1 else 0
+
+    /**
+     * True once the pictures have told all they can about where the recap among the [parts] ends. The sizes can
+     * tell it first, but a title card behind the end that they give shows that they are wrong. So nothing is
+     * settled before the [looks] have got to where it would have been seen.
+     */
+    fun isEndSettled(parts: List<RecapSegment>, looks: PictureLooks?): Boolean {
+        if (behindCard.timeMs != null) return true
+        val talk = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk
+        if (talk == null || talk !in ends) return false
+        if (looks == null || seenBefore?.isEndSureOf(talk) == true) return true
+        // All episodes of a season have the card. If it is not here, the words have the end at a wrong place.
+        if (cards.isOneExpected) return false
+        val untilMs = talk.lastWordMs + CARD_COMES_WITHIN_MS
+        return looks.between(untilMs, untilMs + AHEAD_MS).isNotEmpty()
+    }
 
     /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
     fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
@@ -392,6 +409,9 @@ internal class PartPlanner(
         /** The title card behind the recap was up for 4.5 to 5.4 seconds. */
         private const val SHORTEST_CARD_MS = 2_500L
         private const val CARD_SEEN_MS = 1_000L
+
+        /** The longest title sequence that was seen had its card up 16 seconds after the last word of the recap. */
+        private const val CARD_COMES_WITHIN_MS = 20_000L
 
         /** There were cards of only two seconds as well. Key pictures are two seconds apart. */
         private const val CARD_STANDS_MS = 2_100L

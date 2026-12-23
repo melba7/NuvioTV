@@ -98,6 +98,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
+            val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode)
             for (attempt in 1..MAX_ATTEMPTS) {
                 val request = RecapSkipEngine.Request(
                     showId = showId,
@@ -129,6 +130,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     onKeyPictures = { parts.keyPictures = it },
                     onReadingBeginning = { parts.isBeginningRead = true },
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
+                    cards = cards,
+                    looksOf = ::looksOfKeyPictures,
                     note = { Log.d(RECAP_SKIP_TAG, it) },
                 )
                 val done = recapSkipRepository.detect(request) { update ->
@@ -146,6 +149,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         seamlessCuts.isLooking = true
                         parts.seenBefore = update.seenBefore
                         parts.previewEndingAt = update.previewEndingAt
+                        parts.isWithoutWords = update.source == RecapSkipEngine.TextSource.NONE
                         parts.changed.trySend(Unit)
                     }
                 }
@@ -153,8 +157,9 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     readNextEpisodeAhead(showId)
                     break
                 }
-                parts.isOpeningKnown = true
                 parts.canMissRecap = parts.canMissRecap || parts.found.isEmpty() && episode > 1
+                parts.isWithoutWords = true
+                parts.changed.trySend(Unit)
                 Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
                 // A link can need a moment before it plays the episode and not a clip saying so. If
                 // it did not even play that yet, it is worth another try as soon as it does.
@@ -181,7 +186,7 @@ private suspend fun PlayerRuntimeController.noteSlowOpening() {
 
 /** Has the pictures looked at for as long as parts are searched for in this episode. */
 private suspend fun PlayerRuntimeController.watchPictures(key: String) {
-    pictureWatch.mayDecode = { hasRenderedFirstFrame && !isStartHeld }
+    pictureWatch.mayDecode = { hasRenderedFirstFrame && (!isStartHeld || recapParts?.awaitsEnd == true) }
     // Until the words are known, a preview can be anywhere.
     pictureWatch.closely = emptyList()
     pictureWatch.forSigns = listOf(0L..Long.MAX_VALUE)
@@ -240,6 +245,9 @@ internal class RecapParts(val showId: String) {
     /** Until when the loading screen may stay in front of a running video, see [isPictureToHide]. */
     var coveredUntilMs = 0L
 
+    /** True when there are no words to go by, or none so far, and the pictures alone tell what they can. */
+    var isWithoutWords = false
+
     /** True once the words have told whether the episode opens with a recap, or when there are none to tell. */
     var isOpeningKnown = false
 
@@ -249,6 +257,12 @@ internal class RecapParts(val showId: String) {
 
     /** True while playback waits for that, see [startOnceOpeningIsKnown]. */
     var holdsStart = false
+
+    /** True while it waits for the pictures to show where the recap ends, see [goBehindRecap]. */
+    var awaitsEnd = false
+
+    /** True as long as the picture on screen is one of before a jump that was made in the meantime. */
+    var isPictureOld = false
 
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
@@ -261,6 +275,9 @@ internal class RecapParts(val showId: String) {
 
     /** True when a picture has shown where the recap ends, which nothing else knows better. */
     var isEndOfRecapSeen = false
+
+    /** True when the pictures have told all they can about that. */
+    var isEndOfRecapSettled = false
     var keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()
 
     /** Told when the words have more to say, so that it is acted on at once. */
@@ -268,6 +285,10 @@ internal class RecapParts(val showId: String) {
 
     /** The parts [found], those that the viewer has made sure of as certain ones. */
     fun confirmed(): List<RecapSegment> = word.confirm(found, all = trust >= TRUSTED)
+
+    /** The recap to skip, when the episode is at a place in it or right behind it. */
+    fun recapAt(positionMs: Long): PlannedPart? =
+        planned.firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs in it.startMs..it.endMs + WORTH_SKIPPING_MS }
 
     /** Leaves out what the viewer wants to see, and what the words alone have, when those were wrong before. */
     fun toSkip(parts: List<PlannedPart>): List<PlannedPart> = parts.filter { part ->
@@ -303,9 +324,9 @@ private suspend fun PlayerRuntimeController.planParts(
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
     while (true) {
-        withTimeoutOrNull(PLAN_EVERY_MS) { parts.changed.receive() }
-        // Without any words, the pictures still tell of the previews that begin with a sign.
-        val search = parts.previewEndingAt ?: if (parts.isOpeningKnown) NO_WORDS else continue
+        withTimeoutOrNull(if (parts.awaitsEnd) PLAN_SOON_MS else PLAN_EVERY_MS) { parts.changed.receive() }
+        // Without any words, the pictures still tell of a title card, and of the previews that begin with a sign.
+        val search = parts.previewEndingAt ?: if (parts.isWithoutWords) NO_WORDS else continue
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
@@ -326,6 +347,7 @@ private suspend fun PlayerRuntimeController.planParts(
             val positionMs = currentPlaybackPositionMs() ?: 0L
             parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap) }
             parts.isEndOfRecapSeen = planner.seen.behindCardMs != null
+            parts.isEndOfRecapSettled = planner.isEndSettled(found, looks)
             showPlan(parts, parts.toSkip(parts.known))
             parts.isOpeningKnown = true
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
@@ -516,13 +538,16 @@ private fun PlayerRuntimeController.goBack(parts: RecapParts) {
 
 /**
  * True when an episode has been opened near its beginning, and the words that tell whether there is a
- * recap are still being read. That takes a second or two for an episode nothing was known about.
+ * recap are still being read, or the pictures that show where it ends. That takes a second or two for
+ * an episode nothing was known about.
  */
 internal fun PlayerRuntimeController.isOpeningAwaited(): Boolean {
     val parts = recapParts ?: return false
+    val positionMs = currentPlaybackPositionMs() ?: 0L
+    if (!recapSkipEnabled || isPartySynced || isAboutToMove || positionMs >= RECAP_IS_OVER_MS) return false
+    if (parts.isOpeningKnown) return !parts.isEndOfRecapSettled && parts.recapAt(positionMs) != null
     // What is known from another file of the episode has been used to open this one.
-    return !parts.isOpeningKnown && parts.knownForLength == null && recapSkipEnabled && !isPartySynced &&
-        !isAboutToMove && (currentPlaybackPositionMs() ?: 0L) < RECAP_IS_OVER_MS
+    return parts.knownForLength == null
 }
 
 /** Some decoders give no picture as long as [player] does not play. This one is given a moment to do so. */
@@ -547,13 +572,11 @@ internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) 
     // Has [followParts] look often, so that it jumps as soon as playback begins.
     parts.coveredUntilMs = sinceMs + LONGEST_HOLD_ON_SLOW_SERVER_MS
     scope.launch {
-        suspend fun hold(atMostMs: Long) = withTimeoutOrNull(atMostMs) {
-            while (recapParts === parts && !parts.isOpeningKnown) delay(SHORTEST_LOOK_MS)
-        }
         try {
-            hold(LONGEST_HOLD_MS)
+            holdStart(parts, LONGEST_HOLD_MS) { parts.isOpeningKnown }
             // A slow server takes a moment longer for the few lines that are needed.
-            if (parts.isBeginningRead) hold(LONGEST_HOLD_ON_SLOW_SERVER_MS - LONGEST_HOLD_MS)
+            if (parts.isBeginningRead) holdStart(parts, LONGEST_HOLD_ON_SLOW_SERVER_MS - LONGEST_HOLD_MS) { parts.isOpeningKnown }
+            if (parts.isOpeningKnown) goBehindRecap(parts)
         } finally {
             parts.holdsStart = false
         }
@@ -566,6 +589,67 @@ internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) 
     }
 }
 
+private suspend fun PlayerRuntimeController.holdStart(parts: RecapParts, atMostMs: Long, isOver: () -> Boolean) {
+    withTimeoutOrNull(atMostMs) {
+        while (recapParts === parts && !isOver()) {
+            // Nothing else keeps this up to date while the video stands still, and reading the file goes by it.
+            _exoPlayer?.let { updatePlaybackTimeline(bufferedPosition = it.bufferedPosition) }
+            delay(SHORTEST_LOOK_MS)
+        }
+    }
+}
+
+/**
+ * Goes to the end of the recap before anything of the episode is shown. The words have that only roughly,
+ * so the start waits for the pictures there to show which one is the first new one. Most of the time the
+ * player has loaded and seen that within a second or two.
+ */
+private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
+    if (isUsingMpvEngine() || isAboutToMove) return
+    val openedAtMs = currentPlaybackPositionMs() ?: return
+    val recap = parts.recapAt(openedAtMs) ?: return
+    fun goTo(positionMs: Long) {
+        if (abs(positionMs - (currentPlaybackPositionMs() ?: return)) < ONE_PICTURE_MS) return
+        parts.isPictureOld = true
+        seekPlaybackTo(positionMs, SeekParameters.EXACT)
+        updatePlaybackTimeline(currentPosition = positionMs)
+    }
+    val sinceMs = SystemClock.elapsedRealtime()
+    fun tookMs() = SystemClock.elapsedRealtime() - sinceMs
+    goTo(recap.endMs)
+    if (!parts.isEndOfRecapSettled) {
+        parts.awaitsEnd = true
+        try {
+            holdStart(parts, LONGEST_WAIT_FOR_END_MS) {
+                val loadedMs = _exoPlayer?.let { it.bufferedPosition - it.currentPosition } ?: 0L
+                parts.isEndOfRecapSettled || !isWorthWaitingForEnd(loadedMs, tookMs())
+            }
+        } finally {
+            parts.awaitsEnd = false
+        }
+    }
+    if (recapParts !== parts) return
+    // The rest of the words can have told that it is none.
+    val endMs = parts.planned.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.endMs ?: openedAtMs
+    goTo(endMs)
+    // These were no jumps of the viewer.
+    subtitleSkipGate.reset()
+    Log.d(
+        RECAP_SKIP_TAG,
+        "looked for the end of the recap for ${tookMs()} ms: at $endMs ms, ${recap.endMs} ms by the words" +
+            if (parts.isEndOfRecapSettled) "" else ", not seen yet"
+    )
+}
+
+/** On a slow link the pictures come too late to wait for them. They are used once they are there. */
+internal fun isWorthWaitingForEnd(loadedMs: Long, elapsedMs: Long): Boolean =
+    elapsedMs < FIRST_BYTES_WITHIN_MS || loadedMs * LONGEST_WAIT_FOR_END_MS / elapsedMs >= USUAL_WAY_TO_END_MS
+
+/** Told when there is a new picture while the start is held. It is not to be shown before that is over. */
+internal fun PlayerRuntimeController.noteHeldPicture() {
+    recapParts?.isPictureOld = false
+}
+
 /**
  * Asked when there is a picture to show after a start or a jump. True when playback leaves that place
  * at once: it has opened in a part to skip, or somewhere else than where the viewer left the episode.
@@ -574,10 +658,10 @@ internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) 
 internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay: Boolean): Boolean {
     val parts = recapParts ?: return false
     val nowMs = SystemClock.elapsedRealtime()
-    if (isFirst) parts.coveredUntilMs = nowMs + LONGEST_COVER_MS
+    if (isFirst) parts.coveredUntilMs = nowMs + LONGEST_COVER_MS else parts.isPictureOld = false
     val positionMs = currentPlaybackPositionMs() ?: 0L
     val leavesAtOnce = isToPlay && nowMs < parts.coveredUntilMs && recapSkipEnabled && !isPartyControlLocked &&
-        (isAboutToMove || isInPartToSkip(positionMs))
+        (isAboutToMove || isInPartToSkip(positionMs) || parts.isPictureOld)
     if (!leavesAtOnce) {
         parts.coveredUntilMs = 0L
         return false
@@ -835,16 +919,23 @@ private const val PICTURE_REPORT_EVERY_MS = 30_000L
 private const val MAX_ATTEMPTS = 4
 private const val RETRY_AFTER_MS = 20_000L
 private const val PLAN_EVERY_MS = 500L
+private const val PLAN_SOON_MS = 100L
 private const val LOOK_EVERY_MS = 250L
 private const val LOOK_WHILE_LOADING_MS = 50L
 private const val SHORTEST_LOOK_MS = 15L
 private const val WORTH_SKIPPING_MS = 500L
+private const val ONE_PICTURE_MS = 40L
 private const val BUTTON_SLACK_MS = 1_500L
 private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L
 private const val LONGEST_HOLD_MS = 3_500L
 private const val LONGEST_HOLD_ON_SLOW_SERVER_MS = 6_000L
+
+/** Where a recap ends shows once this much behind its last words is loaded, most of the time. */
+private const val USUAL_WAY_TO_END_MS = 9_000L
+private const val LONGEST_WAIT_FOR_END_MS = 3_500L
+private const val FIRST_BYTES_WITHIN_MS = 1_200L
 private const val PICTURE_COMES_WITHIN_MS = 1_000L
 
 /** No recap has been seen to go on for longer than this. */

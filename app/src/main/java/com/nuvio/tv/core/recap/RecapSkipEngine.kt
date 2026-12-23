@@ -83,7 +83,7 @@ class RecapSkipEngine(
         val note: (String) -> Unit = {},
     )
 
-    enum class TextSource { SAVED, DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD }
+    enum class TextSource { SAVED, DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD, NONE }
 
     class Update internal constructor(
         val segments: List<RecapSegment>,
@@ -469,6 +469,23 @@ class RecapSkipEngine(
         }
         if (isOfAnotherVideo()) return@coroutineScope giveUp()
 
+        /** Without any words the title card still tells of a recap that is playing. */
+        suspend fun findCard() {
+            if (reader == null || !request.isPlaying || request.episode <= 1 || request.positionMs() >= BehindTitleCard.EARLIEST_MS) return
+            // It is worth waiting for only where one is known to come.
+            if (request.cards.isOneExpected) request.onReadingBeginning()
+            val opening = OpeningPictures(request, reader)
+            opening.findEnd(RecapLength(lengths).usualEndMs) ?: return
+            if (isOfAnotherVideo()) return
+            lock.withLock {
+                if (current != null) return
+                seenOfThis = opening.seen
+                tell(Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seenOfThis, canMissRecap = true))
+            }
+        }
+        // It can take a while to download the words, or to find out that there are none.
+        val findingCard = if (matroska && track == null) launch { findCard() } else null
+
         // When the video's own subtitles can be read, a slow download does not hold them up.
         val file = (if (trackReadable) withTimeoutOrNull(downloadPatienceMs) { download.await() } else download.await())
             ?.takeIf { it.size >= MIN_FILE_LINES }
@@ -486,6 +503,7 @@ class RecapSkipEngine(
         suspend fun finish(text: RecapEpisodeText) {
             // What is still on its way is no longer needed.
             download.cancel()
+            findingCard?.cancel()
             beginning?.cancel()
             withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text.of(videoMark)) }
             topUp.join()
@@ -574,6 +592,7 @@ class RecapSkipEngine(
         val untried = file == null || timelines.isEmpty()
         val haveText = lock.withLock { (current?.lineCount ?: 0) >= MIN_FILE_LINES }
         if (late != null && untried && !haveText && adoptDownload(late)) return@coroutineScope true
+        if (matroska && !haveText && findingCard == null) findCard()
         topUp.join()
         false
     }
@@ -584,10 +603,7 @@ class RecapSkipEngine(
         }
     }
 
-    /**
-     * Looks at the pictures of [video] behind the recap, so that it can open with the first new one. When the
-     * title card is not where the words have the end, the words are wrong, and it is looked for elsewhere.
-     */
+    /** Looks at the pictures of [video] behind the recap, so that it can open with the first new one. */
     private suspend fun seeEndOfRecap(
         request: Request,
         reader: MatroskaSubtitleTextReader,
@@ -598,57 +614,9 @@ class RecapSkipEngine(
         val talk = recap.talk ?: return
         val seenBefore = withContext(Dispatchers.IO) { store.loadSeen(request.showId, request.season, request.episode, video) }
         if (seenBefore?.isEndSureOf(talk) == true) return
-        val pictures = VideoPictureLog()
-        val looks = PictureLooks()
-        val planner = PartPlanner(seenBefore = seenBefore, cards = request.cards, note = request.note)
-
-        suspend fun lookAt(keys: Map<Long, ByteArray>) {
-            quietly { request.looksOf?.invoke(reader.videoFormat ?: return@quietly, keys)?.forEach { looks.add(it) } }
-        }
-
-        /** Reads a stretch and goes by what it shows. Returns false when not all of it could be read. */
-        suspend fun see(fromMs: Long, untilMs: Long): Boolean {
-            val keys = LinkedHashMap<Long, ByteArray>()
-            val isRead = quietly {
-                reader.readPictureSizes(fromMs, untilMs, pictures, keys::put) { request.playbackFirst.await() }
-            } == true
-            lookAt(keys)
-            planner.plan(listOf(recap), { null }, pictures, positionMs = fromMs, looks)
-            return isRead
-        }
-
-        /** The first key picture with the title card in one of the [stretches], which are gone through in this order. */
-        suspend fun findCard(stretches: List<LongRange>): Long? {
-            for (stretch in stretches) {
-                val keys = LinkedHashMap<Long, ByteArray>()
-                quietly { reader.readKeyPictures(stretch.first, stretch.last, { request.playbackFirst.await() }, keys::put) }
-                lookAt(keys)
-                keys.keys.firstOrNull { timeMs -> looks.between(timeMs, timeMs + 1).any { request.cards.isOneIn(it) } }?.let { return it }
-            }
-            return null
-        }
-
-        val stretch = PartPlanner.stretchToSeeEndOf(talk)
-        val isRead = see(stretch.first, stretch.last)
-        if (planner.seen.behindCardMs == null && looks.count > 0) {
-            var cardMs = looks.between(stretch.first, stretch.last).firstOrNull { request.cards.isOneIn(it) }?.timeMs
-            if (cardMs == null && request.cards.isOneExpected) {
-                // The words have the end too early more often than too late.
-                val later = (stretch.last..BehindTitleCard.LATEST_MS step CARD_SEARCH_MS).map { it..it + CARD_SEARCH_MS }
-                val earlier = (BehindTitleCard.EARLIEST_MS..stretch.first step CARD_SEARCH_MS).map { it..it + CARD_SEARCH_MS }.reversed()
-                cardMs = findCard(later + earlier)
-                request.note("no title card where the words have the end, " + if (cardMs == null) "nor anywhere else" else "but one at $cardMs ms")
-            }
-            if (cardMs != null) see(cardMs, cardMs + LONGEST_CARD_MS)
-        }
-        if (isRead) planner.isCardLookedFor = true
-        val endMs = planner.seen.behindCardMs ?: planner.seen.ends[talk]
-        request.note(
-            "the recap ends at ${endMs ?: "an unknown time"} ms, ${pictures.size} pictures read" + (if (isRead) "" else ", not all") +
-                ", ${looks.count} looked at"
-        )
-        if (endMs == null) return
-        withContext(Dispatchers.IO) { store.saveSeen(request.showId, request.season, request.episode, video, planner.seen) }
+        val opening = OpeningPictures(request, reader, seenBefore)
+        opening.seeEndOf(recap) ?: return
+        withContext(Dispatchers.IO) { store.saveSeen(request.showId, request.season, request.episode, video, opening.seen) }
     }
 
     /**
@@ -760,9 +728,5 @@ class RecapSkipEngine(
         const val SAME_START_MS = 60L
         const val OTHER_LENGTH_MS = 2_000L
         const val OPENING_READ_MS = 150_000L
-
-        /** How much is looked through at a time for a title card, and for how long one can go on at most. */
-        const val CARD_SEARCH_MS = 16_000L
-        const val LONGEST_CARD_MS = 8_000L
     }
 }

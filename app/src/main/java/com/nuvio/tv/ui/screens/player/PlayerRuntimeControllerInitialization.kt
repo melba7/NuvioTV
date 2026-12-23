@@ -1582,6 +1582,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                             heldPercentResumeFrameRelease = null
                             if (isFirstFrame && !playWhenReady && !startPaused && !userPausedManually && isOpeningAwaited()) {
                                 startOnceOpeningIsKnown { if (_exoPlayer === this@apply) revealFirstFrame() }
+                            } else if (!isFirstFrame && isStartHeld) {
+                                noteHeldPicture()
                             } else {
                                 revealFirstFrame()
                             }

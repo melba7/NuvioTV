@@ -132,6 +132,9 @@ internal class RecapLength(others: List<Known>) {
         spreadMs = WITHIN_SEASON_MS * sqrt(1f + 1f / weight)
     }
 
+    /** Where the title card behind the recap is likely to be, when that is all there is to go by. */
+    val usualEndMs: Long get() = usualMs.toLong() + CARD_BEHIND_WORDS_MS
+
     /** As a natural logarithm. */
     fun fitOf(lengthMs: Long): Float {
         val apart = (lengthMs - usualMs) / if (lengthMs < usualMs) spreadMs else spreadMs * LONGER
@@ -147,5 +150,8 @@ internal class RecapLength(others: List<Known>) {
         const val LONGER = 1.25f
         const val COUNTS_FOR = 1.3f
         const val UNSURE_COUNTS_FOR = 0.5f
+
+        /** The first word is said after a second or two, and the card stands some seconds behind the last one. */
+        const val CARD_BEHIND_WORDS_MS = 6_000L
     }
 }
