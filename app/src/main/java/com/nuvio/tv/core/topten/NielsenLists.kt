@@ -40,14 +40,22 @@ internal class NielsenLists private constructor(
     private class Listing(val size: Double, val share: Double)
 
     /** What to assume of a show that was in a daily list from [from] to [to] but not in Nielsen's. */
-    private class LowBar(val from: LocalDate, val to: LocalDate, val listing: Listing)
+    private class LowBar(
+        val from: LocalDate,
+        val to: LocalDate,
+        val listing: Listing,
+        /** Daily places the file has for that week, for when this device has none of its own. */
+        val places: Map<String, List<DailyPlace>>
+    )
+
+    private class DailyPlace(val title: String, val service: StreamingServiceSize, val place: Int)
 
     /**
      * Moves [score] towards what Nielsen measured for a show, less so the older that is.
      *
      * @param earlier the show's own scores on earlier days, to tell whether Nielsen left it out while
-     * it was in a daily list. That no longer counts once it scores clearly higher [today] than it did
-     * then, as with a new season.
+     * it was in a daily list. The file has the first places, for days this device has not seen. It no
+     * longer counts once the show scores clearly higher [today] than it did then, as with a new season.
      */
     fun adjust(
         show: MetaPreview,
@@ -58,9 +66,15 @@ internal class NielsenLists private constructor(
         findTitle(shows, titleKey(show.name), MIN_PARTIAL_WORDS)?.let { return it.pull(score) }
         val missed = lowBars.firstOrNull { bar ->
             val then = earlier.filterKeys { it in bar.from..bar.to }.values.maxOrNull()
+                ?: bar.places[titleKey(show.name)]?.maxOfOrNull { scoreOf(it) }
             then != null && today <= then * CLEARLY_HIGHER
         } ?: return score
         return minOf(score, missed.listing.pull(score))
+    }
+
+    private fun scoreOf(daily: DailyPlace): Double {
+        val weight = TopTenRanking.weight(daily.service)
+        return weight * serviceFactor(daily.service, weight, Kind.SHOWS) * TopTenRanking.rankValue(daily.place, isShow = true)
     }
 
     private fun Listing.pull(score: Double): Double = score.pow(1 - share) * size.pow(share)
@@ -84,7 +98,8 @@ internal class NielsenLists private constructor(
         val ageDays: Long,
         val originals: List<Entry>,
         val library: List<Entry>,
-        val movies: List<Entry>
+        val movies: List<Entry>,
+        val daily: List<DailyPlace>
     )
 
     private class Entry(val title: String, val services: List<String>, val minutes: Double)
@@ -141,7 +156,8 @@ internal class NielsenLists private constructor(
                     listing = Listing(
                         size = UNLISTED_SIZE * last / usualNumberOne,
                         share = UNLISTED_SHOW_SHARE * 0.5.pow(week.ageDays / UNLISTED_HALF_LIFE_DAYS)
-                    )
+                    ),
+                    places = week.daily.groupBy { titleKey(it.title) }
                 )
             }
             return NielsenLists(
@@ -162,7 +178,11 @@ internal class NielsenLists private constructor(
                 ageDays = ChronoUnit.DAYS.between(ending, today),
                 originals = entries("originals"),
                 library = entries("library"),
-                movies = entries("movies")
+                movies = entries("movies"),
+                daily = getAsJsonArray("daily")?.map { it.asJsonObject }.orEmpty().mapNotNull { entry ->
+                    val service = StreamingServiceSizes.all.find { it.id == entry["service"].asString }
+                    service?.let { DailyPlace(entry["title"].asString, it, entry["place"].asInt) }
+                }
             )
         }
 

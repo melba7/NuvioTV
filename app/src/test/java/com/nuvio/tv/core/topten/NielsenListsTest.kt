@@ -70,6 +70,17 @@ class NielsenListsTest {
     }
 
     @Test
+    fun `the file's daily places stand in for days the device has not seen`() {
+        val today = ending.plusWeeks(2)
+        val daily = """"daily":[{"title":"Left Out","service":"netflix","place":1}],"originals""""
+        val lists = NielsenLists.parse(json.replace("\"originals\"", daily), today)!!
+        assertTrue(lists.adjust(show("Left Out"), 0.8) < 0.6)
+        assertEquals(0.8, lists.adjust(show("Not Listed"), 0.8), 0.0)
+        // What the device saw itself comes first: far lower then than now.
+        assertEquals(0.8, lists.adjust(show("Left Out"), 0.8, 0.8, mapOf(ending.minusDays(6) to 0.2)), 0.0)
+    }
+
+    @Test
     fun `short titles must match exactly, long ones may be part of a longer title`() {
         val lists = NielsenLists.parse(
             json.replace("Old Show", "The Rings of Power").replace("New Show", "The Body"), ending.plusWeeks(3)
@@ -97,6 +108,9 @@ class NielsenListsTest {
                     assertTrue(entry.toString(), entry.getAsJsonArray("services").all { it.asString in known })
                 }
             }
+            val daily = week.getAsJsonArray("daily").map { it.asJsonObject }
+            assertTrue(daily.size >= known.size)
+            daily.forEach { assertTrue(it.toString(), it["service"].asString in known && it["place"].asInt in 1..3) }
         }
         val newest = LocalDate.parse(weeks.first().asJsonObject["ending"].asString)
         assertNotNull(NielsenLists.parse(file.readText(), newest.plusWeeks(3)))
