@@ -21,14 +21,17 @@ import kotlin.math.sqrt
 /**
  * The last weeks of Nielsen's US streaming lists: how many minutes were watched, across services.
  *
- * They come out about three weeks late, so they only inform the ranking and never add a title.
- * Checked against the daily lists and Nielsen's own numbers of two later weeks:
+ * They come out two to three weeks late, so they only inform the ranking and never add a title.
+ * Checked against the daily lists and Nielsen's own numbers of fifteen weeks of 2026:
  * - Library shows are watched about as much week after week. Old numbers say a lot about them.
  * - New shows change quickly, so there the numbers count for little and fade within weeks.
+ * - A show that was in a daily list during a Nielsen week without making Nielsen's lists has fewer
+ *   viewers than its place suggests. Counting that was the largest gain of all.
  * - Movies come and go within days. Old numbers made no difference, so they are not used.
  */
 internal class NielsenLists private constructor(
     private val shows: Map<String, Listing>,
+    private val lowBars: List<LowBar>,
     private val minutesByService: Map<Kind, Map<String, Double>>
 ) {
     enum class Kind { SHOWS, MOVIES }
@@ -36,11 +39,31 @@ internal class NielsenLists private constructor(
     /** @property size next to a usual number one among new shows, which is 1. */
     private class Listing(val size: Double, val share: Double)
 
-    /** Moves [score] towards what Nielsen measured for a show, less so the older that is. */
-    fun adjust(show: MetaPreview, score: Double): Double {
-        val listing = findTitle(shows, titleKey(show.name), MIN_PARTIAL_WORDS) ?: return score
-        return score.pow(1 - listing.share) * listing.size.pow(listing.share)
+    /** What to assume of a show that was in a daily list from [from] to [to] but not in Nielsen's. */
+    private class LowBar(val from: LocalDate, val to: LocalDate, val listing: Listing)
+
+    /**
+     * Moves [score] towards what Nielsen measured for a show, less so the older that is.
+     *
+     * @param earlier the show's own scores on earlier days, to tell whether Nielsen left it out while
+     * it was in a daily list. That no longer counts once it scores clearly higher [today] than it did
+     * then, as with a new season.
+     */
+    fun adjust(
+        show: MetaPreview,
+        score: Double,
+        today: Double = score,
+        earlier: Map<LocalDate, Double> = emptyMap()
+    ): Double {
+        findTitle(shows, titleKey(show.name), MIN_PARTIAL_WORDS)?.let { return it.pull(score) }
+        val missed = lowBars.firstOrNull { bar ->
+            val then = earlier.filterKeys { it in bar.from..bar.to }.values.maxOrNull()
+            then != null && today <= then * CLEARLY_HIGHER
+        } ?: return score
+        return minOf(score, missed.listing.pull(score))
     }
+
+    private fun Listing.pull(score: Double): Double = score.pow(1 - share) * size.pow(share)
 
     /**
      * How much stronger or weaker a service is in shows or movies than its size suggests, 1 for no
@@ -57,6 +80,7 @@ internal class NielsenLists private constructor(
     }
 
     private class Week(
+        val ending: LocalDate,
         val ageDays: Long,
         val originals: List<Entry>,
         val library: List<Entry>,
@@ -77,6 +101,12 @@ internal class NielsenLists private constructor(
         private const val LIBRARY_HALF_LIFE_DAYS = 56.0
         private const val ORIGINAL_SHARE = 0.5
         private const val ORIGINAL_HALF_LIFE_DAYS = 14.0
+
+        /** Next to the last new show that Nielsen lists. */
+        private const val UNLISTED_SIZE = 0.3
+        private const val UNLISTED_SHOW_SHARE = 0.7
+        private const val UNLISTED_HALF_LIFE_DAYS = 28.0
+        private const val CLEARLY_HIGHER = 1.5
 
         /** Null when the text is not such a file or holds no week that is recent enough. */
         fun parse(json: String, today: LocalDate): NielsenLists? {
@@ -102,8 +132,21 @@ internal class NielsenLists private constructor(
                 add(week.originals, ORIGINAL_SHARE * 0.5.pow(week.ageDays / ORIGINAL_HALF_LIFE_DAYS))
                 add(week.library, LIBRARY_SHARE * 0.5.pow(week.ageDays / LIBRARY_HALF_LIFE_DAYS))
             }
+            val lowBars = weeks.mapNotNull { week ->
+                val last = week.originals.minOfOrNull { it.minutes } ?: return@mapNotNull null
+                LowBar(
+                    // Monday to Wednesday: a show that starts later has had little time to be watched.
+                    from = week.ending.minusDays(6),
+                    to = week.ending.minusDays(4),
+                    listing = Listing(
+                        size = UNLISTED_SIZE * last / usualNumberOne,
+                        share = UNLISTED_SHOW_SHARE * 0.5.pow(week.ageDays / UNLISTED_HALF_LIFE_DAYS)
+                    )
+                )
+            }
             return NielsenLists(
                 shows,
+                lowBars,
                 mapOf(
                     Kind.SHOWS to minutesByService(weeks.flatMap { it.originals + it.library }),
                     Kind.MOVIES to minutesByService(weeks.flatMap { it.movies })
@@ -112,12 +155,16 @@ internal class NielsenLists private constructor(
         }
 
         // Read by hand: the release build renames fields, which reading by reflection depends on.
-        private fun JsonObject.toWeek(today: LocalDate) = Week(
-            ageDays = ChronoUnit.DAYS.between(LocalDate.parse(this["ending"].asString), today),
-            originals = entries("originals"),
-            library = entries("library"),
-            movies = entries("movies")
-        )
+        private fun JsonObject.toWeek(today: LocalDate): Week {
+            val ending = LocalDate.parse(this["ending"].asString)
+            return Week(
+                ending = ending,
+                ageDays = ChronoUnit.DAYS.between(ending, today),
+                originals = entries("originals"),
+                library = entries("library"),
+                movies = entries("movies")
+            )
+        }
 
         private fun JsonObject.entries(list: String): List<Entry> =
             getAsJsonArray(list).map { it.asJsonObject }.map { entry ->

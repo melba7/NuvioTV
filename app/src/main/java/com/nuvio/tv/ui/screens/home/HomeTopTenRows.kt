@@ -147,7 +147,7 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         if (complete) {
             topTenStore.write(profileId, fresh)
             // The last lists of a day stand for that day.
-            val days = history.filterKeys { it > today.minusDays(TopTenRanking.HISTORY_DAYS) && it < today } +
+            val days = history.filterKeys { it > today.minusDays(TopTenRanking.KEEP_DAYS) && it < today } +
                 (today to TopTenRanking.showScores(charts, netflixViews, nielsen))
             topTenStore.writeHistory(profileId, signature, days)
         }

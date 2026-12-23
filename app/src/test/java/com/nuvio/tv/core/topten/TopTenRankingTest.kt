@@ -172,6 +172,16 @@ class TopTenRankingTest {
     }
 
     @Test
+    fun `Hulu's movies count for less than its shows`() {
+        val lists = combine(
+            "hulu" to listOf(show("hulu-show"), movie("hulu-movie")),
+            "peacock" to listOf(show("peacock-show"), movie("peacock-movie"))
+        )
+        assertEquals(listOf("hulu-show", "peacock-show"), lists.shows.map { it.id })
+        assertEquals(listOf("peacock-movie", "hulu-movie"), lists.movies.map { it.id })
+    }
+
+    @Test
     fun `a day's scores hold every listed show and no movies`() {
         val scores = TopTenRanking.showScores(
             listOf(ServiceChart(service("netflix"), (1..10).map { show("n$it") } + movie("m")))

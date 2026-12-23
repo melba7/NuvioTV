@@ -6,7 +6,6 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.pow
-import kotlin.math.sqrt
 
 /** One service's Top 10 as its catalog lists it, best first. */
 internal data class ServiceChart(
@@ -24,10 +23,15 @@ internal object TopTenRanking {
     const val LIST_SIZE = 10
     private const val NETFLIX = "netflix"
     private const val VIEWS_SHARE = 0.5
+    private const val SHOW_RANK_FALL = 0.7
+    private const val MOVIE_RANK_FALL = 0.5
 
     /** How much each day further back counts for shows, compared with the day after it. */
     private const val HISTORY_FADE = 0.7
-    const val HISTORY_DAYS = 7L
+    private const val HISTORY_DAYS = 7L
+
+    /** How long to keep the scores of earlier days: back to the newest week that Nielsen has out. */
+    const val KEEP_DAYS = 35L
 
     private val TOP_TEN = Regex("\\btop 10\\b")
     private val NOT_LETTERS_OR_DIGITS = Regex("[^\\p{L}\\p{N}]+")
@@ -82,10 +86,11 @@ internal object TopTenRanking {
     }
 
     /**
-     * What a place in a list is worth. In Nielsen's weekly lists the title in fifth place gets
-     * about half the viewing of the first one, which is what this curve gives.
+     * What a place in a list is worth, 1 for the first. Shows fall off faster than movies: that
+     * matched Nielsen's minutes best over fifteen weeks of 2026.
      */
-    fun rankValue(rank: Int): Double = 1 / sqrt(rank.toDouble())
+    fun rankValue(rank: Int, isShow: Boolean): Double =
+        rank.toDouble().pow(if (isShow) -SHOW_RANK_FALL else -MOVIE_RANK_FALL)
 
     /**
      * @param history the [showScores] of earlier days. Shows are ranked by the last week, with today
@@ -111,7 +116,8 @@ internal object TopTenRanking {
         val shows = scored.filter { it.isShow }.map { title ->
             val overDays = earlier.sumOf { (share, scores) -> share * (scores[title.identity] ?: 0.0) }
             val average = (title.score + overDays) / total
-            title.copy(score = nielsen?.adjust(title.item, average) ?: average)
+            val ownDays = history.mapNotNull { (date, scores) -> scores[title.identity]?.let { date to it } }.toMap()
+            title.copy(score = nielsen?.adjust(title.item, average, title.score, ownDays) ?: average)
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
         return CombinedTopTen(shows = shows.best(showLimit), movies = movies.best())
@@ -146,8 +152,10 @@ internal object TopTenRanking {
             val items = chart.items.distinctBy { it.identity() }.take(LIST_SIZE)
             val audiences = audiences(items, netflixViews.takeIf { chart.service.id == NETFLIX })
             items.forEachIndexed { index, item ->
-                val kind = if (isSeriesLikeType(item.apiType)) NielsenLists.Kind.SHOWS else NielsenLists.Kind.MOVIES
-                val factor = nielsen?.serviceFactor(chart.service, weight, kind) ?: 1.0
+                val isShow = isSeriesLikeType(item.apiType)
+                val kind = if (isShow) NielsenLists.Kind.SHOWS else NielsenLists.Kind.MOVIES
+                val factor = (nielsen?.serviceFactor(chart.service, weight, kind) ?: 1.0) *
+                    (if (isShow) 1.0 else chart.service.movieFactor)
                 val title = ScoredTitle(item, item.identity(), weight * factor * audiences[index])
                 // Only a title's strongest list counts. Adding them up favoured titles for being on
                 // several services, whose viewers are often the same people.
@@ -172,7 +180,7 @@ internal object TopTenRanking {
      */
     private fun audiences(items: List<MetaPreview>, views: NetflixViews?): List<Double> {
         val sizes = items.mapIndexed { index, item ->
-            val byRank = rankValue(index + 1)
+            val byRank = rankValue(index + 1, isSeriesLikeType(item.apiType))
             val byViews = views?.sizeOf(item) ?: return@mapIndexed byRank
             byViews.pow(VIEWS_SHARE) * byRank.pow(1 - VIEWS_SHARE)
         }

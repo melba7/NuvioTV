@@ -52,6 +52,24 @@ class NielsenListsTest {
     }
 
     @Test
+    fun `a show Nielsen left out while it was in a daily list moves down`() {
+        val today = ending.plusWeeks(2)
+        val lists = NielsenLists.parse(json, today)!!
+        val monday = ending.minusDays(6)
+        fun adjusted(day: LocalDate, then: Double, now: Double = 0.6, title: String = "Not Listed") =
+            lists.adjust(show(title), now, now, mapOf(day to then))
+        assertTrue(adjusted(monday, 0.6) < 0.5)
+        // It only started at the end of that week, or was not in a list at all.
+        assertEquals(0.6, adjusted(ending, 0.6), 0.0)
+        assertEquals(0.6, adjusted(monday.minusDays(1), 0.6), 0.0)
+        // Much bigger now than it was then, as with a new season.
+        assertEquals(0.6, adjusted(monday, 0.3), 0.0)
+        // Never up, and nothing changes for a show that Nielsen does list.
+        assertEquals(0.05, adjusted(monday, 0.05, now = 0.05), 0.0)
+        assertEquals(lists.adjust(show("New Show"), 0.6), adjusted(monday, 0.6, title = "New Show"), 0.0)
+    }
+
+    @Test
     fun `short titles must match exactly, long ones may be part of a longer title`() {
         val lists = NielsenLists.parse(
             json.replace("Old Show", "The Rings of Power").replace("New Show", "The Body"), ending.plusWeeks(3)

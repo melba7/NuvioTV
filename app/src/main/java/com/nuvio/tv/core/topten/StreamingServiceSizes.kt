@@ -6,12 +6,15 @@ package com.nuvio.tv.core.topten
  * @property names how the service is written in catalog names, lower case, "+" written as " plus".
  * @property subscribersMillions US subscribers in millions, null for free services.
  * @property viewingSharePercent share of all US TV viewing, null when Nielsen does not list it.
+ * @property movieFactor how much its movies count compared with its shows. Hulu's top movies hardly
+ * ever reach Nielsen's movie list, however big the service is.
  */
 internal data class StreamingServiceSize(
     val id: String,
     val names: List<String>,
     val subscribersMillions: Double?,
-    val viewingSharePercent: Double?
+    val viewingSharePercent: Double?,
+    val movieFactor: Double = 1.0
 )
 
 /**
@@ -28,7 +31,7 @@ internal object StreamingServiceSizes {
     val all: List<StreamingServiceSize> = listOf(
         StreamingServiceSize("netflix", listOf("netflix"), 87.75, 6.4),
         StreamingServiceSize("prime", listOf("amazon prime video", "prime video", "amazon prime"), 75.0, 3.7),
-        StreamingServiceSize("hulu", listOf("hulu"), 64.1, 2.25),
+        StreamingServiceSize("hulu", listOf("hulu"), 64.1, 2.25, movieFactor = 0.5),
         StreamingServiceSize("hbomax", listOf("hbo max", "max", "hbo"), 63.0, 1.2),
         StreamingServiceSize("paramount", listOf("paramount plus", "paramount"), 59.15, 1.2),
         StreamingServiceSize("disney", listOf("disney plus", "disney"), 55.3, 1.95),
