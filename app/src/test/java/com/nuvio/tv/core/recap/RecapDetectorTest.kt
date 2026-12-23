@@ -177,6 +177,60 @@ class RecapDetectorTest {
     }
 
     @Test
+    fun `a preview with only two lines is found when pauses set it apart`() {
+        val script = RecapTestScript(33)
+        val scene = script.sentences(60)
+        val episode = RecapTestEpisode()
+        episode.sayAll(script.sentences(80))
+        episode.silence(6_000)
+        val preview = episode.montage(scene.subList(20, 22))
+        episode.silence(14_000)
+        val next = episode.sayAll(script.sentences(40)).first()
+        episode.sayAll(scene)
+
+        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+
+        assertEquals(RecapSegmentKind.PREVIEW, found.kind)
+        assertTrue(found.startMs <= preview.first().startMs)
+        assertTrue(found.endMs >= preview.last().endMs)
+        assertTrue(found.endMs <= next.startMs)
+    }
+
+    @Test
+    fun `two repeated lines in the middle of a talk are not a preview`() {
+        val script = RecapTestScript(34)
+        val scene = script.sentences(60)
+        val episode = RecapTestEpisode()
+        episode.sayAll(script.sentences(80))
+        episode.sayAll(scene.subList(20, 22))
+        episode.sayAll(script.sentences(40))
+        episode.sayAll(scene)
+
+        assertTrue(RecapDetector.detect(episode.text(), emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `a scene that was in the teaser at the start is kept`() {
+        val script = RecapTestScript(35)
+        val scene = script.sentences(8)
+        val episode = RecapTestEpisode()
+        // The teaser shows four lines of the scene; two others come back near the end.
+        episode.montage(scene.subList(0, 4))
+        episode.silence(5_000)
+        episode.sayAll(script.sentences(80))
+        episode.silence(4_000)
+        val original = episode.montage(scene)
+        episode.silence(4_000)
+        episode.sayAll(script.sentences(80))
+        episode.sayAll(scene.subList(6, 8))
+        episode.sayAll(script.sentences(20))
+
+        val found = RecapDetector.detect(episode.text(), emptyList())
+
+        assertTrue(found.none { it.startMs < original.last().endMs && it.endMs > original.first().startMs })
+    }
+
+    @Test
     fun `everyday phrases that happen to repeat are not treated as previews`() {
         val script = RecapTestScript(7)
         val episode = RecapTestEpisode()

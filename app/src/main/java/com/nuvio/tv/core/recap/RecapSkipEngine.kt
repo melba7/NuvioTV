@@ -81,6 +81,10 @@ class RecapSkipEngine(
             lock.withLock {
                 val text = current ?: return
                 val others = earlier.values.toList()
+                // Comparing takes a TV a moment, so it waits until there is something to find.
+                val nothingCertain = previewsAhead == null && certainUntilMs <= certainFromMs
+                val openingRead = text.lines.firstOrNull()?.let { it.startMs < OPENING_READ_MS } == true
+                if (!complete && nothingCertain && (others.isEmpty() || !openingRead)) return
                 val options = if (complete) request.options else request.options.copy(findReplays = false)
                 val found = withContext(Dispatchers.Default) {
                     RecapDetector.detect(text, others, options)
@@ -315,5 +319,6 @@ class RecapSkipEngine(
         const val PARALLEL_READS = 6
         const val LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L
+        const val OPENING_READ_MS = 150_000L
     }
 }

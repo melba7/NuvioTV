@@ -246,15 +246,22 @@ object RecapDetector {
         val lines = episode.lines
         val n = lines.size
 
-        // partner[i] is the line where line i is spoken again (or was spoken before), or -1.
+        // partner[i] is the line where line i is spoken again (or was spoken before), or -1. A
+        // line of a preview can also be in the teaser at the very start, so later places go first.
         val partner = IntArray(n) { -1 }
+        val again = arrayOfNulls<RecapMatch>(n)
+        val before = arrayOfNulls<RecapMatch>(n)
         for (i in 0 until n) {
             if (!judged[i]) continue
             val at = lines[i].startMs
-            val match = RecapMatcher.find(stream.lineWords[i], stream, vocabulary) { p ->
-                abs(lines[stream.lineOfWord[p]].startMs - at) >= MIN_REPEAT_DISTANCE_MS
-            } ?: continue
-            if (match.score >= REPEAT_HIT) partner[i] = stream.lineOfWord[match.position]
+            again[i] = RecapMatcher.find(stream.lineWords[i], stream, vocabulary) { p ->
+                lines[stream.lineOfWord[p]].startMs - at >= MIN_REPEAT_DISTANCE_MS
+            }
+            before[i] = RecapMatcher.find(stream.lineWords[i], stream, vocabulary) { p ->
+                at - lines[stream.lineOfWord[p]].startMs >= MIN_REPEAT_DISTANCE_MS
+            }
+            val match = again[i]?.takeIf { it.score >= REPEAT_HIT } ?: before[i]?.takeIf { it.score >= REPEAT_HIT }
+            if (match != null) partner[i] = stream.lineOfWord[match.position]
         }
         // A copy is often a trimmed version of the original line, so the match can be clear from
         // one side only. Record it on both.
@@ -296,7 +303,7 @@ object RecapDetector {
         val previewLine = BooleanArray(n)
         for ((index, run) in runs.withIndex()) {
             val shape = describe(run, lines, judged, partner) ?: continue
-            if (shape.later < shape.earlier) continue
+            if (shape.later < shape.earlier || shape.later < MIN_SEGMENT_COPIES) continue
             val isExcerpt = shape.partnerRegions >= 2 || shape.comparison != Comparison.FULLER_THAN_PARTNER
             if (!isExcerpt) continue
             verdicts[index] = RecapSegmentKind.PREVIEW
@@ -337,6 +344,68 @@ object RecapDetector {
                     kind = kind,
                     matchedLines = copies,
                     judgedLines = judgedLines,
+                )
+            )
+        }
+        val previews = out.filter { it.kind == RecapSegmentKind.PREVIEW }
+        return out + findShortPreviews(lines, stream, judged, vocabulary, again, before, out, previews)
+    }
+
+    /**
+     * Previews with only a line or two, because the rest of the talk in them has no captions. A
+     * pause sets them apart, and everything said in them is said again later.
+     */
+    private fun findShortPreviews(
+        lines: List<Line>,
+        stream: RecapWordStream,
+        judged: BooleanArray,
+        vocabulary: RecapVocabulary,
+        again: Array<RecapMatch?>,
+        before: Array<RecapMatch?>,
+        found: List<RecapSegment>,
+        previews: List<RecapSegment>,
+    ): List<RecapSegment> {
+        val spoken = lines.indices.filter { lines[it].isSpoken }
+        val out = ArrayList<RecapSegment>()
+        var from = 0
+        while (from < spoken.size) {
+            var to = from
+            while (to + 1 < spoken.size && lines[spoken[to + 1]].startMs - lines[spoken[to]].endMs < BLOCK_PAUSE_MS) to++
+            val block = spoken.subList(from, to + 1)
+            val pauseBeforeMs = if (from > 0) lines[block.first()].startMs - lines[spoken[from - 1]].endMs else 0L
+            val pauseAfterMs = if (to + 1 < spoken.size) lines[spoken[to + 1]].startMs - lines[block.last()].endMs else 0L
+            from = to + 1
+
+            val startMs = lines[block.first()].startMs
+            val endMs = lines[block.last()].endMs
+            if (startMs < OPENING_SEARCH_MS || endMs - startMs > MAX_BLOCK_MS || pauseAfterMs < BLOCK_PAUSE_AFTER_MS) continue
+            if (found.any { it.startMs < endMs && startMs < it.endMs }) continue
+            val telling = block.filter { judged[it] }
+            // Lines said before are the scene itself, coming after its own preview.
+            if (telling.any { q -> (before[q]?.score ?: 0f) >= REPEAT_HIT && lines[stream.lineOfWord[before[q]!!.position]].startMs > OPENING_SEARCH_MS }) continue
+            val repeated = telling.count { (again[it]?.score ?: 0f) >= BLOCK_HIT }
+            val loose = telling.count { (again[it]?.score ?: 0f) in BLOCK_HIT_LOOSE..BLOCK_HIT }
+            val nextToPreview = previews.any {
+                startMs - it.endMs in 0..NEXT_TO_PREVIEW_MS || it.startMs - endMs in 0..NEXT_TO_PREVIEW_MS
+            }
+            val exact = telling.any {
+                (again[it]?.score ?: 0f) >= BLOCK_HIT_EXACT &&
+                    RecapMatcher.information(stream.lineWords[it], vocabulary) >= BLOCK_INFORMATION
+            }
+            val accepted = when {
+                repeated >= 2 -> repeated + minOf(loose, 1) == telling.size
+                repeated == 1 && telling.size == 1 && exact ->
+                    nextToPreview || (pauseBeforeMs >= SINGLE_PAUSE_BEFORE_MS && pauseAfterMs >= SINGLE_PAUSE_AFTER_MS)
+                else -> false
+            }
+            if (!accepted) continue
+            out.add(
+                RecapSegment(
+                    startMs = pullBackToPreviousSpeech(lines, block.first()),
+                    endMs = extendToNextSpeech(lines, block.last()),
+                    kind = RecapSegmentKind.PREVIEW,
+                    matchedLines = repeated,
+                    judgedLines = telling.size,
                 )
             )
         }
@@ -595,6 +664,17 @@ object RecapDetector {
     private const val MIN_SEGMENT_MS = 8_000L
 
     private const val JOIN_GAP_MS = 6_000L
+
+    private const val BLOCK_PAUSE_MS = 4_000L
+    private const val BLOCK_PAUSE_AFTER_MS = 8_000L
+    private const val MAX_BLOCK_MS = 20_000L
+    private const val BLOCK_HIT = 0.72f
+    private const val BLOCK_HIT_LOOSE = 0.55f
+    private const val BLOCK_HIT_EXACT = 0.95f
+    private const val BLOCK_INFORMATION = 2.5f
+    private const val NEXT_TO_PREVIEW_MS = 20_000L
+    private const val SINGLE_PAUSE_BEFORE_MS = 8_000L
+    private const val SINGLE_PAUSE_AFTER_MS = 20_000L
 
     private const val TAIL_SHORT_PAUSE_MS = 1_500L
     private const val TAIL_LONG_PAUSE_MS = 5_000L
