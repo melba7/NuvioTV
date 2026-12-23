@@ -3,6 +3,7 @@ package com.nuvio.tv.core.recap
 import com.nuvio.tv.core.recap.RecapTestVideo.Picture
 import kotlin.random.Random
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -31,6 +32,7 @@ class PictureSizesTest {
         reads.clear()
 
         val log = VideoPictureLog()
+        val keys = LinkedHashMap<Long, ByteArray>()
         assertTrue(reader.readPictureSizes(11_000, 21_500, log))
 
         // From the last key picture before to the first one after.
@@ -44,6 +46,31 @@ class PictureSizesTest {
         assertTrue("read ${reads.sumOf { it.count() }} for $bytes", reads.sumOf { it.count() } < bytes * 5 / 4 + 1024 * 1024)
 
         assertFalse(reader.readPictureSizes(40_000, 90_000, log))
+
+        // The key pictures can be had as they are stored, together with the sizes or without the others.
+        val stored = wanted.filter { it.isKey }.associate { it.timeMs to it.stored }
+        reads.clear()
+        assertTrue(reader.readPictureSizes(11_000, 21_500, VideoPictureLog(), keys::put))
+        assertEquals(stored.keys, keys.keys)
+        for ((timeMs, picture) in stored) assertArrayEquals(picture, keys[timeMs])
+        val withOthers = reads.sumOf { it.count() }
+        keys.clear()
+        reads.clear()
+        assertTrue(reader.readKeyPictures(10_010, 22_021, onKeyPicture = keys::put))
+        assertEquals(stored.keys, keys.keys)
+        for ((timeMs, picture) in stored) assertArrayEquals(picture, keys[timeMs])
+        assertTrue("read ${reads.sumOf { it.count() }}, and $withOthers with the others", reads.sumOf { it.count() } * 3 < withOthers * 2)
+        assertEquals("V_MPEG4/ISO/AVC", reader.videoFormat?.codecId)
+        assertArrayEquals(RecapTestVideo.SET_UP, reader.videoFormat?.setUp)
+    }
+
+    @Test
+    fun `a decoder is given start codes in place of lengths`() {
+        val stored = byteArrayOf(0, 0, 0, 2, 9, 16, 0, 0, 0, 3, 101, 7, 8)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 9, 16, 0, 0, 0, 1, 101, 7, 8), withStartCodes(stored, lengthBytes = 4))
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 9, 16), withStartCodes(byteArrayOf(0, 2, 9, 16), lengthBytes = 2))
+        // What is left of a picture that is not whole is of no use.
+        assertArrayEquals(byteArrayOf(0, 0, 0, 1, 9, 16), withStartCodes(stored.copyOf(12), lengthBytes = 4))
     }
 
     /** The sizes at the title cards of two real episodes, and when their first new picture was seen. */

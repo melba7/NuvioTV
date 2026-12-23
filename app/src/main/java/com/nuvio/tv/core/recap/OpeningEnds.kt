@@ -23,6 +23,7 @@ internal class OpeningEnds(
     private val score: FloatArray,
     private val foundAgain: FoundAgain,
     private val length: RecapLength,
+    private val wentOn: WentOn? = null,
     /** False for a line of which nothing but the time is known yet. */
     private val isRead: (line: Int) -> Boolean = { true },
 ) {
@@ -34,7 +35,7 @@ internal class OpeningEnds(
         val total: Float,
         /** How likely it can become when the lines right behind it are read, and turn out to be sounds. */
         val mostTotal: Float,
-        /** The pause looks like that of a title card, and comes when a recap can be over. */
+        /** The pause looks like that of a title card, and comes when a recap can be over, or the viewer went on there. */
         val hasTitle: Boolean,
         val matched: Int,
         val judged: Int,
@@ -98,7 +99,9 @@ internal class OpeningEnds(
             val lengthMs = line.endMs - startMs
             if (lengthMs > MAX_LENGTH_MS) break
             if (lengthMs >= MIN_LENGTH_MS) {
-                val fit = length.fitOf(lengthMs)
+                val nextMs = if (next != null) lines[next].startMs else Long.MAX_VALUE
+                val byViewer = wentOn?.fitOf(line.endMs, nextMs) ?: 0f
+                val fit = length.fitOf(lengthMs) + byViewer
                 val shape = when {
                     pauseMs < MIN_PAUSE_MS && !hasCredit -> Float.NEGATIVE_INFINITY
                     else -> fit + of(pauseMs, TITLE_PAUSE) + if (hasCredit) CREDIT else 0f
@@ -106,7 +109,7 @@ internal class OpeningEnds(
                 val total = words + pauses + shape
                 val most = max(total, words + pauses + fit + likeliestPauseBehind(k))
                 if (most > Float.NEGATIVE_INFINITY) {
-                    out.add(End(k, line.endMs, total, most, shape >= MIN_SHAPE, matched, judged))
+                    out.add(End(k, line.endMs, total, most, shape >= MIN_SHAPE || byViewer >= THERE, matched, judged))
                     bestTotal = max(bestTotal, total)
                 }
             }
@@ -140,6 +143,7 @@ internal class OpeningEnds(
         const val MIN_PAUSE_MS = 3_000L
         const val GIVE_UP_DROP = 14f
         const val MIN_SHAPE = -2f
+        const val THERE = 1f
         const val MIN_MATCHED = 5
         const val MIN_MATCHED_TENTHS = 6
 

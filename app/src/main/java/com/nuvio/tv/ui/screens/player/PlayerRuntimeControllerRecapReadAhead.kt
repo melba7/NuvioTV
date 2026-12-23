@@ -8,6 +8,8 @@ import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.PlaybackFirst
 import com.nuvio.tv.core.recap.RecapSkipEngine
+import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.core.recap.TitleCards
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.Video
@@ -33,6 +35,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
             continue
         }
         val headers = PlayerMediaSourceFactory.sanitizeHeaders(ready.behaviorHints?.proxyHeaders?.request)
+        val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode)
         val done = recapSkipRepository.detect(
             RecapSkipEngine.Request(
                 showId = showId,
@@ -43,9 +46,12 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
                 showName = contentName,
                 isPlaying = false,
                 playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
+                cards = cards,
+                looksOf = ::looksOfKeyPictures,
                 note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },
             )
         ) {}
+        cards.ofThisEpisode?.let { RecapSkipPreferences.rememberCard(context, showId, it) }
         if (done) return
     }
 }

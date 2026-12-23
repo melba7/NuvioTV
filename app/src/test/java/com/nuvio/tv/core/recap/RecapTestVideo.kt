@@ -4,11 +4,13 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Builds a Matroska file with text subtitle tracks, each line in its own cluster, and with
- * [Picture]s that hold nothing but zeros, a cluster for every key picture.
+ * [Picture]s that hold nothing but their time, a cluster for every key picture.
  */
 internal object RecapTestVideo {
     /** In the order they are stored in. */
-    class Picture(val timeMs: Long, val bytes: Int, val isKey: Boolean, /** Stored the longer way. */ val inGroup: Boolean = false)
+    class Picture(val timeMs: Long, val bytes: Int, val isKey: Boolean, /** Stored the longer way. */ val inGroup: Boolean = false) {
+        val stored: ByteArray get() = ByteArray(bytes) { (timeMs shr it % 4 * 8).toByte() }
+    }
 
     fun build(vararg tracks: List<RecapCue>, pictures: List<Picture> = emptyList()): ByteArray {
         val info = element(
@@ -23,7 +25,11 @@ internal object RecapTestVideo {
                     element(0xD7, number(index + 1L)) + element(0x83, number(0x11)) +
                         element(0x86, "S_TEXT/UTF8".toByteArray()) + element(0x22B59C, "eng".toByteArray())
                 )
-            }.join() + element(0xAE, element(0xD7, number(VIDEO_TRACK)) + element(0x83, number(1)))
+            }.join() + element(
+                0xAE,
+                element(0xD7, number(VIDEO_TRACK)) + element(0x83, number(1)) +
+                    element(0x86, "V_MPEG4/ISO/AVC".toByteArray()) + element(0x63A2, SET_UP)
+            )
         )
         class Placed(val track: Int, val startMs: Long, val cluster: ByteArray, val relative: Int)
 
@@ -67,13 +73,15 @@ internal object RecapTestVideo {
     private fun block(picture: Picture, clusterMs: Long): ByteArray {
         val ticks = (picture.timeMs - clusterMs).toInt()
         val flags = if (picture.isKey && !picture.inGroup) 0x80 else 0
-        val data = byteArrayOf((0x80 or VIDEO_TRACK.toInt()).toByte(), (ticks shr 8).toByte(), ticks.toByte(), flags.toByte()) + ByteArray(picture.bytes)
+        val data = byteArrayOf((0x80 or VIDEO_TRACK.toInt()).toByte(), (ticks shr 8).toByte(), ticks.toByte(), flags.toByte()) + picture.stored
         if (!picture.inGroup) return element(0xA3, data)
         return element(0xA0, element(0xA1, data) + if (picture.isKey) ByteArray(0) else element(0xFB, number(-42)))
     }
 
     /** The length the file gives for itself. */
     fun lengthMs(vararg tracks: List<RecapCue>): Long = tracks.maxOf { it.last().endMs } + 30_000
+
+    val SET_UP = byteArrayOf(1, 100, 0, 40)
 
     private const val VIDEO_TRACK = 9L
 

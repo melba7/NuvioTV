@@ -1,0 +1,159 @@
+package com.nuvio.tv.core.recap
+
+import kotlin.math.abs
+import kotlin.random.Random
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TitleCardTest {
+    private val nothing: (Long) -> RecapSegment? = { null }
+
+    /** One that nobody knows yet. */
+    private val newCard = Random(5).let { random -> TitleCard(IntArray(72) { 60 + random.nextInt(120) }) }
+
+    /** An episode with its recap, a title card and the first new scenes. */
+    private inner class Opening(card: TitleCard?, recapUntilMs: Long = 120_000, seed: Int = 0) {
+        private val film = SizeFilm()
+        private val seen = LookFilm()
+        val log = film.log
+        val looks = PictureLooks()
+
+        /** The first picture of the first new scene. */
+        val newSceneMs: Long
+
+        init {
+            var place = seed * 100
+            while (film.nextMs < recapUntilMs) {
+                film.shot(until = minOf(recapUntilMs, film.nextMs + 2_300))
+                seen.shot(film.nextMs, place = ++place, camera = 1)
+            }
+            film.card(until = recapUntilMs + 4_500)
+            if (card != null) seen.card(film.nextMs, card) else seen.shot(film.nextMs, place = ++place, camera = 1)
+            newSceneMs = film.scene(until = 240_000)
+            seen.scene(untilMs = 240_000, place = ++place)
+            seen.looks(everythingIn = 0L..0L).forEach { looks.add(it) }
+        }
+
+        fun endOf(lastWordMs: Long, nextMs: Long, cards: TitleCards = TitleCards()): Long =
+            PartPlanner(cards = cards).plan(listOf(recap(lastWordMs, nextMs)), nothing, log, positionMs = lastWordMs, looks).single().endMs
+    }
+
+    private fun recap(lastWordMs: Long, nextMs: Long) = RecapSegment(
+        startMs = 0, endMs = minOf(lastWordMs + 5_000, nextMs), RecapSegmentKind.RECAP, matchedLines = 9, judgedLines = 10,
+        talk = RecapSegment.Talk(0, 1_500, lastWordMs, nextMs),
+    )
+
+    @Test
+    fun `a title card tells where a recap ends whatever the words say`() {
+        for (card in TitleCard.KNOWN) {
+            val opening = Opening(card)
+            assertEquals(opening.newSceneMs, opening.endOf(lastWordMs = 118_000, nextMs = 130_000))
+            // The next words belong to the recap as well, or to the second new scene.
+            assertEquals(opening.newSceneMs, opening.endOf(lastWordMs = 70_000, nextMs = 73_000))
+            assertEquals(opening.newSceneMs, opening.endOf(lastWordMs = 150_000, nextMs = 152_000))
+        }
+        val without = Opening(card = null)
+        assertTrue(without.endOf(lastWordMs = 70_000, nextMs = 73_000) < 74_000)
+    }
+
+    @Test
+    fun `a card that nobody knows is learned from two episodes`() {
+        var seen = emptyList<TitleCards.Seen>()
+        for (episode in 3..5) {
+            val opening = Opening(newCard, recapUntilMs = 100_000L + episode * 5_000, seed = episode)
+            val cards = TitleCards(seen, season = 2, episode)
+            val endOfWords = opening.newSceneMs - 40_000
+            val isKnown = opening.endOf(endOfWords - 5_000, endOfWords, cards) == opening.newSceneMs
+            assertEquals(episode == 5, isKnown)
+            // Where the words are right the card stands right before the end that the sizes show.
+            assertEquals(opening.newSceneMs, opening.endOf(opening.newSceneMs - 6_500, opening.newSceneMs + 5_000, cards))
+            // Kept until the next episode.
+            seen = TitleCards.added(seen, TitleCards.Seen.decode(cards.ofThisEpisode!!.encode())!!)
+            assertEquals(episode - 2, seen.size)
+        }
+        assertTrue(TitleCards(seen, season = 2, episode = 6).isOneExpected)
+        assertFalse(TitleCards(seen, season = 3, episode = 1).isOneExpected)
+        // The same episode once more tells nothing new.
+        assertEquals(3, TitleCards.added(seen, seen.last()).size)
+        val once = TitleCards(seen.take(1), season = 2, episode = 6)
+        assertFalse(Opening(newCard).looks.between(122_000, 124_000).any { once.isOneIn(it) })
+        assertFalse(once.isOneExpected)
+    }
+
+    @Test
+    fun `what is different in every episode is no title card`() {
+        var seen = emptyList<TitleCards.Seen>()
+        for (episode in 3..9) {
+            val opening = Opening(card = null, seed = episode)
+            val cards = TitleCards(seen, season = 2, episode)
+            assertTrue(opening.endOf(lastWordMs = 70_000, nextMs = 73_000, cards) < 74_000)
+            opening.endOf(lastWordMs = 118_000, nextMs = 130_000, cards)
+            seen = TitleCards.added(seen, cards.ofThisEpisode!!)
+        }
+        assertEquals(7, seen.size)
+    }
+
+    @Test
+    fun `a black screen is no title card`() {
+        val cards = TitleCards(season = 1, episode = 2)
+        cards.learnFrom(PictureLook(120_000, ByteArray(PictureLook.FIELDS) { if (it < PictureLook.BRIGHTNESS_FIELDS) 17 else 127 }))
+        assertNull(cards.ofThisEpisode)
+    }
+
+    @Test
+    fun `behind the title card there is no recap any more, even if the words did not tell of one`() {
+        val opening = Opening(TitleCard.KNOWN.first())
+        fun plan(canMissRecap: Boolean) =
+            PartPlanner().plan(emptyList(), nothing, opening.log, positionMs = 80_000, opening.looks, canMissRecap)
+
+        assertEquals(listOf(0L to opening.newSceneMs), plan(canMissRecap = true).map { it.startMs to it.endMs })
+        // Compared with the episode before, the words are sure that everything is new.
+        assertTrue(plan(canMissRecap = false).isEmpty())
+    }
+
+    @Test
+    fun `the end is known once something else was seen behind the card, and stays known`() {
+        val opening = Opening(TitleCard.KNOWN.first())
+        val part = recap(lastWordMs = 100_000, nextMs = 103_000)
+        val looks = PictureLooks()
+        val all = opening.looks.between(0, 240_000)
+        val planner = PartPlanner()
+        fun endMs() = planner.plan(listOf(part), nothing, opening.log, positionMs = 100_000, looks).single().endMs
+
+        all.filter { it.timeMs < opening.newSceneMs }.forEach { looks.add(it) }
+        assertTrue(endMs() < 104_000)
+        assertNull(planner.seen.behindCardMs)
+        val before = planner.seenCount
+        all.first { it.timeMs >= opening.newSceneMs }.let { looks.add(it) }
+        assertEquals(opening.newSceneMs, endMs())
+        assertTrue(planner.seenCount > before)
+
+        val video = RecapVideoMark(2_600_000, RecapVideoMark.hashOf("Episode.mkv"))
+        val again = PartPlanner(seenBefore = SeenEdges.decode(planner.seen.encode(video), video))
+        assertEquals(opening.newSceneMs, again.plan(listOf(part), nothing, VideoPictureLog(), positionMs = 0).single().endMs)
+    }
+
+    @Test
+    fun `the first new picture can come right behind the last one that was looked at`() {
+        // The key pictures come every 2.002 seconds, so the card goes on for another one, two or more pictures.
+        for (cardUntilMs in listOf(122_165L, 122_210L, 122_250L, 122_300L, 122_500L, 123_900L, 124_090L)) {
+            val film = SizeFilm()
+            film.scene(until = 118_000)
+            film.card(until = cardUntilMs)
+            val newSceneMs = film.scene(until = 140_000)
+            val seen = LookFilm()
+            seen.scene(untilMs = 118_000, place = 1)
+            seen.card(newSceneMs, TitleCard.KNOWN.first())
+            seen.scene(untilMs = 140_000, place = 2)
+            val looks = PictureLooks()
+            seen.looks(everythingIn = 0L..0L).forEach { looks.add(it) }
+
+            val behindMs = BehindTitleCard(null, TitleCards()).find(looks, film.log)!!
+
+            assertTrue("$behindMs, not $newSceneMs", abs(behindMs - newSceneMs) <= 1)
+        }
+    }
+}

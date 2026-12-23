@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import android.util.LruCache
 import com.nuvio.tv.core.recap.RecapCue
+import com.nuvio.tv.core.recap.RecapFoundParts
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipReport
 import com.nuvio.tv.core.recap.RecapSubtitleDownloads
@@ -11,6 +12,7 @@ import com.nuvio.tv.core.recap.RecapSubtitleStore
 import com.nuvio.tv.core.recap.RecapVideoMark
 import com.nuvio.tv.core.recap.SeenEdges
 import com.nuvio.tv.core.recap.SubtitleCueTextParser
+import com.nuvio.tv.core.recap.ViewerWord
 import com.nuvio.tv.data.remote.api.AddonApi
 import com.nuvio.tv.domain.repository.SubtitleRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -67,6 +69,18 @@ class RecapSkipRepository @Inject constructor(
         withContext(Dispatchers.IO) { store.saveSeen(showId, season, episode, video, seen) }
     }
 
+    /** What the viewer told about an episode when they watched it before. */
+    internal suspend fun wordAbout(showId: String, season: Int, episode: Int): ViewerWord =
+        withContext(Dispatchers.IO) { store.loadWord(showId, season, episode) } ?: ViewerWord()
+
+    internal suspend fun saveWord(showId: String, season: Int, episode: Int, word: ViewerWord) {
+        withContext(Dispatchers.IO) { store.saveWord(showId, season, episode, word) }
+    }
+
+    /** The parts of an episode with that in mind, or null as long as its words are not known. */
+    internal suspend fun findAgain(showId: String, season: Int, episode: Int, showName: String?): RecapFoundParts? =
+        engine.findAgain(showId, season, episode, showName)
+
     /** Returns false when the words could not be read to the end, so it is worth trying again. */
     suspend fun detect(request: RecapSkipEngine.Request, emit: suspend (RecapSkipEngine.Update) -> Unit): Boolean =
         // Reading and comparing subtitle text is real work; keep it off the thread that draws the screen.
@@ -85,7 +99,7 @@ class RecapSkipRepository @Inject constructor(
         withContext(Dispatchers.IO) {
             try {
                 val directory = context.getExternalFilesDir("recap-skip") ?: return@withContext
-                File(directory, "S${request.season}E${request.episode}.txt").writeText(
+                File(directory, "${reportName(request.showId, request.season, request.episode)}.txt").writeText(
                     RecapSkipReport.write(update.text, update.segments, update.source.name, update.earlierEpisodes)
                 )
                 directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }
@@ -96,10 +110,10 @@ class RecapSkipRepository @Inject constructor(
         }
     }
 
-    fun writePictureReport(season: Int, episode: Int, report: String) {
+    fun writePictureReport(showId: String, season: Int, episode: Int, report: String) {
         try {
             val directory = context.getExternalFilesDir("recap-skip") ?: return
-            File(directory, "S${season}E$episode-pictures.txt").writeText(report)
+            File(directory, "${reportName(showId, season, episode)}-pictures.txt").writeText(report)
         } catch (_: Exception) {
             // Only a help for checking; nothing depends on it.
         }
@@ -109,10 +123,10 @@ class RecapSkipRepository @Inject constructor(
      * Adds what pictures look like, in numbers, to the file with the ones before. That file is
      * large, so there is only one: that of the episode played last.
      */
-    fun addLooks(season: Int, episode: Int, rows: String) {
+    fun addLooks(showId: String, season: Int, episode: Int, rows: String) {
         try {
             val directory = context.getExternalFilesDir("recap-skip") ?: return
-            val file = File(directory, "S${season}E$episode$LOOKS_SUFFIX")
+            val file = File(directory, reportName(showId, season, episode) + LOOKS_SUFFIX)
             directory.listFiles().orEmpty().filter { it.name.endsWith(LOOKS_SUFFIX) && it != file }.forEach { it.delete() }
             if (file.length() > MAX_LOOKS_BYTES) file.delete()
             file.appendText(rows)
@@ -120,6 +134,9 @@ class RecapSkipRepository @Inject constructor(
             // Only a help for checking; nothing depends on it.
         }
     }
+
+    /** Two shows can have the same episode number. */
+    private fun reportName(showId: String, season: Int, episode: Int): String = "$showId-S${season}E$episode"
 
     private class Candidate(val url: String, val headers: Map<String, String>)
 

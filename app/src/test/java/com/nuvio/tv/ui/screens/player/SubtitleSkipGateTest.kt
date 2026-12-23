@@ -86,11 +86,23 @@ class SubtitleSkipGateTest {
     }
 
     @Test
-    fun `a preview that turns out longer is skipped to its new end`() {
+    fun `a part that turns out longer is skipped to its new end at once`() {
         assertEquals(100_000L, play(99_000, 110_000, listOf(preview.copy(endTime = 110.0))))
         nowMs += 500
-        assertNull(play(110_000, 113_000, listOf(preview.copy(endTime = 110.0))))
-        assertEquals(113_500L, play(113_500, 129_000))
+        assertNull(play(110_000, 111_000, listOf(preview.copy(endTime = 110.0))))
+        assertEquals(111_500L, play(111_500, 129_000))
+        nowMs += 500
+        // Somebody who goes back from there wants to see it.
+        assertNull(play(130_000, 131_000))
+        assertNull(play(121_000, 129_000))
+    }
+
+    @Test
+    fun `a jump of the viewer right after a skip is not taken for the skip`() {
+        assertEquals(100_000L, play(99_000, 110_000, listOf(preview.copy(endTime = 110.0))))
+        nowMs += 200
+        assertNull(play(120_000, 121_000, listOf(preview)))
+        assertEquals(121_500L, play(121_500, 129_000))
     }
 
     @Test

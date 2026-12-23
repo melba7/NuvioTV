@@ -2,19 +2,11 @@
 
 package com.nuvio.tv.ui.screens.player
 
-import android.graphics.ImageFormat
-import android.media.Image
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaCodecList
-import android.media.MediaFormat
-import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import com.nuvio.tv.core.recap.PictureLook
 import com.nuvio.tv.core.recap.PictureLooks
 import com.nuvio.tv.core.recap.PictureUse
 import java.io.ByteArrayOutputStream
@@ -101,7 +93,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     }
 
     override fun onFormat(format: Format) {
-        this.format = format.takeIf { isSupported(it) }
+        this.format = format.takeIf { PictureDecoder.canDecode(it) }
         isPossible = this.format != null
         use = PictureUse(isHevc = format.sampleMimeType == MimeTypes.VIDEO_H265)
         val headers = ByteArrayOutputStream()
@@ -217,14 +209,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         }
     }
 
-    private fun isSupported(format: Format): Boolean =
-        (format.sampleMimeType == MimeTypes.VIDEO_H264 || format.sampleMimeType == MimeTypes.VIDEO_H265) &&
-            format.width in 1..MAX_WIDTH && format.height in 1..MAX_HEIGHT && format.initializationData.isNotEmpty()
-
     private companion object {
         const val NONE = Long.MIN_VALUE
-        const val MAX_WIDTH = 1920
-        const val MAX_HEIGHT = 1088
         const val SHORTEST_GROUP_MS = 2_500L
         const val LONGEST_GROUP_MS = 12_000L
         const val REORDERED_MS = 1_000L
@@ -239,93 +225,5 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val NOTE_EVERY = 100
         const val REST = 0.25f
         const val LONGEST_REST_MS = 500L
-    }
-}
-
-/** Decodes a few pictures on the processor. */
-private class PictureDecoder(val format: Format) {
-    private val codec: MediaCodec
-    private val info = MediaCodec.BufferInfo()
-
-    init {
-        val mimeType = checkNotNull(format.sampleMimeType)
-        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { it.isSoftwareDecoder(mimeType) }?.name
-            ?: throw IllegalStateException("no decoder for $mimeType")
-        codec = MediaCodec.createByCodecName(name)
-        try {
-            val setUp = MediaFormat.createVideoFormat(mimeType, format.width, format.height)
-            setUp.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-            setUp.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_PICTURE_BYTES)
-            // Not in a hurry.
-            setUp.setInteger(MediaFormat.KEY_PRIORITY, 1)
-            codec.configure(setUp, null, null, 0)
-            codec.start()
-        } catch (error: Exception) {
-            codec.release()
-            throw error
-        }
-    }
-
-    private fun MediaCodecInfo.isSoftwareDecoder(mimeType: String): Boolean {
-        val isSoftware = if (Build.VERSION.SDK_INT >= 29) isSoftwareOnly && !isAlias else {
-            name.startsWith("OMX.google.") || name.startsWith("c2.android.")
-        }
-        return !isEncoder && isSoftware && supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
-    }
-
-    /** Hands on what the [pictures] look like. The first of them can be decoded without others. */
-    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, onLook: (PictureLook) -> Unit) {
-        val untilMs = SystemClock.elapsedRealtime() + PATIENCE_MS + pictures.size * PATIENCE_PER_PICTURE_MS
-        var given = 0
-        while (true) {
-            check(SystemClock.elapsedRealtime() < untilMs) { "too slow" }
-            while (given < pictures.size) {
-                val index = codec.dequeueInputBuffer(0)
-                if (index < 0) break
-                val picture = pictures[given]
-                val buffer = checkNotNull(codec.getInputBuffer(index))
-                buffer.clear()
-                if (given == 0) buffer.put(setUp)
-                buffer.put(picture.bytes)
-                given++
-                val flags = if (given == pictures.size) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
-                codec.queueInputBuffer(index, 0, buffer.position(), picture.timeMs * 1_000L, flags)
-            }
-            val index = codec.dequeueOutputBuffer(info, WAIT_US)
-            if (index < 0) continue
-            if (info.size > 0) {
-                val look = lookAt(info.presentationTimeUs / 1_000L, checkNotNull(codec.getOutputImage(index)) { "no image" })
-                // One that is shown before the first may need pictures that are not here.
-                if (look.timeMs >= pictures[0].timeMs) onLook(look)
-            }
-            codec.releaseOutputBuffer(index, false)
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
-        }
-        // Ready for others, which do not have to follow these.
-        codec.flush()
-    }
-
-    private fun lookAt(timeMs: Long, image: Image): PictureLook {
-        // Anything else has more than one byte for every point.
-        check(image.format == ImageFormat.YUV_420_888) { "format ${image.format}" }
-        val planes = image.planes.map { PictureLook.Companion.Plane(it.buffer, it.rowStride, it.pixelStride) }
-        val shown = image.cropRect
-        return PictureLook.of(timeMs, shown.width(), shown.height(), planes[0], planes[1], planes[2])
-    }
-
-    fun release() {
-        try {
-            codec.stop()
-        } catch (_: Exception) {
-            // It is let go of in any case.
-        }
-        codec.release()
-    }
-
-    private companion object {
-        const val MAX_PICTURE_BYTES = 3 * 1024 * 1024
-        const val WAIT_US = 10_000L
-        const val PATIENCE_MS = 4_000L
-        const val PATIENCE_PER_PICTURE_MS = 250L
     }
 }

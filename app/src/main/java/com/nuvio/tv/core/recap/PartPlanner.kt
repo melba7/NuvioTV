@@ -14,7 +14,12 @@ data class PlannedPart(
     val canBeLeftOut: Boolean,
     /** The screen goes black where it ends, so the end is exact. */
     val endsInBlack: Boolean,
-)
+    /** It begins with the sign of previews. */
+    val hasSign: Boolean = false,
+) {
+    /** True when not only the words tell of it. */
+    val isSeen: Boolean get() = endsInBlack || hasSign
+}
 
 /**
  * Turns the parts found in the words into the ones to skip.
@@ -31,6 +36,8 @@ internal class PartPlanner(
     seenBefore: SeenEdges? = null,
     /** Those that its previews can begin with. More are learned while planning. */
     private val signs: PreviewSigns = PreviewSigns(),
+    /** Those that can stand behind its recap. They are learned as well. */
+    private val cards: TitleCards = TitleCards(),
     private val note: (String) -> Unit = {},
 ) {
     // What the pictures have settled. It stays when those pictures are long gone.
@@ -46,6 +53,13 @@ internal class PartPlanner(
 
     /** Previews that begin with a sign, whether the words know of them or not. */
     private val signed = SignedStarts(seenBefore?.signed.orEmpty(), signs, note)
+    private val behindCard = BehindTitleCard(seenBefore?.behindCardMs, cards, note)
+
+    /** The picture that was last taken for the title card of this episode. */
+    private var cardMs = -1L
+
+    /** True once the pictures at the end of the recap have been looked at, as far as that is possible. */
+    var isCardLookedFor = seenBefore?.isCardLookedFor == true
 
     init {
         if (seenBefore != null) {
@@ -57,8 +71,12 @@ internal class PartPlanner(
     }
 
     /** What the pictures have shown so far, and a number that grows whenever there is more to it. */
-    val seen: SeenEdges get() = SeenEdges(ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends), signed.all)
-    val seenCount: Int get() = blacks.size + starts.size + scenes.size + ends.size + signed.count
+    val seen: SeenEdges
+        get() = SeenEdges(
+            ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends), signed.all, behindCard.timeMs, isCardLookedFor,
+        )
+    val seenCount: Int
+        get() = blacks.size + starts.size + scenes.size + ends.size + signed.count + if (behindCard.timeMs != null) 1 else 0
 
     /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
     fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
@@ -102,7 +120,8 @@ internal class PartPlanner(
     /**
      * The parts to skip, in order. [previewEndingAt] looks for a preview in the words before a
      * black screen; it is asked once for each of them, as long as it is the same function.
-     * [looks] is null when nobody looks at the pictures of this video.
+     * [looks] is null when nobody looks at the pictures of this video. [canMissRecap] is true when
+     * the words cannot tell for certain that there is no recap.
      */
     fun plan(
         parts: List<RecapSegment>,
@@ -110,6 +129,7 @@ internal class PartPlanner(
         log: VideoPictureLog,
         positionMs: Long,
         looks: PictureLooks? = null,
+        canMissRecap: Boolean = false,
     ): List<PlannedPart> {
         if (previewEndingAt !== search) {
             search = previewEndingAt
@@ -124,8 +144,17 @@ internal class PartPlanner(
 
         val left = parts.toMutableList()
         val planned = ArrayList<PlannedPart>()
+        val recap = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }
+        val behindCardMs = if (recap == null && !canMissRecap) null else {
+            if (looks != null) behindCard.find(looks, log) else behindCard.timeMs
+        }
+        if (behindCardMs != null) {
+            left.removeAll { it.startMs < behindCardMs }
+            planned.add(planned(recap ?: RecapSegment(0L, behindCardMs, RecapSegmentKind.RECAP, 0, 0), now, behindCardMs, endsInBlack = false))
+        }
         seenToEndInBlack = 0
         for (black in blacks.values) {
+            if (behindCardMs != null && black.fromMs < behindCardMs) continue
             val named = left.firstOrNull { endsIn(it, black) }
             val part = if (named != null && named.isCertain) named.also { seenToEndInBlack++ } else {
                 if (black.fromMs > positionMs && black.fromMs !in foundBefore) {
@@ -137,7 +166,7 @@ internal class PartPlanner(
                 val startMs = signedStart(black.fromMs - LONGEST_PREVIEW_MS, black.fromMs - MIN_LENGTH_MS) ?: continue
                 left.removeAll { it.startMs < black.untilMs && startMs < it.endMs }
                 val canBeLeftOut = hasKeyPictureBefore(black.untilMs, startMs, pictures)
-                planned.add(PlannedPart(RecapSegmentKind.PREVIEW, startMs, black.untilMs, canBeLeftOut, endsInBlack = true))
+                planned.add(PlannedPart(RecapSegmentKind.PREVIEW, startMs, black.untilMs, canBeLeftOut, endsInBlack = true, hasSign = true))
                 continue
             }
             val overlapping = left.filter { it.startMs < part.endMs && part.startMs < it.endMs }
@@ -158,6 +187,7 @@ internal class PartPlanner(
                 planned.add(planned(part, now, blinkEndMs ?: part.endMs, endsInBlack = blinkEndMs != null))
             }
         }
+        if (looks != null) learnCard(behindCardMs ?: ends[recap?.talk], looks)
         planned.sortBy { it.startMs }
         val out = ArrayList<PlannedPart>(planned.size)
         for (part in planned) {
@@ -174,7 +204,7 @@ internal class PartPlanner(
         // One picture with a sign tells less than all those that were looked at before.
         val knownMs = starts[part.talk]?.takeIf { signMs == null || signed.canBe(signMs, it) }
         val startMs = knownMs ?: signMs ?: startOf(part, now)
-        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack)
+        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack, hasSign = signMs != null)
     }
 
     /** Where the part starts by its sign, which also knows better than the words in which pause that is. */
@@ -240,6 +270,15 @@ internal class PartPlanner(
         val cut = possible.firstOrNull { !isInsideRecap(it, cuts, pictures) }
         if (cut == null && known.last < untilMs + HardCuts.NEEDS_AFTER_MS) return part.endMs
         return ((cut ?: possible.firstOrNull())?.timeMs ?: part.endMs).also { ends[talk] = it }
+    }
+
+    /** What stands right before the first new scene at [endMs] is the title card, if there is one. */
+    private fun learnCard(endMs: Long?, looks: PictureLooks) {
+        val look = looks.between((endMs ?: return) - CARD_STANDS_MS, endMs - SIZES_LATE_MS).lastOrNull() ?: return
+        isCardLookedFor = true
+        if (look.timeMs == cardMs) return
+        cardMs = look.timeMs
+        cards.learnFrom(look)
     }
 
     /**
@@ -353,6 +392,12 @@ internal class PartPlanner(
         /** The title card behind the recap was up for 4.5 to 5.4 seconds. */
         private const val SHORTEST_CARD_MS = 2_500L
         private const val CARD_SEEN_MS = 1_000L
+
+        /** There were cards of only two seconds as well. Key pictures are two seconds apart. */
+        private const val CARD_STANDS_MS = 2_100L
+
+        /** The sizes show a cut up to this long after the first picture behind it. */
+        private const val SIZES_LATE_MS = 150L
         private const val CLEAR = 2f
         private const val CALMER = 0.9
 

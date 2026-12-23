@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.recap
 
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -22,6 +23,8 @@ internal class OpeningHints(
     showName: String? = null,
     /** How long the recaps in other episodes of the season are. */
     val lengths: List<RecapLength.Known> = emptyList(),
+    /** Where the viewer went on watching, if they did not leave that to the app. */
+    val wentOn: WentOn? = null,
 ) {
     private val showName = showName?.let(RecapText::words).orEmpty()
 
@@ -74,6 +77,36 @@ internal class FoundAgain(episodesBack: Collection<Int>) {
         const val MAX_SHARE = 0.95f
         const val HIT_COUNTS_FOR = 0.8f
         const val MISS_COUNTS_FOR = 0.3f
+    }
+}
+
+/**
+ * The viewer went on watching at [atMs]: they jumped over what was left of the recap, or [wentBack] for what
+ * they had missed. They can also have done that for another reason, so it is one more thing to weigh.
+ */
+internal data class WentOn(val atMs: Long, val wentBack: Boolean) {
+    /** What it says for a recap whose last words end at [lastWordMs], with the next ones at [nextMs], as a natural logarithm. */
+    fun fitOf(lastWordMs: Long, nextMs: Long): Float {
+        val newSceneMs = min(lastWordMs + USUAL_TITLE_MS, max(lastWordMs, nextMs))
+        val apart = (atMs - newSceneMs - if (wentBack) SHORT_OF_MS else BEYOND_MS) / SPREAD_MS
+        val meant = if (wentBack) MEANT_BACK else MEANT_AHEAD
+        return ln(meant * CLOSE * exp(-0.5f * apart * apart) + 1f - meant)
+    }
+
+    private companion object {
+        const val USUAL_TITLE_MS = 7_000L
+
+        /** The remote goes in steps of ten seconds, and people stop at the first one that is far enough. */
+        const val BEYOND_MS = 4_000L
+        const val SHORT_OF_MS = -4_000L
+        const val SPREAD_MS = 7_000f
+
+        /** How much more often they stop there than anywhere else in the first two minutes. */
+        const val CLOSE = 7f
+
+        /** How often it is the recap that they meant. */
+        const val MEANT_AHEAD = 0.9f
+        const val MEANT_BACK = 0.6f
     }
 }
 

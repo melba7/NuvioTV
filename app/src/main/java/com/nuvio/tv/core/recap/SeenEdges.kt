@@ -14,7 +14,14 @@ internal class SeenEdges(
     val ends: Map<RecapSegment.Talk, Long> = emptyMap(),
     /** Where previews start by their sign, and whether that is sure. */
     val signed: Map<Long, Boolean> = emptyMap(),
+    /** The first picture behind the title card that tells the end of the recap. */
+    val behindCardMs: Long? = null,
+    /** True when that card has been looked for among the pictures at the end of the recap. */
+    val isCardLookedFor: Boolean = false,
 ) {
+    /** True when nothing more can be found out about where the recap with this [talk] ends. */
+    fun isEndSureOf(talk: RecapSegment.Talk): Boolean = behindCardMs != null || isCardLookedFor && talk in ends
+
     /** [video] is the one the pictures are of. */
     fun encode(video: RecapVideoMark): String = buildString {
         append(HEADER).append('\t').append(video.lengthMs).append('\t').append(video.nameHash).append('\n')
@@ -23,6 +30,7 @@ internal class SeenEdges(
         for ((talk, endMs) in ends) row(END, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, endMs)
         for (talk in scenes) row(SCENE, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs)
         for ((startMs, isSure) in signed) row(SIGN, startMs, if (isSure) 1L else 0L)
+        if (behindCardMs != null) row(CARD, behindCardMs) else if (isCardLookedFor) row(CARD)
     }
 
     private fun StringBuilder.row(what: String, vararg times: Long) {
@@ -42,6 +50,7 @@ internal class SeenEdges(
         private const val END = "end"
         private const val SCENE = "scene"
         private const val SIGN = "sign"
+        private const val CARD = "card"
 
         /**
          * Null when [encoded] is not about [video]. A file of the same length that goes by another
@@ -56,6 +65,8 @@ internal class SeenEdges(
             val ends = HashMap<RecapSegment.Talk, Long>()
             val scenes = HashSet<RecapSegment.Talk>()
             val signed = HashMap<Long, Boolean>()
+            var behindCardMs: Long? = null
+            var isCardLookedFor = false
             for (row in rows.drop(1)) {
                 val times = row.drop(1).map { it.toLongOrNull() ?: return null }
                 when {
@@ -64,11 +75,15 @@ internal class SeenEdges(
                     row[0] == END && times.size == 5 -> ends[talk(times)] = times[4]
                     row[0] == SCENE && times.size == 4 -> scenes.add(talk(times))
                     row[0] == SIGN && times.size in 1..2 -> signed[times[0]] = times.getOrNull(1) == 1L
+                    row[0] == CARD && times.size <= 1 -> {
+                        behindCardMs = times.firstOrNull()
+                        isCardLookedFor = true
+                    }
                     else -> return null
                 }
             }
             if (head[0] != HEADER) starts.clear()
-            return SeenEdges(blacks, starts, scenes, ends, signed)
+            return SeenEdges(blacks, starts, scenes, ends, signed, behindCardMs, isCardLookedFor)
         }
 
         private fun talk(times: List<Long>) = RecapSegment.Talk(times[0], times[1], times[2], times[3])

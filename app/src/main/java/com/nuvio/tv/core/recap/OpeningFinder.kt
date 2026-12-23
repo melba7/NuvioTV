@@ -35,8 +35,9 @@ internal class OpeningFinder(
             score[k] = earlier.maxOf { RecapMatcher.find(words, it.first, vocabulary)?.score ?: 0f }
         }
         val foundAgain = FoundAgain(earlier.map { it.second })
-        val first = announcement(lines, spoken, hints) ?: firstRepeated(lines, spoken, score, foundAgain) ?: return null
-        val end = OpeningEnds(lines, spoken, first, score, foundAgain, RecapLength(hints.lengths)).best ?: return null
+        val first = announcement(lines, spoken, hints) ?: firstRepeated(lines, spoken, score, foundAgain)
+            ?: if (hints.wentOn?.wentBack == false && earlier.none { it.second == 1 }) 0 else return null
+        val end = OpeningEnds(lines, spoken, first, score, foundAgain, RecapLength(hints.lengths), hints.wentOn).best ?: return null
         return Found(spoken[first], spoken[end.at], end.matched, end.judged)
     }
 

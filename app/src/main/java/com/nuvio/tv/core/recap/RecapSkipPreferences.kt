@@ -21,7 +21,11 @@ object RecapSkipPreferences {
     private const val ENOUGH_BLACK_SCREENS = 3
 
     private const val KEY_SIGNS_OF = "signs_"
-    private const val SIGNS = "|"
+    private const val KEY_CARDS_OF = "cards_"
+    private const val NEXT = "|"
+
+    private const val KEY_TRUST_IN = "trust_"
+    private const val MOST_TRUST = 3
 
     private const val KEY_HANGING_CUTS = "hanging_cuts"
     private const val MAX_HANGING_CUTS = 2
@@ -68,11 +72,34 @@ object RecapSkipPreferences {
     /** The signs that previews of [showId] were seen to begin with, see [PreviewSigns]. */
     internal fun signsOf(context: Context, showId: String): List<PreviewSign> =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .getString(KEY_SIGNS_OF + showId, null)?.split(SIGNS)?.mapNotNull { PreviewSign.decode(it) }.orEmpty()
+            .getString(KEY_SIGNS_OF + showId, null)?.split(NEXT)?.mapNotNull { PreviewSign.decode(it) }.orEmpty()
 
     internal fun rememberSigns(context: Context, showId: String, signs: List<PreviewSign>) {
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-            .edit().putString(KEY_SIGNS_OF + showId, signs.joinToString(SIGNS) { it.encode() }).apply()
+            .edit().putString(KEY_SIGNS_OF + showId, signs.joinToString(NEXT) { it.encode() }).apply()
+    }
+
+    /** What was seen right before the first new scene in episodes of [showId], see [TitleCards]. */
+    internal fun cardsOf(context: Context, showId: String): List<TitleCards.Seen> =
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_CARDS_OF + showId, null)?.split(NEXT)?.mapNotNull { TitleCards.Seen.decode(it) }.orEmpty()
+
+    internal fun rememberCard(context: Context, showId: String, card: TitleCards.Seen) {
+        val cards = TitleCards.added(cardsOf(context, showId), card)
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_CARDS_OF + showId, cards.joinToString(NEXT) { it.encode() }).apply()
+    }
+
+    /**
+     * How well the words tell the previews of [showId], going by what the viewer went back for or past by hand.
+     * It starts at zero.
+     */
+    fun trustIn(context: Context, showId: String): Int =
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY_TRUST_IN + showId, 0)
+
+    fun changeTrust(context: Context, showId: String, by: Int) {
+        val trust = (trustIn(context, showId) + by).coerceIn(-MOST_TRUST, MOST_TRUST)
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(KEY_TRUST_IN + showId, trust).apply()
     }
 
     private fun remember(context: Context, key: String, known: Set<String>, showId: String): Set<String> {

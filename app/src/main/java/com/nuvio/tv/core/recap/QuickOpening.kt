@@ -96,7 +96,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
             }
         }
         if (first !in spoken.indices) return
-        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, length) { isRead[it] }
+        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, length, hints.wentOn) { isRead[it] }
         val likeliest = ends.likeliest ?: return
         val best = ends.best ?: likeliest
         val rivals = ends.all.filter { it !== best && it.mostTotal > likeliest.total - CLEARLY }.sortedByDescending { it.mostTotal }

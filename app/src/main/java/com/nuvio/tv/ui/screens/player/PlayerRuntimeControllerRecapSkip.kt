@@ -21,13 +21,18 @@ import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
 import com.nuvio.tv.core.recap.RecapVideoMark
 import com.nuvio.tv.core.recap.SeenEdges
+import com.nuvio.tv.core.recap.TitleCards
 import com.nuvio.tv.core.recap.VideoPictureLog
 import com.nuvio.tv.core.recap.VideoPictureReport
+import com.nuvio.tv.core.recap.ViewerMoves
+import com.nuvio.tv.core.recap.ViewerWord
+import com.nuvio.tv.core.recap.overlaps
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.data.repository.segmentCategory
 import com.nuvio.tv.ui.screens.player.autosync.EmbeddedSubtitleTimelineLoader
 import com.nuvio.tv.ui.screens.settings.MemoryBudget
 import java.net.URI
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -80,6 +85,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val parts = RecapParts(showId)
     recapParts = parts
     val fileName = currentFilename
+    val showName = contentName
     val address = { openedLink?.takeIf { it.first == url }?.second }
     recapSkipJob = scope.launch {
         launch { withoutDisturbing { watchPictures(key) } }
@@ -87,7 +93,10 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         launch { withoutDisturbing { noteSlowOpening() } }
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts) } }
         launch { withoutDisturbing { followParts(parts) } }
+        launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
         withoutDisturbing {
+            parts.trust = RecapSkipPreferences.trustIn(context, showId)
+            parts.word = recapSkipRepository.wordAbout(showId, season, episode)
             for (attempt in 1..MAX_ATTEMPTS) {
                 val request = RecapSkipEngine.Request(
                     showId = showId,
@@ -97,7 +106,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers, knownAddress = address)
                     } else null,
                     fileName = fileName,
-                    showName = contentName,
+                    showName = showName,
                     otherTrackTimelines = {
                         if (!readable) {
                             emptyList()
@@ -128,6 +137,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                                 update.segments.joinToString(" ") { it.forLog() }
                         )
                         parts.found = update.segments
+                        parts.lineCount = if (update.complete) update.text.lineCount else 0
+                        parts.canMissRecap = update.canMissRecap
                         seamlessCuts.isLooking = true
                         parts.seenBefore = update.seenBefore
                         parts.previewEndingAt = update.previewEndingAt
@@ -139,6 +150,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     break
                 }
                 parts.isOpeningKnown = true
+                parts.canMissRecap = parts.canMissRecap || parts.found.isEmpty() && episode > 1
                 Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
                 // A link can need a moment before it plays the episode and not a clip saying so. If
                 // it did not even play that yet, it is worth another try as soon as it does.
@@ -193,6 +205,21 @@ internal class RecapParts(val showId: String) {
     /** As the words have it. */
     var found: List<RecapSegment> = emptyList()
 
+    /** The number of lines in those words, once all of them have been read. */
+    var lineCount = 0
+
+    /** What the viewer has told with the remote about this episode, today or before. */
+    var word = ViewerWord()
+
+    /** How well the words tell the previews of the show, see [RecapSkipPreferences.trustIn]. */
+    var trust = 0
+
+    /** What the viewer has come back for, so that it is not to be skipped the next time. */
+    var insistedOn: PlannedPart? = null
+
+    /** True when there can be a recap although the words tell of none. */
+    var canMissRecap = false
+
     /** What the pictures showed when this video was played before. */
     var seenBefore: SeenEdges? = null
 
@@ -222,12 +249,32 @@ internal class RecapParts(val showId: String) {
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
 
-    /** With the edges the pictures show, where those have been loaded. */
+    /** All parts, with the edges the pictures show where those have been loaded. */
+    var known: List<PlannedPart> = emptyList()
+
+    /** Those that are skipped. */
     var planned: List<PlannedPart> = emptyList()
+
+    /** True when a picture has shown where the recap ends, which nothing else knows better. */
+    var isEndOfRecapSeen = false
     var keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()
 
     /** Told when the words have more to say, so that it is acted on at once. */
     val changed = Channel<Unit>(Channel.CONFLATED)
+
+    /** The parts [found], those that the viewer has made sure of as certain ones. */
+    fun confirmed(): List<RecapSegment> = word.confirm(found, all = trust >= TRUSTED)
+
+    /** Leaves out what the viewer wants to see, and what the words alone have, when those were wrong before. */
+    fun toSkip(parts: List<PlannedPart>): List<PlannedPart> = parts.filter { part ->
+        !word.isWanted(part) && insistedOn?.overlaps(part) != true &&
+            (part.kind == RecapSegmentKind.RECAP || part.isSeen || trust > -TRUSTED)
+    }
+
+    private companion object {
+        /** The viewer has to agree or disagree twice, as they can have another reason once. */
+        const val TRUSTED = 2
+    }
 }
 
 /**
@@ -245,7 +292,9 @@ private suspend fun PlayerRuntimeController.planParts(
     val note = { text: String -> Log.d(RECAP_SKIP_TAG, text).let {} }
     val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), note)
     var keptSigns = signs.learned
-    var planner = PartPlanner(previewsEndInBlack, signs = signs, note = note)
+    val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode)
+    var keptCard = cards.ofThisEpisode
+    var planner = PartPlanner(previewsEndInBlack, signs = signs, cards = cards, note = note)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
@@ -256,28 +305,33 @@ private suspend fun PlayerRuntimeController.planParts(
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, note)
+            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, note)
             keptCount = planner.seenCount
         }
-        val found = parts.found
+        val found = parts.confirmed()
         val log = videoPictureLog
         val stretches = planner.stretchesToSee(found)
         if (stretches != pictureWatch.closely) pictureWatch.closely = stretches
         val forSigns = planner.stretchesForSigns(found)
         if (forSigns != pictureWatch.forSigns) pictureWatch.forSigns = forSigns
         val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
-        val basis = listOf(planner, found, search, log, log.size, looks, looks?.count)
+        val canMissRecap = parts.canMissRecap
+        val basis = listOf(planner, found, search, log, log.size, looks, looks?.count, canMissRecap, parts.word, parts.trust, parts.insistedOn)
         if (basis != plannedWith) {
             plannedWith = basis
             val positionMs = currentPlaybackPositionMs() ?: 0L
-            val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks) }
-            showPlan(parts, planned)
+            parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap) }
+            parts.isEndOfRecapSeen = planner.seen.behindCardMs != null
+            showPlan(parts, parts.toSkip(parts.known))
             parts.isOpeningKnown = true
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
             if (signs.learned != keptSigns) {
                 keptSigns = signs.learned
                 RecapSkipPreferences.rememberSigns(context, showId, keptSigns)
             }
+            val card = cards.ofThisEpisode
+            if (card != null && card !== keptCard) RecapSkipPreferences.rememberCard(context, showId, card)
+            keptCard = card
             val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
             if (planner.seenCount > keptCount && video.lengthMs > 0L) {
                 keptCount = planner.seenCount
@@ -333,6 +387,64 @@ private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
     }
 }
 
+/** Learns from where the viewer goes with the remote. They go back for what they miss, and past what they have seen before. */
+private suspend fun PlayerRuntimeController.followViewer(season: Int, episode: Int, showName: String?, parts: RecapParts) {
+    var moves = ViewerMoves()
+    while (true) {
+        delay(LOOK_EVERY_MS)
+        if (!hasRenderedFirstFrame || isAboutToMove || isPartySynced || !recapSkipEnabled) {
+            moves = ViewerMoves()
+            continue
+        }
+        // While they look for a place, the video is still at the one before.
+        if (pendingPreviewSeekPosition != null) continue
+        val positionMs = currentPlaybackPositionMs() ?: continue
+        val move = moves.look(positionMs, SystemClock.elapsedRealtime(), parts.known, _uiState.value.playbackSpeed)
+        if (moves.insistedOn != parts.insistedOn) {
+            parts.insistedOn = moves.insistedOn
+            parts.changed.trySend(Unit)
+        }
+        if (move != null) learnFrom(move, season, episode, showName, parts)
+    }
+}
+
+private suspend fun PlayerRuntimeController.learnFrom(
+    move: ViewerMoves.Move,
+    season: Int,
+    episode: Int,
+    showName: String?,
+    parts: RecapParts,
+) {
+    // A button that skips something else has led there.
+    if (skipIntervals.any { !it.isFoundFromSubtitles && abs(it.endTime * 1000 - move.toMs) < BUTTON_SLACK_MS }) return
+    val before = parts.word
+    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP })
+    Log.d(RECAP_SKIP_TAG, "the viewer went from ${move.fromMs} to ${move.toMs} ms" + if (word == null) "" else ", which tells: ${word.encode().trim().replace('\n', ' ')}")
+    val isAboutRecap = word?.wentOn != before.wentOn
+    if (word == null || (isAboutRecap && parts.isEndOfRecapSeen)) return
+    parts.word = word
+    val trust = when {
+        word.passed != before.passed -> 1
+        word.wanted != before.wanted && move.skipped?.isSeen == false && move.skipped.kind == RecapSegmentKind.PREVIEW -> -1
+        else -> 0
+    }
+    if (trust != 0) {
+        RecapSkipPreferences.changeTrust(context, parts.showId, by = trust)
+        parts.trust = RecapSkipPreferences.trustIn(context, parts.showId)
+    }
+    parts.changed.trySend(Unit)
+    recapSkipRepository.saveWord(parts.showId, season, episode, word)
+    if (!isAboutRecap) return
+    val foundAgain = recapSkipRepository.findAgain(parts.showId, season, episode, showName) ?: return
+    // As long as the words are being read, the search in them is still to come.
+    if (foundAgain.lineCount != parts.lineCount) return
+    Log.d(RECAP_SKIP_TAG, "with that in mind: ${foundAgain.segments.joinToString(" ") { it.forLog() }}")
+    // They have found the place they want to go on at.
+    subtitleSkipGate.stayInPart()
+    parts.found = foundAgain.segments
+    parts.changed.trySend(Unit)
+}
+
 /**
  * True when parts can be left out of what the player has loaded. In tunneled playback the picture
  * follows the sound inside the TV, out of the player's hands, and a party has to be told of a jump.
@@ -357,9 +469,10 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     val ofOtherFile = parts.knownForLength.takeIf { parts.found.isEmpty() }
     val planned = parts.planned.ifEmpty {
         // The edges of a part can be known before any picture is loaded.
-        val seenBefore = if (ofOtherFile != null) ofOtherFile.second.seenBefore else parts.seenBefore
-        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), seenBefore)
-            .plan(ofOtherFile?.second?.segments ?: parts.found, { null }, VideoPictureLog(), positionMs)
+        val known = ofOtherFile?.second
+        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), if (known != null) known.seenBefore else parts.seenBefore)
+            .plan(known?.segments ?: parts.found, { null }, VideoPictureLog(), positionMs, canMissRecap = known?.canMissRecap ?: parts.canMissRecap)
+            .let(parts::toSkip)
     }
     val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS } ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
@@ -517,7 +630,7 @@ private suspend fun PlayerRuntimeController.reportPictures(season: Int, episode:
         val looks = pictureWatch.looks.between(0L, Long.MAX_VALUE).filter { writtenLooks.add(it.timeMs) }
         if (looks.isNotEmpty()) withContext(Dispatchers.IO) {
             val rows = looks.joinToString("") { "${it.timeMs} ${Base64.encodeToString(it.fields, Base64.NO_WRAP)}\n" }
-            recapSkipRepository.addLooks(season, episode, rows)
+            recapSkipRepository.addLooks(parts.showId, season, episode, rows)
         }
         val log = videoPictureLog
         val found = parts.found
@@ -526,7 +639,7 @@ private suspend fun PlayerRuntimeController.reportPictures(season: Int, episode:
         written = log.size
         withContext(Dispatchers.IO) {
             val report = VideoPictureReport.write(log, parts.keyPictures, found, planned)
-            recapSkipRepository.writePictureReport(season, episode, report)
+            recapSkipRepository.writePictureReport(parts.showId, season, episode, report)
         }
     }
 }
@@ -722,6 +835,7 @@ private const val LOOK_EVERY_MS = 250L
 private const val LOOK_WHILE_LOADING_MS = 50L
 private const val SHORTEST_LOOK_MS = 15L
 private const val WORTH_SKIPPING_MS = 500L
+private const val BUTTON_SLACK_MS = 1_500L
 private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L

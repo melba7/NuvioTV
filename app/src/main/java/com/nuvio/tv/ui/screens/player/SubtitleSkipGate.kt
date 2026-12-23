@@ -17,6 +17,9 @@ internal class SubtitleSkipGate {
     private var triedStartTime = Double.NaN
     private var tries = 0
 
+    /** Where the jump leads that it has asked for, until playback is there. */
+    private var skippingToMs = NOT_SEEN
+
     /** True from the moment the viewer goes back into a part until playback has left it. */
     private var isWanted = false
 
@@ -26,6 +29,12 @@ internal class SubtitleSkipGate {
         isWanted = false
         triedStartTime = Double.NaN
         tries = 0
+        skippingToMs = NOT_SEEN
+    }
+
+    /** The part that playback is in, or turns out to be in, is played this once. */
+    fun stayInPart() {
+        isWanted = true
     }
 
     /**
@@ -45,7 +54,14 @@ internal class SubtitleSkipGate {
             val moved = positionMs - lastPositionMs
             val possible = ((nowMs - lastTimeMs).coerceAtLeast(0L) * playbackSpeed.coerceAtLeast(1f)).toLong()
             wentBack = moved < -JUMP_SLACK_MS
-            if (wentBack || moved > possible + JUMP_SLACK_MS) waitUntilMs = nowMs + WAIT_AFTER_JUMP_MS
+            if (skippingToMs != NOT_SEEN && positionMs in skippingToMs..skippingToMs + possible + JUMP_SLACK_MS) {
+                // The part can turn out to be longer, now that its end is being loaded. That is no reason to wait.
+                skippingToMs = NOT_SEEN
+                waitUntilMs = nowMs
+            } else if (wentBack || moved > possible + JUMP_SLACK_MS) {
+                skippingToMs = NOT_SEEN
+                waitUntilMs = nowMs + WAIT_AFTER_JUMP_MS
+            }
         }
         lastPositionMs = positionMs
         lastTimeMs = nowMs
@@ -72,6 +88,7 @@ internal class SubtitleSkipGate {
         if (tries >= MAX_TRIES) return null
         tries++
         waitUntilMs = nowMs + WAIT_AFTER_SKIP_MS
+        skippingToMs = (part.endTime * 1000).toLong()
         return part
     }
 

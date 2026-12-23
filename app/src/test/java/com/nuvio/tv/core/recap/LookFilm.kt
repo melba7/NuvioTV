@@ -6,7 +6,7 @@ import kotlin.random.Random
 
 /** A film in numbers: places with their own light, each with a few cameras, and people who move. */
 internal class LookFilm {
-    class Shot(val fromMs: Long, val untilMs: Long, val place: Int, val camera: Int)
+    class Shot(val fromMs: Long, val untilMs: Long, val place: Int, val camera: Int, /** Set for a title card. */ val card: List<Int>? = null)
 
     /** It opens from left to right, in the first [opensInMs]. */
     private class Sign(
@@ -76,6 +76,11 @@ internal class LookFilm {
         shots += Shot(shots.lastOrNull()?.untilMs ?: 0L, untilMs, place, camera)
     }
 
+    /** A title card with the numbers of a [TitleCard]. */
+    fun card(untilMs: Long, card: TitleCard) {
+        shots += Shot(shots.lastOrNull()?.untilMs ?: 0L, untilMs, place = 0, camera = 0, card.encode().split(",").map { it.toInt() })
+    }
+
     fun scene(untilMs: Long, place: Int) = cutUp(untilMs, place, 2_000L..5_000L)
 
     fun preview(untilMs: Long, place: Int) = cutUp(untilMs, place, 1_000L..3_000L)
@@ -101,6 +106,7 @@ internal class LookFilm {
 
     private fun look(timeMs: Long, shot: Shot): PictureLook {
         val noise = Random(timeMs)
+        if (shot.card != null) return look(timeMs, shot.card, noise)
         val walls = Random(shot.place * 100 + shot.camera)
         val lights = Random(shot.place)
         val blue = 110 + lights.nextInt(36)
@@ -133,6 +139,20 @@ internal class LookFilm {
                 fields[at] = sign.blue[i].toByte()
                 fields[at + PictureLook.COLOUR_FIELDS] = sign.red[i].toByte()
             }
+        }
+        return PictureLook(timeMs, fields)
+    }
+
+    private fun look(timeMs: Long, card: List<Int>, noise: Random): PictureLook {
+        val fields = ByteArray(PictureLook.FIELDS)
+        for (i in 0 until PictureLook.BRIGHTNESS_FIELDS) {
+            fields[i] = (card[i / PictureLook.COLUMNS / 3 * 8 + i % PictureLook.COLUMNS / 4] + noise.nextInt(-3, 4)).toByte()
+        }
+        val columns = PictureLook.COLUMNS / 2
+        for (i in 0 until 2 * PictureLook.COLOUR_FIELDS) {
+            val at = i % PictureLook.COLOUR_FIELDS
+            fields[PictureLook.BRIGHTNESS_FIELDS + i] =
+                (card[48 + i / PictureLook.COLOUR_FIELDS * 12 + at / columns / 3 * 4 + at % columns / 4] + noise.nextInt(-3, 4)).toByte()
         }
         return PictureLook(timeMs, fields)
     }

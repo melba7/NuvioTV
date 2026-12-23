@@ -96,6 +96,24 @@ class RecapSubtitleStore(
         null
     }
 
+    /** Keeps what the viewer has told about an episode. */
+    @Synchronized
+    internal fun saveWord(showId: String, season: Int, episode: Int, word: ViewerWord) {
+        try {
+            showDirectory(showId).mkdirs()
+            wordFileFor(showId, season, episode).writeText(word.encode())
+        } catch (_: Exception) {
+            // Then it is as if they had not said it.
+        }
+    }
+
+    @Synchronized
+    internal fun loadWord(showId: String, season: Int, episode: Int): ViewerWord? = try {
+        wordFileFor(showId, season, episode).takeIf { it.exists() }?.let { ViewerWord.decode(it.readText()) }
+    } catch (_: Exception) {
+        null
+    }
+
     /** Episodes of the show that come before the given one, nearest first. */
     @Synchronized
     fun loadEarlier(showId: String, season: Int, episode: Int, limit: Int): List<Stored> {
@@ -128,7 +146,7 @@ class RecapSubtitleStore(
         if (all.size <= maxFiles) return
         all.sortedBy { it.lastModified() }.take(all.size - maxFiles).forEach {
             it.delete()
-            for (suffix in listOf(FOUND_SUFFIX, SEEN_SUFFIX)) File(it.parentFile, it.name.removeSuffix(SUFFIX) + suffix).delete()
+            for (suffix in listOf(FOUND_SUFFIX, SEEN_SUFFIX, WORD_SUFFIX)) File(it.parentFile, it.name.removeSuffix(SUFFIX) + suffix).delete()
         }
     }
 
@@ -144,6 +162,9 @@ class RecapSubtitleStore(
     private fun seenFileFor(showId: String, season: Int, episode: Int): File =
         File(showDirectory(showId), "s${season}e$episode$SEEN_SUFFIX")
 
+    private fun wordFileFor(showId: String, season: Int, episode: Int): File =
+        File(showDirectory(showId), "s${season}e$episode$WORD_SUFFIX")
+
     /** The season and the episode that a file is about, if its name ends with [suffix]. */
     private fun parseName(name: String, suffix: String = SUFFIX): Pair<Int, Int>? {
         val match = NAME.matchEntire(name.takeIf { it.endsWith(suffix) }?.removeSuffix(suffix) ?: return null) ?: return null
@@ -156,6 +177,7 @@ class RecapSubtitleStore(
         const val SUFFIX = ".lines.gz"
         const val FOUND_SUFFIX = ".parts"
         const val SEEN_SUFFIX = ".edges"
+        const val WORD_SUFFIX = ".viewer"
         val NAME = Regex("s(\\d+)e(\\d+)")
     }
 }

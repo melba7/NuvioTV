@@ -58,6 +58,9 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     /** A place where the picture can be started from, and where in the file it is stored. */
     class KeyPicture internal constructor(val timeMs: Long, val position: Long)
 
+    /** How the video is stored, and what a decoder needs besides its pictures. */
+    class VideoFormat internal constructor(val codecId: String, val setUp: ByteArray)
+
     private var segmentDataStart = 0L
     private var timestampScaleNs = 1_000_000L
     private var clusterHeaderGuess = -1
@@ -68,6 +71,10 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     /** The key pictures of the video, known from the index alone, in time order. */
     var keyPictures: List<KeyPicture> = emptyList()
         private set
+    /** Null when the pictures cannot be taken from the file as they are. */
+    var videoFormat: VideoFormat? = null
+        private set
+
     /** How long the video is, or 0 when the file does not tell. */
     var lengthMs = 0L
         private set
@@ -161,11 +168,14 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             var default = true
             var compression = COMPRESSION_NONE
             var stripped: ByteArray? = null
+            var isEncoded = false
+            var setUp: ByteArray? = null
             Ebml.children(bytes, entry.dataStart, entry.end.toInt()) { field ->
                 when (field.id) {
                     ID_TRACK_NUMBER -> number = Ebml.unsigned(bytes, field)
                     ID_TRACK_TYPE -> type = Ebml.unsigned(bytes, field)
                     ID_CODEC_ID -> codec = Ebml.text(bytes, field)
+                    ID_CODEC_PRIVATE -> setUp = bytes.copyOfRange(field.dataStart, field.end.toInt())
                     ID_LANGUAGE -> language = Ebml.text(bytes, field)
                     ID_LANGUAGE_IETF -> languageIetf = Ebml.text(bytes, field)
                     ID_NAME -> name = Ebml.text(bytes, field)
@@ -173,6 +183,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                     ID_FLAG_DEFAULT -> default = Ebml.unsigned(bytes, field) != 0L
                     ID_CONTENT_ENCODINGS -> Ebml.children(bytes, field.dataStart, field.end.toInt()) { encoding ->
                         if (encoding.id != ID_CONTENT_ENCODING) return@children
+                        isEncoded = true
                         Ebml.children(bytes, encoding.dataStart, encoding.end.toInt()) { part ->
                             if (part.id != ID_CONTENT_COMPRESSION) {
                                 // Encryption or anything else we cannot undo.
@@ -196,7 +207,10 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                     }
                 }
             }
-            if (type == TRACK_TYPE_VIDEO && number >= 0 && videoTrackNumber < 0) videoTrackNumber = number
+            if (type == TRACK_TYPE_VIDEO && number >= 0 && videoTrackNumber < 0) {
+                videoTrackNumber = number
+                videoFormat = setUp?.takeIf { !isEncoded }?.let { VideoFormat(codec, it) }
+            }
             if (type == TRACK_TYPE_SUBTITLE && number >= 0) {
                 out.add(Track(number, codec, languageIetf ?: language, name, forced, default, compression, stripped))
             }
@@ -304,34 +318,75 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     /**
      * Notes how much every picture shown from [fromMs] to [untilMs] takes in [log], which means
      * reading all of the video there. Returns false when that is too much or not possible.
+     * [onKeyPicture] is given the key pictures as they are stored.
      */
     internal suspend fun readPictureSizes(
         fromMs: Long,
         untilMs: Long,
         log: VideoPictureLog,
+        onKeyPicture: ((timeMs: Long, bytes: ByteArray) -> Unit)? = null,
         beforeEach: suspend () -> Unit = {},
     ): Boolean {
         val first = keyPictures.lastOrNull { it.timeMs <= fromMs } ?: return false
         val last = keyPictures.firstOrNull { it.timeMs > untilMs } ?: return false
         if (last.position - first.position !in 1..MAX_PICTURES_BYTES) return false
+        return readPictures(first, last.position, PICTURES_READ_BYTES, onKeyPicture != null, beforeEach) { timeMs, picture, bytes ->
+            log.add(timeMs, picture.bytes, picture.isKey)
+            if (bytes != null) onKeyPicture?.invoke(timeMs, bytes)
+            true
+        }
+    }
+
+    /** Reads only the key pictures shown from [fromMs] to [untilMs], as they are stored. */
+    internal suspend fun readKeyPictures(
+        fromMs: Long,
+        untilMs: Long,
+        beforeEach: suspend () -> Unit = {},
+        onKeyPicture: (timeMs: Long, bytes: ByteArray) -> Unit,
+    ): Boolean {
+        for ((i, key) in keyPictures.withIndex()) {
+            if (key.timeMs !in fromMs..untilMs) continue
+            val endsAt = keyPictures.getOrNull(i + 1)?.position ?: return false
+            val isRead = readPictures(key, endsAt, KEY_PICTURE_READ_BYTES, withKeyPictures = true, beforeEach) { timeMs, _, bytes ->
+                if (bytes != null) onKeyPicture(timeMs, bytes)
+                bytes == null
+            }
+            if (!isRead) return false
+        }
+        return true
+    }
+
+    /**
+     * Goes through the pictures from [first] on, in the order they are stored, for as long as [onPicture] wants more.
+     * It is given a key picture as it is stored, if [withKeyPictures] are asked for. [atOnce] is how much is read.
+     */
+    private suspend fun readPictures(
+        first: KeyPicture,
+        endsAt: Long,
+        atOnce: Int,
+        withKeyPictures: Boolean,
+        beforeEach: suspend () -> Unit,
+        onPicture: (timeMs: Long, picture: StoredPicture, bytes: ByteArray?) -> Boolean,
+    ): Boolean {
         // Where in the file the bytes begin that are at hand, and where in them the next element is.
         var bytesAt = first.position
         var bytes = ByteArray(0)
         var p = -1
         var clusterTicks = Long.MIN_VALUE
         val firstTicks = first.timeMs * 1_000_000L / timestampScaleNs
-        while (bytesAt + maxOf(p, 0) < last.position) {
+        while (bytesAt + maxOf(p, 0) < endsAt) {
             val element = if (p < 0) null else Ebml.element(bytes, p)
             // The head of a block is enough, but a group tells only at its end what it needs.
-            val needed = when {
-                element == null -> p + BLOCK_HEAD_BYTES
-                element.id == ID_BLOCK_GROUP -> element.end.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                else -> element.dataStart + BLOCK_HEAD_BYTES
+            var needed = if (element == null) p + BLOCK_HEAD_BYTES else element.dataStart + BLOCK_HEAD_BYTES
+            if (element != null && needed <= bytes.size) {
+                val isWhole = element.id == ID_BLOCK_GROUP ||
+                    withKeyPictures && element.id == ID_SIMPLE_BLOCK && pictureIn(bytes, element)?.isKey == true
+                if (isWhole) needed = element.end.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             if (p < 0 || needed > bytes.size) {
                 if (needed > MAX_BLOCK_BYTES + maxOf(p, 0)) return false
                 beforeEach()
-                val more = fetch(bytesAt + bytes.size, PICTURES_READ_BYTES) ?: return false
+                val more = fetch(bytesAt + bytes.size, atOnce) ?: return false
                 val kept = if (p < 0) bytes else bytes.copyOfRange(minOf(p, bytes.size), bytes.size)
                 bytesAt += bytes.size - kept.size
                 bytes = kept + more
@@ -348,7 +403,8 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 ID_SIMPLE_BLOCK, ID_BLOCK_GROUP -> pictureIn(bytes, element)?.let { picture ->
                     // The first one is known from the index, and tells when its cluster starts.
                     if (clusterTicks == Long.MIN_VALUE) clusterTicks = firstTicks - picture.ticks
-                    log.add(ticksToMs(clusterTicks + picture.ticks), picture.bytes, picture.isKey)
+                    val stored = if (withKeyPictures && picture.isKey) bytes.copyOfRange(picture.at, picture.at + picture.bytes) else null
+                    if (!onPicture(ticksToMs(clusterTicks + picture.ticks), picture, stored)) return true
                 }
             }
             if (element.size < 0) return false
@@ -363,7 +419,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return true
     }
 
-    private class StoredPicture(val ticks: Long, val bytes: Int, val isKey: Boolean)
+    private class StoredPicture(val ticks: Long, /** Where it begins. */ val at: Int, val bytes: Int, val isKey: Boolean)
 
     /** The picture in a block of the video track, or null when it is a block of another one. */
     private fun pictureIn(bytes: ByteArray, element: Ebml.Element): StoredPicture? {
@@ -383,7 +439,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val head = block.dataStart + number.length
         val ticks = ((bytes[head].toInt() shl 8) or (bytes[head + 1].toInt() and 0xFF)).toShort().toLong()
         if (element.id == ID_SIMPLE_BLOCK) isKey = bytes[head + 2].toInt() and 0x80 != 0
-        return StoredPicture(ticks, (block.end - head - 3).toInt(), isKey)
+        return StoredPicture(ticks, head + 3, (block.end - head - 3).toInt(), isKey)
     }
 
     /** The index gives a place up to the length of a cluster's header before the block itself. */
@@ -609,6 +665,9 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         /** Some 15 seconds of the largest videos. */
         private const val MAX_PICTURES_BYTES = 60L * 1024 * 1024
         private const val PICTURES_READ_BYTES = 1024 * 1024
+
+        /** Most key pictures take less. */
+        private const val KEY_PICTURE_READ_BYTES = 256 * 1024
         private const val MAX_BLOCK_BYTES = 8 * 1024 * 1024
         private const val BLOCK_HEAD_BYTES = 16
         private const val MAX_CLUSTER_HEADER_BYTES = 12
@@ -632,6 +691,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val ID_TRACK_NUMBER = 0xD7L
         private const val ID_TRACK_TYPE = 0x83L
         private const val ID_CODEC_ID = 0x86L
+        private const val ID_CODEC_PRIVATE = 0x63A2L
         private const val ID_LANGUAGE = 0x22B59CL
         private const val ID_LANGUAGE_IETF = 0x22B59DL
         private const val ID_NAME = 0x536EL
