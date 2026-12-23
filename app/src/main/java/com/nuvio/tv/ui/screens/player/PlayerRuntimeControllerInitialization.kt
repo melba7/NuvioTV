@@ -1266,7 +1266,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         if (pendingResumeProgress?.isPercentOnlyResume() == true) {
                             tryApplyPendingResumeProgress(this@apply)
                         }
-                        startPastPartOfSameLength(duration)
+                        checkGuessedStart(duration)
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {

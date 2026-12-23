@@ -187,13 +187,18 @@ internal class RecapParts(val showId: String) {
     @Volatile
     var knownForLength: Pair<Long, RecapSkipEngine.Update>? = null
 
+    /** Set while the episode is opened behind a part that is only known from that other file. */
+    var guessedStart: GuessedStart? = null
+
+    /** Where to go once the video plays, after a wrong guess. */
+    var goBackToMs: Long? = null
+
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
 
     /** With the edges the pictures show, where those have been loaded. */
     var planned: List<PlannedPart> = emptyList()
     var keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()
-    var startedPastOne = false
 
     /** Told when the words have more to say, so that it is acted on at once. */
     val changed = Channel<Unit>(Channel.CONFLATED)
@@ -271,9 +276,10 @@ private fun PlannedPart.toCut(): SeamlessCut? =
 private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
     while (true) {
         var nextLookMs = LOOK_EVERY_MS
+        goBack(parts)
         if (parts.planned.isNotEmpty() && playerSettingsInitialized) {
             val positionMs = currentPlaybackPositionMs() ?: 0L
-            if (!startPastPart(parts, positionMs)) skipPartFoundFromSubtitles(positionMs)
+            skipPartFoundFromSubtitles(positionMs)
             checkLastCut(positionMs)
             val untilPartMs = parts.planned.minOfOrNull { part ->
                 (part.startMs - SubtitleSkipGate.EARLY_MS - positionMs).let { if (it > 0L) it else Long.MAX_VALUE }
@@ -303,52 +309,60 @@ private val PlayerRuntimeController.canLeavePartsOut: Boolean
  * Where to open an episode that is to start at [positionMs]: behind the part there, when that is
  * known from before. At the beginning that is the recap, and the viewer can have stopped inside a
  * preview.
+ *
+ * Two files of an episode are nearly always the same video, so what was found in another file is
+ * taken to be right for this one, until [checkGuessedStart] is told how long it is. Waiting for that
+ * would take a jump before the first picture is there, and some TVs never show one after that.
  */
 internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Long {
     val parts = recapParts ?: return positionMs
     if (!recapSkipEnabled || isPartySynced || (positionMs <= 0L && isAboutToMove)) return positionMs
-    val part = partShownAt(positionMs, parts) ?: return positionMs
-    parts.startedPastOne = true
-    Log.d(RECAP_SKIP_TAG, "opening at ${part.endMs} ms, past the ${part.kind} there")
+    val ofOtherFile = parts.knownForLength.takeIf { parts.found.isEmpty() }
+    val planned = parts.planned.ifEmpty {
+        // The edges of a part can be known before any picture is loaded.
+        val seenBefore = if (ofOtherFile != null) ofOtherFile.second.seenBefore else parts.seenBefore
+        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), seenBefore)
+            .plan(ofOtherFile?.second?.segments ?: parts.found, { null }, VideoPictureLog(), positionMs)
+    }
+    val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS } ?: return positionMs
+    parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
+    Log.d(
+        RECAP_SKIP_TAG,
+        "opening at ${part.endMs} ms, past the ${part.kind} there" +
+            if (ofOtherFile != null) ", if this video is ${ofOtherFile.first} ms long" else ""
+    )
     return part.endMs
 }
 
-/**
- * The same as soon as the player knows how long the video is, which is before it loads any of it.
- * By then it is clear whether what was found in another file of the episode counts for this one.
- */
-internal fun PlayerRuntimeController.startPastPartOfSameLength(lengthMs: Long) {
+/** An episode was opened somewhere else than at [insteadOfMs], which is right if the video is that long. */
+internal class GuessedStart(val insteadOfMs: Long, val ifLengthIsMs: Long)
+
+/** Told how long the video is, once the player has opened it. */
+internal fun PlayerRuntimeController.checkGuessedStart(lengthMs: Long) {
     val parts = recapParts ?: return
-    val (knownLengthMs, known) = parts.knownForLength ?: return
-    if (parts.found.isNotEmpty() || !RecapVideoMark(knownLengthMs, nameHash = 0).hasLength(lengthMs)) return
-    parts.found = known.segments
-    parts.seenBefore = known.seenBefore
-    startPastPart(parts, currentPlaybackPositionMs() ?: 0L)
+    val guess = parts.guessedStart ?: return
+    parts.guessedStart = null
+    if (RecapVideoMark(guess.ifLengthIsMs, nameHash = 0).hasLength(lengthMs)) return
+    Log.d(RECAP_SKIP_TAG, "this video is $lengthMs ms long, going back to ${guess.insteadOfMs} ms")
+    parts.knownForLength = null
+    // A clip that says why there is no video is over before that.
+    if (guess.insteadOfMs < lengthMs) parts.goBackToMs = guess.insteadOfMs
 }
 
-/** The same for a part that is only found while the episode is still loading: it is not even started. */
-private fun PlayerRuntimeController.startPastPart(parts: RecapParts, positionMs: Long): Boolean {
-    if (parts.startedPastOne || hasRenderedFirstFrame || isUsingMpvEngine() || _exoPlayer == null ||
-        !recapSkipEnabled || isPartySynced || isAboutToMove
-    ) return false
-    val part = partShownAt(positionMs, parts) ?: return false
-    parts.startedPastOne = true
-    Log.d(RECAP_SKIP_TAG, "starting at ${part.endMs} ms, past the ${part.kind} there")
-    seekPlaybackTo(part.endMs, SeekParameters.EXACT)
-    updatePlaybackTimeline(currentPosition = part.endMs)
-    return true
+/** Goes to where the viewer left the episode, when it was opened somewhere else for no reason. */
+private fun PlayerRuntimeController.goBack(parts: RecapParts) {
+    val positionMs = parts.goBackToMs ?: return
+    val state = _exoPlayer?.playbackState
+    // A short video can be over at once, as it was opened behind its end.
+    if (state != Player.STATE_ENDED && (state != Player.STATE_READY || !hasRenderedFirstFrame)) return
+    parts.goBackToMs = null
+    seekPlaybackTo(positionMs, SeekParameters.EXACT)
+    updatePlaybackTimeline(currentPosition = positionMs)
 }
 
 /** True while the player has yet to go to where the viewer left the episode. */
 private val PlayerRuntimeController.isAboutToMove: Boolean
-    get() = pendingResumeProgress != null || _uiState.value.pendingSeekPosition != null
-
-/** The part to skip that is shown at [positionMs]. Its edges can be known before any picture is loaded. */
-private fun PlayerRuntimeController.partShownAt(positionMs: Long, parts: RecapParts): PlannedPart? =
-    parts.planned.ifEmpty {
-        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), parts.seenBefore)
-            .plan(parts.found, { null }, VideoPictureLog(), positionMs)
-    }.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
+    get() = pendingResumeProgress != null || _uiState.value.pendingSeekPosition != null || recapParts?.goBackToMs != null
 
 /** Sets playback going again in case the video decoder did not take a cut. */
 private fun PlayerRuntimeController.checkLastCut(positionMs: Long) {
