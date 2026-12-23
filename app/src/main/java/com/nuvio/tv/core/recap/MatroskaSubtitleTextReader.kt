@@ -394,7 +394,12 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
          * Picks the track to read: a full track in one of the wanted languages, never a "forced"
          * track that only holds a few translated lines.
          */
-        fun chooseTrack(tracks: List<Track>, languages: List<String> = listOf("en")): Track? {
+        fun chooseTrack(
+            tracks: List<Track>,
+            languages: List<String> = listOf("en"),
+            /** The track the viewer has on; taken before another one in the same language. */
+            shownTrackNumber: Long? = null,
+        ): Track? {
             fun score(track: Track): Int {
                 val language = track.language?.lowercase().orEmpty()
                 val name = track.name?.lowercase().orEmpty()
@@ -408,6 +413,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 if (track.forced || name.contains("forced") || name.contains("signs")) score -= 600
                 if (name.contains("sdh") || name.contains("cc") || name.contains("hearing")) score += 5
                 if (track.default) score += 1
+                if (track.number == shownTrackNumber) score += 100
                 return score
             }
             return tracks

@@ -5,6 +5,7 @@ import android.util.Log
 import android.util.LruCache
 import com.nuvio.tv.core.recap.RecapCue
 import com.nuvio.tv.core.recap.RecapSkipEngine
+import com.nuvio.tv.core.recap.RecapSkipReport
 import com.nuvio.tv.core.recap.RecapSubtitleDownloads
 import com.nuvio.tv.core.recap.RecapSubtitleStore
 import com.nuvio.tv.core.recap.SubtitleCueTextParser
@@ -46,7 +47,31 @@ class RecapSkipRepository @Inject constructor(
 
     suspend fun detect(request: RecapSkipEngine.Request, emit: suspend (RecapSkipEngine.Update) -> Unit) {
         // Reading and comparing subtitle text is real work; keep it off the thread that draws the screen.
-        withContext(Dispatchers.Default) { engine.run(request, emit) }
+        withContext(Dispatchers.Default) {
+            engine.run(request) { update ->
+                emit(update)
+                if (update.complete) writeReport(request, update)
+            }
+        }
+    }
+
+    /**
+     * Leaves what was found in the app's own folder on shared storage, where a computer connected
+     * to the device can read it to check the times against the picture.
+     */
+    private suspend fun writeReport(request: RecapSkipEngine.Request, update: RecapSkipEngine.Update) {
+        withContext(Dispatchers.IO) {
+            try {
+                val directory = context.getExternalFilesDir("recap-skip") ?: return@withContext
+                File(directory, "S${request.season}E${request.episode}.txt").writeText(
+                    RecapSkipReport.write(update.text, update.segments, update.source.name, update.earlierEpisodes)
+                )
+                directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+                    .drop(MAX_REPORTS).forEach { it.delete() }
+            } catch (_: Exception) {
+                // Only a help for checking; nothing depends on it.
+            }
+        }
     }
 
     private class Candidate(val url: String, val headers: Map<String, String>)
@@ -145,6 +170,7 @@ class RecapSkipRepository @Inject constructor(
     }
 
     private companion object {
+        const val MAX_REPORTS = 8
         const val TAG = "RecapSkip"
         const val PUBLIC_INDEX = "https://opensubtitles-v3.strem.io"
         const val INDEX_TIMEOUT_MS = 10_000L

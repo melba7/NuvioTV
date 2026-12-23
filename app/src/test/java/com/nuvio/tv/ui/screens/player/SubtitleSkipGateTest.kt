@@ -1,0 +1,86 @@
+package com.nuvio.tv.ui.screens.player
+
+import com.nuvio.tv.data.repository.SkipInterval
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class SubtitleSkipGateTest {
+    private val preview = SkipInterval(100.0, 130.0, SKIP_TYPE_PREVIEW, RECAP_SKIP_PROVIDER)
+    private val gate = SubtitleSkipGate()
+    private var nowMs = 50_000L
+
+    /** Plays on from [fromMs] in steps of half a second and returns where it was told to skip. */
+    private fun play(
+        fromMs: Long,
+        untilMs: Long,
+        intervals: List<SkipInterval> = listOf(preview),
+        isPlaying: Boolean = true,
+    ): Long? {
+        var position = fromMs
+        while (position <= untilMs) {
+            if (gate.partToSkip(intervals, position, nowMs, isPlaying) != null) return position
+            nowMs += 500
+            position += 500
+        }
+        return null
+    }
+
+    @Test
+    fun `playback that runs into a preview skips it at once`() {
+        assertEquals(100_000L, play(95_000, 140_000))
+    }
+
+    @Test
+    fun `the same preview is skipped again every time`() {
+        repeat(3) {
+            assertEquals(100_000L, play(95_000, 140_000))
+            nowMs += 500
+            assertNull(play(130_000, 140_000))
+        }
+    }
+
+    @Test
+    fun `a jump into a preview skips after a moment`() {
+        assertNull(play(140_000, 145_000))
+        assertEquals(111_500L, play(110_000, 140_000))
+    }
+
+    @Test
+    fun `stepping back over a preview is not interrupted`() {
+        assertNull(play(135_000, 136_000))
+        assertNull(play(126_000, 126_500))
+        assertNull(play(116_500, 117_000))
+        assertNull(play(107_000, 107_500))
+        assertNull(play(97_000, 97_500))
+    }
+
+    @Test
+    fun `nothing is skipped while paused`() {
+        assertNull(play(99_000, 105_000, isPlaying = false))
+        assertEquals(105_500L, play(105_500, 120_000))
+    }
+
+    @Test
+    fun `a preview that turns out longer is skipped to its new end`() {
+        assertEquals(100_000L, play(99_000, 110_000, listOf(preview.copy(endTime = 110.0))))
+        nowMs += 500
+        assertNull(play(110_000, 113_000, listOf(preview.copy(endTime = 110.0))))
+        assertEquals(113_500L, play(113_500, 129_000))
+    }
+
+    @Test
+    fun `a stream that does not jump is not asked for ever`() {
+        var skips = 0
+        repeat(100) {
+            if (gate.partToSkip(listOf(preview), 101_000L, nowMs, true) != null) skips++
+            nowMs += 500
+        }
+        assertEquals(3, skips)
+    }
+
+    @Test
+    fun `parts that did not come from subtitles are left to the button`() {
+        assertNull(play(95_000, 140_000, listOf(SkipInterval(100.0, 130.0, "intro", "introdb"))))
+    }
+}

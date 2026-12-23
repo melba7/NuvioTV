@@ -282,8 +282,115 @@ class RecapSubtitleSourcesTest {
             throw AssertionError("nothing to report without subtitles")
         }
 
-        assertEquals(2, notes.size)
-        assertTrue(notes[0], notes[0].startsWith("own subtitles: S_TEXT/") && notes[0].endsWith("downloaded lines: 0"))
-        assertTrue(notes[1], notes[1].startsWith("own subtitles: none"))
+        assertEquals(3, notes.size)
+        assertTrue(notes[0], notes[0].startsWith("own subtitles: track ") && notes[0].endsWith("downloaded lines: 0"))
+        assertTrue(notes[1], notes[1].startsWith("own subtitles: read ${sampleCues.size} lines"))
+        assertTrue(notes[2], notes[2].startsWith("own subtitles: none"))
+    }
+
+    // --- an episode opened in the middle ----------------------------------------------------------
+
+    private class EpisodeWithPreviews(val cues: List<RecapCue>, val previews: List<List<RecapCue>>)
+
+    /** Eight acts of about nine minutes; each ends with a preview of the next two. */
+    private fun episodeWithPreviews(): EpisodeWithPreviews {
+        val script = RecapTestScript(21)
+        val acts = List(8) { script.sentences(130) }
+        val episode = RecapTestEpisode()
+        val previews = ArrayList<List<RecapCue>>()
+        for ((index, act) in acts.withIndex()) {
+            episode.sayAll(act, pauseAfterMs = 2_000)
+            if (index < 6) {
+                episode.silence(4_000)
+                previews.add(episode.montage(acts[index + 1].subList(20, 24) + acts[index + 2].subList(100, 104)))
+                episode.silence(8_000)
+            }
+        }
+        return EpisodeWithPreviews(episode.cues, previews)
+    }
+
+    private fun covers(segment: RecapSegment, preview: List<RecapCue>) =
+        segment.startMs <= preview.first().startMs && segment.endMs >= preview.last().endMs
+
+    @Test
+    fun `what comes after the viewer's position is read first and a preview is never reported in part`() = runBlocking {
+        val episode = episodeWithPreviews()
+        val position = episode.previews[2].first().startMs - 90_000
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+
+        engine.run(
+            RecapSkipEngine.Request(
+                "tt0000001", 1, 5, source(RecapTestVideo.build(episode.cues)), positionMs = { position },
+            )
+        ) { updates.add(it) }
+
+        for (update in updates) {
+            for (segment in update.segments) {
+                assertTrue(
+                    "${segment.startMs}-${segment.endMs} is a whole preview",
+                    episode.previews.any { covers(segment, it) },
+                )
+            }
+        }
+        val firstWithResult = updates.first { it.segments.isNotEmpty() }
+        assertFalse("known before the whole episode was read", firstWithResult.complete)
+        assertTrue("starts with the next preview", covers(firstWithResult.segments.first(), episode.previews[2]))
+        assertTrue(updates.last().complete)
+        assertEquals(episode.previews.size, updates.last().segments.size)
+    }
+
+    @Test
+    fun `an episode opened again uses the saved words at once`() = runBlocking {
+        val episode = episodeWithPreviews()
+        val video = RecapTestVideo.build(episode.cues)
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store) { _, _, _ -> null }
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video))) {}
+
+        val reads = IntArray(1)
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video, reads))) { updates.add(it) }
+
+        assertEquals(RecapSkipEngine.TextSource.SAVED, updates.single().source)
+        assertEquals(episode.previews.size, updates.single().segments.size)
+        assertTrue("only the index was read (${reads[0]} reads)", reads[0] < 10)
+    }
+
+    @Test
+    fun `saved words from another cut are not used again`() = runBlocking {
+        val episode = episodeWithPreviews()
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store) { _, _, _ -> null }
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(RecapTestVideo.build(episode.cues)))) {}
+
+        fun moved(cues: List<RecapCue>) = cues.map { cue ->
+            val shift = if (cue.startMs > 20 * 60_000) 21_700L else 0L
+            cue.copy(startMs = cue.startMs + shift, endMs = cue.endMs + shift)
+        }
+        val otherCut = moved(episode.cues)
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(RecapTestVideo.build(otherCut)))) { updates.add(it) }
+
+        assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
+        for (preview in episode.previews) {
+            assertTrue(updates.last().segments.any { covers(it, moved(preview)) })
+        }
+    }
+
+    @Test
+    fun `the subtitle track the viewer has on is the one that is read`() = runBlocking {
+        val cues = longEpisode()
+        val late = cues.map { it.copy(startMs = it.startMs + 12_345, endMs = it.endMs + 12_345) }
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+
+        engine.run(
+            RecapSkipEngine.Request(
+                "tt0000001", 1, 5, source(RecapTestVideo.build(cues, late)), shownTrackNumber = { 2L },
+            )
+        ) { updates.add(it) }
+
+        assertEquals(late.first().startMs, updates.last().text.lines.first().startMs)
     }
 }

@@ -1835,6 +1835,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     skipIntroFetchedKey = null
     lastActiveSkipType = null
     autoSkippedIntervalKeys.clear()
+    subtitleSkipGate.reset()
     stopRecapSkipDetection()
 
     fetchParentalGuide(contentId, contentType, currentSeason, currentEpisode)
@@ -1959,6 +1960,7 @@ private fun PlayerRuntimeController.switchToEpisodeStreamCommon(
     skipIntroFetchedKey = null
     lastActiveSkipType = null
     autoSkippedIntervalKeys.clear()
+    subtitleSkipGate.reset()
     stopRecapSkipDetection()
 
     fetchParentalGuide(contentId, contentType, currentSeason, currentEpisode)
