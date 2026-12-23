@@ -50,6 +50,17 @@ class RecapSkipRepository @Inject constructor(
     /** True when an episode can be opened right behind its recap. */
     suspend fun isReady(showId: String, season: Int, episode: Int): Boolean = engine.isReady(showId, season, episode)
 
+    /** To be called when the app starts, as an update of it can find other parts than before. */
+    suspend fun renewParts() {
+        try {
+            engine.renewParts()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Parts not renewed: ${error.javaClass.simpleName}")
+        }
+    }
+
     /** Keeps what the pictures of [video] have shown about the parts of an episode, for the next time. */
     internal suspend fun saveSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark, seen: SeenEdges) {
         withContext(Dispatchers.IO) { store.saveSeen(showId, season, episode, video, seen) }

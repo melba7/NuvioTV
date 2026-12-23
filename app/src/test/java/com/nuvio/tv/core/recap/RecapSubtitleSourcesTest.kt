@@ -1,9 +1,12 @@
 package com.nuvio.tv.core.recap
 
 import java.io.File
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -522,6 +525,35 @@ class RecapSubtitleSourcesTest {
         assertNull(first.last().seenBefore)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `saved parts stay for as long as the player waits for its video`() {
+        val episode = episodeWithPreviews()
+        val video = RecapTestVideo.build(episode.cues)
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+        val reads = IntArray(1)
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        runBlocking {
+            engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "Show.S01E05.mkv")) {}
+        }
+
+        // Some add-ons need most of a minute before they send anything.
+        val openedAfterMs = 53_000L
+        runTest {
+            engine.run(
+                RecapSkipEngine.Request(
+                    "tt0000001", 1, 5, source(video, reads), fileName = "Show.S01E05.mkv",
+                    durationMs = { if (currentTime > openedAfterMs) RecapTestVideo.lengthMs(episode.cues) else 0L },
+                    isOnScreen = { currentTime > openedAfterMs },
+                )
+            ) { updates.add(it) }
+        }
+
+        assertEquals(0, reads[0])
+        assertEquals(listOf(false, true), updates.map { it.complete })
+        for (update in updates) assertEquals(episode.previews.size, update.segments.size)
+    }
+
     @Test
     fun `saved parts wait for the length of a video with another name`() = runBlocking {
         val episode = episodeWithPreviews()
@@ -694,6 +726,29 @@ class RecapSubtitleSourcesTest {
         assertTrue(readAhead("Show.S01E05.Other.mkv", video))
         assertTrue(engine.isReady("tt0000001", 1, 5))
         assertEquals(firstNewMs, opensAt("Show.S01E05.Other.mkv"))
+    }
+
+    @Test
+    fun `after an update the parts of the episodes used last are found again`() = runBlocking {
+        val video = RecapTestVideo.build(episodeWithPreviews().cues)
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store) { _, _, _ -> null }
+        for (episode in listOf(5, 6)) engine.run(RecapSkipEngine.Request("tt0000001", 1, episode, source(video))) {}
+        val saved = folder.root.walk().filter { it.isFile }.toList()
+        saved.filter { it.name.startsWith("s1e6.") }.forEach { it.setLastModified(it.lastModified() - 60_000) }
+        fun foundIn(episode: Int): String? {
+            val text = checkNotNull(store.load("tt0000001", 1, episode, isPlayed = false))
+            return store.loadFound("tt0000001", 1, episode, text)?.encode()
+        }
+        val found = listOf(5, 6).map { checkNotNull(foundIn(it)) }
+
+        // As an update does that finds more in the same words.
+        saved.filter { it.extension == "parts" }.forEach { it.writeText("recap-parts-1" + it.readText().dropWhile { c -> c != '\t' }) }
+        assertNull(foundIn(5))
+        engine.renewParts()
+
+        assertEquals(found, listOf(5, 6).map { foundIn(it) })
+        assertEquals("looking after them does not count as using them", listOf(5, 6), store.lastUsed(limit = 8).map { it.third })
     }
 
     @Test

@@ -90,7 +90,8 @@ class RecapSkipEngine(
      * and the first picture after the recap. Parts that were found by an older search are renewed.
      */
     suspend fun isReady(showId: String, season: Int, episode: Int): Boolean = withContext(Dispatchers.IO) {
-        val text = store.load(showId, season, episode)?.takeIf { it.isCurrentFormat } ?: return@withContext false
+        val text = store.load(showId, season, episode, isPlayed = false)?.takeIf { it.isCurrentFormat }
+            ?: return@withContext false
         val found = store.loadFound(showId, season, episode, text) ?: run {
             val earlier = store.loadEarlier(showId, season, episode, MAX_EARLIER_EPISODES).map { it.text }
             val segments = withContext(Dispatchers.Default) { RecapDetector.search(text, earlier, RecapDetector.Options()) }.segments
@@ -98,6 +99,16 @@ class RecapSkipEngine(
         }
         val recap = found.segments.recapTalk ?: return@withContext true
         text.video == null || store.loadSeen(showId, season, episode, text.video)?.ends?.containsKey(recap) == true
+    }
+
+    /**
+     * Finds the parts in the episodes used last again, where only an older search has done so. The
+     * viewer may have stopped inside one of them, and is then to go on behind it from the start.
+     */
+    suspend fun renewParts() {
+        for ((showId, season, episode) in withContext(Dispatchers.IO) { store.lastUsed(RENEWED_EPISODES) }) {
+            isReady(showId, season, episode)
+        }
     }
 
     private val List<RecapSegment>.recapTalk: RecapSegment.Talk?
@@ -124,7 +135,7 @@ class RecapSkipEngine(
             val lengthMs = reader?.lengthMs ?: 0L
             if (lengthMs <= 0L || !request.isPlaying) return false
             // The player finds out how long its video is before it shows anything of it.
-            waitUntil(LENGTH_PATIENCE_MS) { request.durationMs() > 0L || request.isOnScreen() }
+            waitUntil(PLAYER_PATIENCE_MS) { request.durationMs() > 0L || request.isOnScreen() }
             return request.durationMs() > 0L && abs(lengthMs - request.durationMs()) > OTHER_LENGTH_MS
         }
 
@@ -264,7 +275,7 @@ class RecapSkipEngine(
         val savedOf = saved?.video?.takeIf { it.lengthMs > 0L }
         if (saved != null && savedOf != null && request.isPlaying) {
             // The player tells how long the video is as soon as it has opened it.
-            waitUntil(LENGTH_PATIENCE_MS) { savedOf.hasLength(request.durationMs()) || request.isOnScreen() }
+            waitUntil(PLAYER_PATIENCE_MS) { savedOf.hasLength(request.durationMs()) || request.isOnScreen() }
             waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
             if (savedOf.hasLength(request.durationMs())) {
                 if (!hasSameName) emitFoundBefore()
@@ -502,7 +513,8 @@ class RecapSkipEngine(
 
     /** The length of the video, once the player has found out. */
     private suspend fun knownDurationMs(request: Request): Long {
-        waitUntil(LENGTH_PATIENCE_MS) { request.durationMs() > 0L }
+        waitUntil(PLAYER_PATIENCE_MS) { request.durationMs() > 0L || request.isOnScreen() }
+        waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
         return request.durationMs()
     }
 
@@ -547,12 +559,14 @@ class RecapSkipEngine(
 
     private companion object {
         const val MAX_EARLIER_EPISODES = 6
+        const val RENEWED_EPISODES = 8
         const val MAX_EARLIER_DOWNLOADS = 4
         const val MIN_FILE_LINES = 40
         const val OPEN_PATIENCE_MS = 8_000L
-        const val PLAYER_PATIENCE_MS = 45_000L
         const val DOWNLOAD_PATIENCE_MS = 6_000L
-        const val LENGTH_PATIENCE_MS = 20_000L
+
+        /** How long the player may need to open the video: an add-on can take most of a minute. */
+        const val PLAYER_PATIENCE_MS = 120_000L
         const val LENGTH_SLACK_MS = 1_000L
         const val LOOK_EVERY_MS = 25L
 

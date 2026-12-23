@@ -35,11 +35,12 @@ class RecapSubtitleStore(
         }
     }
 
+    /** The saved words of an episode. [isPlayed] marks it as the one used last. */
     @Synchronized
-    fun load(showId: String, season: Int, episode: Int): RecapEpisodeText? {
+    fun load(showId: String, season: Int, episode: Int, isPlayed: Boolean = true): RecapEpisodeText? {
         val file = fileFor(showId, season, episode)
         if (!file.exists()) return null
-        return read(file)?.also { file.setLastModified(System.currentTimeMillis()) }
+        return read(file)?.also { if (isPlayed) file.setLastModified(System.currentTimeMillis()) }
     }
 
     /** Keeps what was found in the words of an episode, next to those words. */
@@ -93,6 +94,15 @@ class RecapSubtitleStore(
             .take(limit)
             .mapNotNull { (s, e, file) -> read(file)?.let { Stored(s, e, it) } }
     }
+
+    /** The episodes whose words were used last, by show, season and number, latest first. */
+    @Synchronized
+    fun lastUsed(limit: Int): List<Triple<String, Int, Int>> =
+        directory.listFiles().orEmpty().flatMap { show ->
+            show.listFiles().orEmpty().mapNotNull { file ->
+                parseName(file.name)?.let { (season, episode) -> Triple(show.name, season, episode) to file.lastModified() }
+            }
+        }.sortedByDescending { it.second }.take(limit).map { it.first }
 
     private fun read(file: File): RecapEpisodeText? = try {
         GZIPInputStream(file.inputStream()).use { RecapEpisodeText.decode(it.readBytes().toString(Charsets.UTF_8)) }
