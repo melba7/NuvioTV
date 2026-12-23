@@ -67,6 +67,11 @@ class RecapSkipEngine(
         val options: RecapDetector.Options = RecapDetector.Options(),
         /** Given the video's key pictures once the file's index has been read. */
         val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
+        /**
+         * Told at once what was found when the episode was played from a file with another name, and
+         * how long that video is. It counts for this one as well if it turns out to be as long.
+         */
+        val onKnownForLength: (lengthMs: Long, known: Update) -> Unit = { _, _ -> },
         /** Told where the words come from, or why there are none. For the log. */
         val note: (String) -> Unit = {},
     )
@@ -201,15 +206,16 @@ class RecapSkipEngine(
         val seenBefore = if (saved?.video == null || !request.isPlaying) null else {
             withContext(Dispatchers.IO) { store.loadSeen(request.showId, request.season, request.episode, saved.video) }
         }
-        suspend fun emitFoundBefore() {
-            if (saved != null && foundBefore != null) {
-                tell(Update(foundBefore.segments, TextSource.SAVED, false, foundBefore.earlierEpisodes, saved, seenBefore))
-            }
+        val knownBefore = if (saved == null || foundBefore == null) null else {
+            Update(foundBefore.segments, TextSource.SAVED, false, foundBefore.earlierEpisodes, saved, seenBefore)
         }
         val hasSameName = saved?.video?.hasName(request.fileName) == true
-        if (foundBefore != null && hasSameName) {
+        if (knownBefore != null && hasSameName) {
             request.note("parts known from before, after ${sinceStartMs()} ms")
-            emitFoundBefore()
+            tell(knownBefore)
+        } else if (knownBefore != null && saved?.video != null) {
+            request.note("parts known of a video of ${saved.video.lengthMs} ms, after ${sinceStartMs()} ms")
+            request.onKnownForLength(saved.video.lengthMs, knownBefore)
         }
 
         val opened = async(start = CoroutineStart.LAZY) {
@@ -296,7 +302,7 @@ class RecapSkipEngine(
             waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
             if (savedOf.hasLength(request.durationMs())) {
                 if (!hasSameName) {
-                    emitFoundBefore()
+                    if (knownBefore != null) tell(knownBefore)
                     // From now on this file is known by its name, before the player has its length.
                     val named = savedOf.copy(nameHash = RecapVideoMark.hashOf(request.fileName))
                     if (named.nameHash != 0) withContext(Dispatchers.IO) {

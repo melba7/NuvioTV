@@ -620,6 +620,7 @@ class RecapSubtitleSourcesTest {
         val seen = SeenEdges(listOf(BlackScreen(100_000, 102_000)), emptyMap(), emptySet())
         store.saveSeen("tt0000001", 1, 5, RecapVideoMark(lengthMs, RecapVideoMark.hashOf("First.mkv")), seen)
 
+        val promises = ArrayList<Pair<Long, Int>>()
         val looksBeforeTold = List(2) {
             var looks = 0
             var before = -1
@@ -627,6 +628,10 @@ class RecapSubtitleSourcesTest {
                 RecapSkipEngine.Request(
                     "tt0000001", 1, 5, source(video), fileName = "Second.mkv",
                     durationMs = { if (++looks > 3) lengthMs else 0L },
+                    onKnownForLength = { length, known ->
+                        assertEquals(0, looks)
+                        promises.add(length to known.segments.size)
+                    },
                 )
             ) { update ->
                 if (before < 0) before = looks
@@ -639,6 +644,9 @@ class RecapSubtitleSourcesTest {
 
         assertTrue("after ${looksBeforeTold[0]} looks", looksBeforeTold[0] > 3)
         assertEquals(0, looksBeforeTold[1])
+        // The first time it is told right away for which length the parts are known.
+        assertEquals(episode.previews.size, promises.single().second)
+        assertEquals(lengthMs.toDouble(), promises.single().first.toDouble(), 1.0)
     }
 
     @Test

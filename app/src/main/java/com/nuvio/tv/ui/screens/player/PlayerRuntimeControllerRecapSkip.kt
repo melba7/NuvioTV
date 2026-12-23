@@ -106,6 +106,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     shownTrackNumber = { shownSubtitleTrackNumber() },
                     playbackFirst = PlaybackFirst { hasVideoInStore() },
                     onKeyPictures = { parts.keyPictures = it },
+                    onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
                     note = { Log.d(RECAP_SKIP_TAG, it) },
                 )
                 val done = recapSkipRepository.detect(request) { update ->
@@ -181,6 +182,10 @@ internal class RecapParts(val showId: String) {
 
     /** What the pictures showed when this video was played before. */
     var seenBefore: SeenEdges? = null
+
+    /** What was found in another file of the episode, and how long that one is. */
+    @Volatile
+    var knownForLength: Pair<Long, RecapSkipEngine.Update>? = null
 
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
@@ -302,14 +307,23 @@ private val PlayerRuntimeController.canLeavePartsOut: Boolean
 internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Long {
     val parts = recapParts ?: return positionMs
     if (!recapSkipEnabled || isPartySynced || (positionMs <= 0L && isAboutToMove)) return positionMs
-    val planned = parts.planned.ifEmpty {
-        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), parts.seenBefore)
-            .plan(parts.found, { null }, VideoPictureLog(), positionMs)
-    }
-    val part = planned.firstOrNull { it.isShownAt(positionMs) } ?: return positionMs
+    val part = partShownAt(positionMs, parts) ?: return positionMs
     parts.startedPastOne = true
     Log.d(RECAP_SKIP_TAG, "opening at ${part.endMs} ms, past the ${part.kind} there")
     return part.endMs
+}
+
+/**
+ * The same as soon as the player knows how long the video is, which is before it loads any of it.
+ * By then it is clear whether what was found in another file of the episode counts for this one.
+ */
+internal fun PlayerRuntimeController.startPastPartOfSameLength(lengthMs: Long) {
+    val parts = recapParts ?: return
+    val (knownLengthMs, known) = parts.knownForLength ?: return
+    if (parts.found.isNotEmpty() || !RecapVideoMark(knownLengthMs, nameHash = 0).hasLength(lengthMs)) return
+    parts.found = known.segments
+    parts.seenBefore = known.seenBefore
+    startPastPart(parts, currentPlaybackPositionMs() ?: 0L)
 }
 
 /** The same for a part that is only found while the episode is still loading: it is not even started. */
@@ -317,7 +331,7 @@ private fun PlayerRuntimeController.startPastPart(parts: RecapParts, positionMs:
     if (parts.startedPastOne || hasRenderedFirstFrame || isUsingMpvEngine() || _exoPlayer == null ||
         !recapSkipEnabled || isPartySynced || isAboutToMove
     ) return false
-    val part = parts.planned.firstOrNull { it.isShownAt(positionMs) } ?: return false
+    val part = partShownAt(positionMs, parts) ?: return false
     parts.startedPastOne = true
     Log.d(RECAP_SKIP_TAG, "starting at ${part.endMs} ms, past the ${part.kind} there")
     seekPlaybackTo(part.endMs, SeekParameters.EXACT)
@@ -329,7 +343,12 @@ private fun PlayerRuntimeController.startPastPart(parts: RecapParts, positionMs:
 private val PlayerRuntimeController.isAboutToMove: Boolean
     get() = pendingResumeProgress != null || _uiState.value.pendingSeekPosition != null
 
-private fun PlannedPart.isShownAt(positionMs: Long): Boolean = positionMs in startMs until endMs - WORTH_SKIPPING_MS
+/** The part to skip that is shown at [positionMs]. Its edges can be known before any picture is loaded. */
+private fun PlayerRuntimeController.partShownAt(positionMs: Long, parts: RecapParts): PlannedPart? =
+    parts.planned.ifEmpty {
+        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), parts.seenBefore)
+            .plan(parts.found, { null }, VideoPictureLog(), positionMs)
+    }.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
 
 /** Sets playback going again in case the video decoder did not take a cut. */
 private fun PlayerRuntimeController.checkLastCut(positionMs: Long) {
