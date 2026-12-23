@@ -36,9 +36,16 @@ internal class PreviewSign private constructor(
         return off
     }
 
-    /** How long the preview has been on in this picture, or null when the sign is not in it or does not tell. */
+    /** When the preview can have begun that this picture is from, or null when the sign is not in it. */
+    private fun startSeenIn(look: PictureLook): LongRange? {
+        if (fading.isEmpty()) return if (isIn(look)) look.timeMs - STANDS_UNTIL_MS..look.timeMs - openingMs + SLACK_MS else null
+        val startMs = look.timeMs - (ageIn(look) ?: return null)
+        return startMs - TOLD_LATE_MS..startMs + TOLD_EARLY_MS
+    }
+
+    /** How long the preview has been on in this picture, by how much the sign has faded. */
     private fun ageIn(look: PictureLook): Long? {
-        if (fading.isEmpty() || !hasColours(look)) return null
+        if (!hasColours(look)) return null
         var best = -1
         var least = Int.MAX_VALUE
         val now = IntArray(brightness.size)
@@ -88,11 +95,8 @@ internal class PreviewSign private constructor(
          */
         fun firstWithOne(near: List<PictureLook>, cuts: List<Int>): Int? = KNOWN.firstNotNullOfOrNull { sign -> firstWith(sign, near, cuts) }
 
-        /**
-         * When the preview began that this picture is from, to a tenth of a second, or null when there is
-         * no sign in it that tells. One picture is enough for that.
-         */
-        fun startSeenIn(look: PictureLook): Long? = KNOWN.firstNotNullOfOrNull { it.ageIn(look) }?.let { look.timeMs - it }
+        /** When the preview can have begun that this picture is from, or null when there is no sign in it. */
+        fun startSeenIn(look: PictureLook): LongRange? = KNOWN.firstNotNullOfOrNull { it.startSeenIn(look) }
 
         private fun firstWith(sign: PreviewSign, near: List<PictureLook>, cuts: List<Int>): Int? {
             var from = -1
@@ -128,6 +132,14 @@ internal class PreviewSign private constructor(
         private const val FADES_FROM_MS = 625L
         private const val FADE_STEP_MS = 125L
         private const val STEPS_BETWEEN = 5
+
+        /** What one picture with a sign that fades told was up to 0.17 seconds late and 0.25 early. */
+        const val TOLD_LATE_MS = 200L
+        const val TOLD_EARLY_MS = 300L
+
+        /** One that does not fade was last seen 3.4 seconds after the first picture. */
+        private const val STANDS_UNTIL_MS = 3_500L
+        private const val SLACK_MS = 50L
 
         private const val SHORTEST_OPENING_MS = 100L
         private const val LONGEST_OPENING_MS = 900L

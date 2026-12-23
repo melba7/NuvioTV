@@ -28,7 +28,7 @@ import java.io.ByteArrayOutputStream
  * enough to know a place again. Only [closely] around the starts it takes all of them that others
  * need to be decoded. The rest cannot be told apart from those in the video either. Elsewhere there
  * can be a preview that nobody knows of. Its sign shows for less than those two seconds, so [forSigns]
- * it takes a few more where a new shot starts shortly before.
+ * it takes a few more where a new shot starts shortly before. See [PictureQueue] for the order.
  *
  * Nothing depends on it: without a decoder, or when it is too slow, there are just no looks.
  */
@@ -38,7 +38,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     var looks = PictureLooks()
         private set
 
-    /** Where every picture is looked at, in milliseconds. */
+    /** Where every picture is looked at, in milliseconds. What is no longer in there is left out. */
     @Volatile
     var closely: List<LongRange> = emptyList()
 
@@ -58,29 +58,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     var mayDecode: () -> Boolean = { false }
 
-    private class Stored(val timeMs: Long, val bytes: ByteArray)
-
-    /** Pictures that can be decoded one after the other; the first one is a key picture. */
-    private class Group(
-        val format: Format,
-        val setUp: ByteArray,
-        val looks: PictureLooks,
-        /** All its pictures are wanted, and not just those in which there can be a sign. */
-        val isClose: Boolean,
-        /** Its key picture came before its time, which is so at the beginning of a shot. */
-        val isEarly: Boolean,
-    ) {
-        val pictures = ArrayList<Stored>()
-        var bytes = 0
-
-        fun keepOnlyKeyPicture() {
-            pictures.subList(1, pictures.size).clear()
-            bytes = pictures[0].bytes.size
-        }
-    }
-
-    private val waiting = ArrayDeque<Group>()
-    private var waitingBytes = 0
+    private val queue = PictureQueue(MAX_WAITING_BYTES)
     private var worker: Thread? = null
 
     private var failures = 0
@@ -97,7 +75,10 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     // Only used by the thread that loads the video.
     private var format: Format? = null
     private var setUp = ByteArray(0)
-    private var group: Group? = null
+    private var group: PictureGroup? = null
+
+    /** True when the key picture of the [group] came before its time, which is so at the beginning of a shot. */
+    private var isEarly = false
 
     /** The pictures of the [group] are wanted up to the first one behind this, or [NONE] when the key picture is enough. */
     private var takeUntilMs = NONE
@@ -116,10 +97,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     fun forget() {
         isPossible = false
         looks = PictureLooks()
-        synchronized(waiting) {
-            waiting.clear()
-            waitingBytes = 0
-        }
+        queue.clear()
     }
 
     override fun onFormat(format: Format) {
@@ -134,6 +112,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     override fun onJump() {
         group = null
         keyMs = NONE
+        // What waits is of a place that the viewer has left, and there can be a preview close to the new one.
+        queue.clear()
     }
 
     override val isTaking: Boolean get() = isWanted && format != null && !isBroken
@@ -142,26 +122,24 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         val format = format ?: return
         if (isKey) {
             handOver()
-            val isEarly = keyMs != NONE && timeMs - keyMs < longestGroupMs * 9 / 10
+            isEarly = keyMs != NONE && timeMs - keyMs < longestGroupMs * 9 / 10
             if (keyMs != NONE) longestGroupMs = maxOf(longestGroupMs, timeMs - keyMs)
             keyMs = timeMs
             val untilMs = timeMs + longestGroupMs.coerceIn(SHORTEST_GROUP_MS, LONGEST_GROUP_MS)
             val closeUntilMs = closely.filter { it.first <= untilMs && it.last >= timeMs }.maxOfOrNull { it.last }
+            val isShort = longestGroupMs in 1..SHORTEST_GROUP_MS
             takeUntilMs = when {
                 // Some pictures shown shortly before the end are stored behind later ones.
                 closeUntilMs != null -> closeUntilMs + REORDERED_MS
-                longestGroupMs in 1..SHORTEST_GROUP_MS && forSigns.any { timeMs in it } -> timeMs + SIGN_BEHIND_KEY_MS
+                (isShort || isEarly) && forSigns.any { timeMs in it } -> timeMs + PictureQueue.SIGN_BEHIND_KEY_MS
                 else -> NONE
             }
-            group = Group(format, setUp, looks, isClose = closeUntilMs != null, isEarly)
+            group = PictureGroup(format, setUp, looks, isClose = closeUntilMs != null, isShort)
         }
         val group = group ?: return
         if (!isKey && !use.isNeededByOthers(data, offset, length)) return
         val fits = group.bytes + length <= MAX_GROUP_BYTES
-        if (fits) {
-            group.pictures.add(Stored(timeMs, data.copyOfRange(offset, offset + length)))
-            group.bytes += length
-        }
+        if (fits) group.add(PictureGroup.Picture(timeMs, data.copyOfRange(offset, offset + length)))
         if (!fits || timeMs > takeUntilMs) handOver()
     }
 
@@ -169,35 +147,17 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         val complete = group ?: return
         group = null
         if (complete.pictures.isEmpty()) return
-        // The key picture shows the sign, unless the preview began right before or behind it.
-        if (!complete.isClose && complete.pictures.size > 1 && !complete.isEarly && !hasCutIn(aroundKey(complete))) {
-            complete.keepOnlyKeyPicture()
+        if (complete.pictures.size > 1) {
+            val around = complete.keyMs - PictureQueue.SIGN_BEHIND_KEY_MS..complete.keyMs + CUT_BEHIND_KEY_MS
+            complete.isAtCut = isEarly || hasCutIn(around)
+            // The key picture shows the sign, unless the preview began right before or behind it.
+            if (!complete.isAtCut && !complete.isClose) complete.keepOnlyKeyPicture()
         }
-        synchronized(waiting) {
+        synchronized(queue) {
             if (isBroken) return
-            if (waitingBytes + complete.bytes > MAX_WAITING_BYTES) {
-                // Better than nothing.
-                complete.keepOnlyKeyPicture()
-                if (waitingBytes + complete.bytes > MAX_WAITING_BYTES + MAX_GROUP_BYTES) return
-            }
-            waiting.addLast(complete)
-            waitingBytes += complete.bytes
+            queue.add(complete)
             if (worker == null) worker = Thread(::work, "PictureWatch").also { it.start() }
         }
-    }
-
-    private fun aroundKey(group: Group): LongRange =
-        group.pictures[0].timeMs.let { it - SIGN_COMPLETE_MS..it + CUT_BEHIND_KEY_MS }
-
-    /**
-     * Single pictures take next to no time. Of the ones around a start the last ones say the most: the
-     * closer to its first word, the likelier a preview starts there. Those for signs can wait.
-     */
-    private fun next(): Group? = synchronized(waiting) {
-        val group = waiting.firstOrNull { it.pictures.size == 1 } ?: waiting.lastOrNull { it.isClose } ?: waiting.firstOrNull() ?: return null
-        waiting.remove(group)
-        waitingBytes -= group.bytes
-        group
     }
 
     /** Ends by itself when there is nothing to do for a while. */
@@ -209,12 +169,12 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             var decoded = 0
             var tookMs = 0L
             while (true) {
-                val group = if (isWanted && mayDecode()) next() else null
-                if (group == null) {
-                    if (!isWanted) synchronized(waiting) { waiting.clear(); waitingBytes = 0 }
+                val next = if (isWanted && mayDecode()) queue.next(closely) else null
+                if (next == null) {
+                    if (!isWanted) queue.clear()
                     if (SystemClock.elapsedRealtime() - idleSinceMs > IDLE_MS) {
-                        synchronized(waiting) {
-                            if (waiting.isEmpty()) {
+                        synchronized(queue) {
+                            if (queue.isEmpty) {
                                 worker = null
                                 return
                             }
@@ -223,14 +183,17 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
                     Thread.sleep(LOOK_EVERY_MS)
                     continue
                 }
+                val group = next.group
                 if (decoder?.format !== group.format) {
                     decoder?.release()
                     decoder = PictureDecoder(group.format)
                 }
                 val startedMs = SystemClock.elapsedRealtime()
-                decoder.decode(group.setUp, group.pictures.map { it.timeMs to it.bytes }) { group.looks.add(it) }
+                val pictures = next.pictures
+                decoder.decode(group.setUp, pictures) { group.looks.add(it) }
+                queue.onDone(next)
                 val spentMs = SystemClock.elapsedRealtime() - startedMs
-                decoded += group.pictures.size
+                decoded += pictures.size
                 tookMs += spentMs
                 if (decoded >= NOTE_EVERY) {
                     note("looks: $decoded pictures in $tookMs ms, ${looks.count} so far")
@@ -242,12 +205,11 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
                 idleSinceMs = SystemClock.elapsedRealtime()
             }
         } catch (error: Throwable) {
-            synchronized(waiting) {
+            synchronized(queue) {
                 // The TV can have been busy with something else.
                 isBroken = ++failures >= MOST_FAILURES
                 note("looks: ${if (isBroken) "given up" else "starting over"}, ${error.javaClass.simpleName} ${error.message}")
-                waiting.clear()
-                waitingBytes = 0
+                queue.clear()
                 worker = null
             }
         } finally {
@@ -267,13 +229,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val LONGEST_GROUP_MS = 12_000L
         const val REORDERED_MS = 1_000L
 
-        /**
-         * A sign can be told from 0.58 to 1.92 seconds after the first picture of a preview, and key
-         * pictures are 2 seconds apart. The sizes of the pictures show a cut up to 0.13 seconds late.
-         */
-        const val SIGN_COMPLETE_MS = 600L
+        /** The sign is gone two seconds after the first picture, and the sizes show a cut up to 0.13 seconds late. */
         const val CUT_BEHIND_KEY_MS = 250L
-        const val SIGN_BEHIND_KEY_MS = 650L
         const val MOST_FAILURES = 3
         const val MAX_GROUP_BYTES = 12 * 1024 * 1024
         const val MAX_WAITING_BYTES = 32 * 1024 * 1024
@@ -317,7 +274,7 @@ private class PictureDecoder(val format: Format) {
     }
 
     /** Hands on what the [pictures] look like. The first of them can be decoded without others. */
-    fun decode(setUp: ByteArray, pictures: List<Pair<Long, ByteArray>>, onLook: (PictureLook) -> Unit) {
+    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, onLook: (PictureLook) -> Unit) {
         val untilMs = SystemClock.elapsedRealtime() + PATIENCE_MS + pictures.size * PATIENCE_PER_PICTURE_MS
         var given = 0
         while (true) {
@@ -325,21 +282,21 @@ private class PictureDecoder(val format: Format) {
             while (given < pictures.size) {
                 val index = codec.dequeueInputBuffer(0)
                 if (index < 0) break
-                val (timeMs, bytes) = pictures[given]
+                val picture = pictures[given]
                 val buffer = checkNotNull(codec.getInputBuffer(index))
                 buffer.clear()
                 if (given == 0) buffer.put(setUp)
-                buffer.put(bytes)
+                buffer.put(picture.bytes)
                 given++
                 val flags = if (given == pictures.size) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
-                codec.queueInputBuffer(index, 0, buffer.position(), timeMs * 1_000L, flags)
+                codec.queueInputBuffer(index, 0, buffer.position(), picture.timeMs * 1_000L, flags)
             }
             val index = codec.dequeueOutputBuffer(info, WAIT_US)
             if (index < 0) continue
             if (info.size > 0) {
                 val look = lookAt(info.presentationTimeUs / 1_000L, checkNotNull(codec.getOutputImage(index)) { "no image" })
                 // One that is shown before the first may need pictures that are not here.
-                if (look.timeMs >= pictures[0].first) onLook(look)
+                if (look.timeMs >= pictures[0].timeMs) onLook(look)
             }
             codec.releaseOutputBuffer(index, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break

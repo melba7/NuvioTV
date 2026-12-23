@@ -2,8 +2,6 @@ package com.nuvio.tv.core.recap
 
 import com.nuvio.tv.core.recap.VideoPictureLog.Picture
 import java.util.TreeMap
-import java.util.TreeSet
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -44,8 +42,8 @@ internal class PartPlanner(
     private val scenes = HashSet<RecapSegment.Talk>()
     private val ends = HashMap<RecapSegment.Talk, Long>()
 
-    /** Where previews start by the sign that was seen in them, whether the words know of them or not. */
-    private val signed = TreeSet<Long>()
+    /** Previews that begin with a sign, whether the words know of them or not. */
+    private val signed = SignedStarts(seenBefore?.signed.orEmpty(), note)
 
     init {
         if (seenBefore != null) {
@@ -53,28 +51,33 @@ internal class PartPlanner(
             starts.putAll(seenBefore.starts)
             scenes.addAll(seenBefore.scenes)
             ends.putAll(seenBefore.ends)
-            signed.addAll(seenBefore.signed)
         }
     }
 
     /** What the pictures have shown so far, and a number that grows whenever there is more to it. */
-    val seen: SeenEdges get() = SeenEdges(ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends), ArrayList(signed))
-    val seenCount: Int get() = blacks.size + starts.size + scenes.size + ends.size + signed.size
+    val seen: SeenEdges get() = SeenEdges(ArrayList(blacks.values), HashMap(starts), HashSet(scenes), HashMap(ends), signed.all)
+    val seenCount: Int get() = blacks.size + starts.size + scenes.size + ends.size + signed.count
 
     /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
     fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
-        parts.filter { it.talk !in starts }.mapNotNull { part -> part.pauses?.let { StartFinder.stretchToSee(it) } }
+        parts.filter { it.talk !in starts }.mapNotNull { part ->
+            val signMs = signIn(part)
+            if (signMs != null) signed.stretchToSee(signMs) else part.pauses?.let { StartFinder.stretchToSee(it) }
+        }
 
     /**
-     * Where there can be a preview that the words miss. Only its sign tells of it there, so no moment
-     * must go by without a look. Breaks are minutes apart, so it is not close to one of the [parts].
+     * Where a sign is looked for, too: there can be previews that the words miss. Breaks are minutes
+     * apart, so that is not close to one of the [parts]. But one of those can also begin well before
+     * the pauses that the words leave for it.
      */
-    fun stretchesWithoutParts(parts: List<RecapSegment>): List<LongRange> {
+    fun stretchesForSigns(parts: List<RecapSegment>): List<LongRange> {
         val out = ArrayList<LongRange>()
         var fromMs = 0L
         for (part in parts.filter { it.isCertain }.sortedBy { it.startMs }) {
             if (part.startMs - BREAKS_APART_MS > fromMs) out.add(fromMs..part.startMs - BREAKS_APART_MS)
             fromMs = max(fromMs, part.endMs + BREAKS_APART_MS)
+            val talk = part.talk ?: continue
+            if (part.kind != RecapSegmentKind.RECAP && signIn(part) == null) out.add(talk.firstWordMs - LONGEST_SILENCE_MS..talk.firstWordMs)
         }
         return out + listOf(fromMs..Long.MAX_VALUE)
     }
@@ -108,7 +111,7 @@ internal class PartPlanner(
         for (black in BlackScreens.find(pictures)) {
             if (blacks.values.none { it.fromMs < black.untilMs && black.fromMs < it.untilMs }) blacks[black.fromMs] = black
         }
-        lookForSigns(now)
+        if (looks != null) signed.lookIn(looks.between(positionMs - BEHIND_MS, positionMs + AHEAD_MS), pictures)
 
         val left = parts.toMutableList()
         val planned = ArrayList<PlannedPart>()
@@ -158,45 +161,20 @@ internal class PartPlanner(
     private class Now(val pictures: List<Picture>, val looks: PictureLooks?, val positionMs: Long)
 
     private fun planned(part: RecapSegment, now: Now, endMs: Long, endsInBlack: Boolean): PlannedPart {
-        val talk = part.talk
-        val signMs = if (talk == null || part.kind == RecapSegmentKind.RECAP) null else {
-            signedStart(talk.firstWordMs - LONGEST_SILENCE_MS, talk.lastWordMs)
-        }
-        // Both know the first picture. The sign also knows which of the pauses it is in.
-        val startMs = startOf(part, now).let { if (signMs == null || abs(it - signMs) <= SAME_START_MS) it else signMs }
+        val startMs = signIn(part) ?: startOf(part, now)
         return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack)
     }
 
-    /** Looks for the signs of previews in all pictures that have been looked at. */
-    private fun lookForSigns(now: Now) {
-        val looks = now.looks ?: return
-        val told = ArrayList<ArrayList<Long>>()
-        for (look in looks.between(now.positionMs - BEHIND_MS, now.positionMs + AHEAD_MS)) {
-            val startMs = PreviewSign.startSeenIn(look) ?: continue
-            val before = told.lastOrNull()?.takeIf { startMs - it.last() < LONGEST_SIGN_MS } ?: ArrayList<Long>().also { told.add(it) }
-            before.add(startMs)
-        }
-        for (starts in told) {
-            val seenMs = starts.average().toLong()
-            if (signed.any { abs(it - seenMs) < LONGEST_SIGN_MS }) continue
-            val startMs = cutNear(seenMs, now.pictures) ?: continue
-            note("a sign tells of a preview from $startMs on, seen in ${starts.size} pictures")
-            signed.add(startMs)
-        }
-    }
-
-    /** The first picture of the shot that starts about [timeMs], or null when not all pictures there are known. */
-    private fun cutNear(timeMs: Long, pictures: List<Picture>): Long? {
-        val near = timeMs - SIGN_LATE_MS..timeMs + SIGN_EARLY_MS
-        if (!areLoaded(pictures, near.first - HardCuts.NEEDS_BEFORE_MS, near.last + HardCuts.NEEDS_AFTER_MS)) return null
-        return lastWholeGroup(pictures, HardCuts.find(pictures, near.first, near.last).maxByOrNull { it.strength }?.timeMs ?: timeMs)
+    /** Where the part starts by its sign, which also knows better than the words in which pause that is. */
+    private fun signIn(part: RecapSegment): Long? {
+        val talk = part.talk?.takeIf { part.kind != RecapSegmentKind.RECAP } ?: return null
+        return signedStart(talk.firstWordMs - LONGEST_SILENCE_MS, talk.lastWordMs)
     }
 
     /** The last start that a sign was seen for between two times. After a black screen, it is another preview. */
     private fun signedStart(fromMs: Long, untilMs: Long): Long? {
-        if (fromMs >= untilMs) return null
-        val startMs = signed.floor(untilMs)?.takeIf { it >= fromMs } ?: return null
-        return startMs.takeIf { blacks.subMap(startMs, untilMs).isEmpty() }
+        val startMs = signed.lastIn(fromMs, untilMs) ?: return null
+        return startMs.takeIf { blacks.subMap(it, untilMs).isEmpty() }
     }
 
     /** True when nothing is said between the part and the black screen. */
@@ -211,7 +189,7 @@ internal class PartPlanner(
     private fun isScene(part: RecapSegment, pictures: List<Picture>): Boolean {
         val talk = part.talk ?: return false
         if (talk in scenes) return true
-        val isScene = areLoaded(pictures, talk.lastWordMs - WORDS_SLACK_MS, latestEnd(talk) + LONGEST_BLACK_MS)
+        val isScene = pictures.areLoaded(talk.lastWordMs - WORDS_SLACK_MS, latestEnd(talk) + LONGEST_BLACK_MS)
         if (isScene) scenes.add(talk)
         return isScene
     }
@@ -225,7 +203,7 @@ internal class PartPlanner(
         ends[talk]?.let { return it }
         val untilMs = latestEnd(talk) + SOUND_AHEAD_MS
         val blink = BlackScreens.findBlinks(pictures, talk.lastWordMs - WORDS_SLACK_MS, untilMs).lastOrNull() ?: return null
-        if (areLoaded(pictures, blink.untilMs, untilMs)) ends[talk] = blink.untilMs
+        if (pictures.areLoaded(blink.untilMs, untilMs)) ends[talk] = blink.untilMs
         return blink.untilMs
     }
 
@@ -238,7 +216,7 @@ internal class PartPlanner(
         ends[talk]?.let { return it }
         val untilMs = latestEndOfRecap(talk)
         // What comes before the end that the words give is not loaded when the episode opens there.
-        val known = loadedAround(pictures, part.endMs) ?: return part.endMs
+        val known = pictures.loadedAround(part.endMs) ?: return part.endMs
         val lastKey = pictures.last { it.isKey && it.timeMs <= known.last || it.timeMs <= known.first }
         val fromMs = max(talk.lastWordMs + SHORTEST_TITLE_MS, known.first + HardCuts.NEEDS_BEFORE_MS)
         val cuts = HardCuts.find(
@@ -305,7 +283,7 @@ internal class PartPlanner(
         // It takes some time, so not again and again with the same pictures.
         judgedWith[talk] = known.size
         val seen = finder.find(pauses, talk.lastWordMs, note) ?: return null
-        val startMs = lastWholeGroup(now.pictures, seen)
+        val startMs = now.pictures.lastWholeGroup(seen)
         if (isComplete) starts[talk] = startMs else {
             startsForNow[talk] = startMs
             judgedTooEarly.add(talk)
@@ -327,47 +305,18 @@ internal class PartPlanner(
         val pauseMs = talk.firstWordMs - talk.beforeEndMs
         val fromMs = max(talk.beforeEndMs + min(SCENE_GOES_ON_MS, pauseMs / 2), talk.firstWordMs - LONGEST_LEAD_MS)
         val untilMs = talk.firstWordMs + FIRST_WORD_SLACK_MS
-        if (!areLoaded(pictures, fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return null
+        if (!pictures.areLoaded(fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return null
         val cuts = HardCuts.find(pictures, fromMs, untilMs)
         val clearest = cuts.maxOfOrNull { it.strength } ?: return null
         val clear = cuts.filter { it.strength >= clearest * NEARLY_AS_CLEAR }
         val first = clear.first { clear.last().timeMs - it.timeMs <= SHORTEST_SHOT_MS }
-        return lastWholeGroup(pictures, first.timeMs)
-    }
-
-    /**
-     * Pictures are not stored in the order they are shown, and lean on ones that are shown later.
-     * This gives the first picture that is lost when nothing is decoded from the one at [timeMs] on.
-     */
-    private fun lastWholeGroup(pictures: List<Picture>, timeMs: Long): Long {
-        val near = pictures.filter { it.timeMs in timeMs - GROUP_MS..timeMs + GROUP_MS }
-        val order = near.filter { it.timeMs >= timeMs }.minOfOrNull { it.order } ?: return timeMs
-        return min(timeMs, near.filter { it.order >= order }.minOf { it.timeMs })
+        return pictures.lastWholeGroup(first.timeMs)
     }
 
     /** True when there is a picture to start decoding from inside the part, not long before its end. */
     private fun hasKeyPictureBefore(endMs: Long, startMs: Long, pictures: List<Picture>): Boolean {
         val key = pictures.lastOrNull { it.isKey && it.timeMs <= endMs } ?: return false
-        return key.timeMs > startMs && endMs - key.timeMs <= LONGEST_DECODED_MS && areLoaded(pictures, key.timeMs, endMs)
-    }
-
-    /** From when to when all pictures around [timeMs] are known, or null when that one is not. */
-    private fun loadedAround(pictures: List<Picture>, timeMs: Long): LongRange? {
-        val at = pictures.indexOfLast { it.timeMs <= timeMs }
-        if (at < 0 || timeMs - pictures[at].timeMs > BlackScreens.HOLE_MS) return null
-        var first = at
-        while (first > 0 && pictures[first].timeMs - pictures[first - 1].timeMs <= BlackScreens.HOLE_MS) first--
-        var last = at
-        while (last < pictures.lastIndex && pictures[last + 1].timeMs - pictures[last].timeMs <= BlackScreens.HOLE_MS) last++
-        return pictures[first].timeMs..pictures[last].timeMs
-    }
-
-    private fun areLoaded(pictures: List<Picture>, fromMs: Long, untilMs: Long): Boolean {
-        val first = pictures.indexOfLast { it.timeMs <= fromMs }
-        val last = pictures.indexOfFirst { it.timeMs >= untilMs }
-        if (first < 0 || last < 0) return false
-        for (i in first + 1..last) if (pictures[i].timeMs - pictures[i - 1].timeMs > BlackScreens.HOLE_MS) return false
-        return true
+        return key.timeMs > startMs && endMs - key.timeMs <= LONGEST_DECODED_MS && pictures.areLoaded(key.timeMs, endMs)
     }
 
     companion object {
@@ -408,15 +357,6 @@ internal class PartPlanner(
         /** It can be this long until the first word of a preview that the words know. */
         private const val LONGEST_SILENCE_MS = 40_000L
         private const val BREAKS_APART_MS = 180_000L
-
-        /**
-         * What a sign tells was up to 0.25 seconds early and 0.17 late, and the sizes show the cut up to
-         * 0.13 seconds behind the first picture.
-         */
-        private const val SIGN_EARLY_MS = 450L
-        private const val SIGN_LATE_MS = 200L
-        private const val LONGEST_SIGN_MS = 3_000L
-        private const val SAME_START_MS = 500L
         private const val ENOUGH_TO_EXPECT_BLACK = 3
 
         /** The player reads the sound some six seconds before it is heard. */
@@ -432,7 +372,6 @@ internal class PartPlanner(
 
         /** Two cuts closer together than this are one change of scene. */
         private const val SHORTEST_SHOT_MS = 500L
-        private const val GROUP_MS = 700L
 
         /** Decoding more pictures than this without showing them would take longer than a jump. */
         private const val LONGEST_DECODED_MS = 12_000L

@@ -12,8 +12,8 @@ internal class SeenEdges(
     val scenes: Set<RecapSegment.Talk>,
     /** Where parts end that do not end in black. */
     val ends: Map<RecapSegment.Talk, Long> = emptyMap(),
-    /** Where previews start by their sign. */
-    val signed: Collection<Long> = emptyList(),
+    /** Where previews start by their sign, and whether that is sure. */
+    val signed: Map<Long, Boolean> = emptyMap(),
 ) {
     /** [video] is the one the pictures are of. */
     fun encode(video: RecapVideoMark): String = buildString {
@@ -22,7 +22,7 @@ internal class SeenEdges(
         for ((talk, startMs) in starts) row(START, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, startMs)
         for ((talk, endMs) in ends) row(END, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, endMs)
         for (talk in scenes) row(SCENE, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs)
-        for (startMs in signed) row(SIGN, startMs)
+        for ((startMs, isSure) in signed) row(SIGN, startMs, if (isSure) 1L else 0L)
     }
 
     private fun StringBuilder.row(what: String, vararg times: Long) {
@@ -55,7 +55,7 @@ internal class SeenEdges(
             val starts = HashMap<RecapSegment.Talk, Long>()
             val ends = HashMap<RecapSegment.Talk, Long>()
             val scenes = HashSet<RecapSegment.Talk>()
-            val signed = ArrayList<Long>()
+            val signed = HashMap<Long, Boolean>()
             for (row in rows.drop(1)) {
                 val times = row.drop(1).map { it.toLongOrNull() ?: return null }
                 when {
@@ -63,7 +63,7 @@ internal class SeenEdges(
                     row[0] == START && times.size == 5 -> starts[talk(times)] = times[4]
                     row[0] == END && times.size == 5 -> ends[talk(times)] = times[4]
                     row[0] == SCENE && times.size == 4 -> scenes.add(talk(times))
-                    row[0] == SIGN && times.size == 1 -> signed.add(times[0])
+                    row[0] == SIGN && times.size in 1..2 -> signed[times[0]] = times.getOrNull(1) == 1L
                     else -> return null
                 }
             }

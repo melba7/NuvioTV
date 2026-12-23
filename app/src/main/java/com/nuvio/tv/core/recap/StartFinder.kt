@@ -80,6 +80,12 @@ internal class StartFinder(looks: List<PictureLook>) {
         }
     }
 
+    /** The first picture of the shot that a sign comes up with, when there is a sign and all pictures are known. */
+    fun startWithSign(): Long? = startWithSign(looks, cutsIn(looks))
+
+    private fun startWithSign(near: List<PictureLook>, cuts: List<Pair<Int, Float>>): Long? =
+        PreviewSign.firstWithOne(near, cuts.map { it.first })?.let { near[it].timeMs }
+
     /**
      * The first picture of a part that goes on until [untilMs] at least and can start in the pauses
      * [starts], or null when the pictures do not tell. [note] is told what was seen.
@@ -87,9 +93,9 @@ internal class StartFinder(looks: List<PictureLook>) {
     fun find(starts: List<RecapSegment.Start>, untilMs: Long, note: (String) -> Unit = {}): Long? {
         val near = near(starts) ?: return null
         val cuts = cutsIn(near)
-        PreviewSign.firstWithOne(near, cuts.map { it.first })?.let { first ->
-            note("a sign comes up with the shot at ${near[first].timeMs}")
-            return near[first].timeMs
+        startWithSign(near, cuts)?.let { startMs ->
+            note("a sign comes up with the shot at $startMs")
+            return startMs
         }
         val shots = shots(near, cuts, starts)
         val firstMs = near.first().timeMs
@@ -259,7 +265,7 @@ internal class StartFinder(looks: List<PictureLook>) {
         private const val BEHIND_MS = 2_000L
 
         /** Pictures that no other needs are not looked at; there can be a few of them in a row. */
-        private const val MAX_GAP_MS = 400L
+        const val MAX_GAP_MS = 400L
         private const val WORDS_SLACK_MS = 300L
         private const val FIRST_WORD_SLACK_MS = 800L
         private const val REFERENCE_EVERY_MS = 480L

@@ -350,15 +350,54 @@ class PartPlannerTest {
     }
 
     @Test
-    fun `signs are looked for where no preview is known to be near`() {
+    fun `signs are looked for where no preview is known, and before the first words of those that are`() {
         val part = preview(beforeEndMs = 600_000, firstWordMs = 606_000, lastWordMs = 630_000, nextMs = 644_000)
         val unsure = preview(beforeEndMs = 1_200_000, firstWordMs = 1_206_000, lastWordMs = 1_230_000, nextMs = 1_244_000, isCertain = false)
 
         assertEquals(
-            listOf(0L..part.startMs - 180_000, part.endMs + 180_000..Long.MAX_VALUE),
-            planner.stretchesWithoutParts(listOf(part, unsure)),
+            listOf(0L..part.startMs - 180_000, 566_000L..606_000L, part.endMs + 180_000..Long.MAX_VALUE),
+            planner.stretchesForSigns(listOf(part, unsure)),
         )
-        assertEquals(listOf(0L..Long.MAX_VALUE), planner.stretchesWithoutParts(emptyList()))
+        assertEquals(listOf(0L..Long.MAX_VALUE), planner.stretchesForSigns(emptyList()))
+    }
+
+    @Test
+    fun `one picture with a sign tells the start, and those around it make sure of it`() {
+        for (isLater in listOf(true, false)) {
+            val film = Film()
+            film.scene(until = 58_000)
+            film.shot(until = 61_000)
+            val start = film.shot(until = 61_550)
+            film.shot(until = 63_500)
+            film.scene(until = 92_300)
+            film.black(2_045)
+            film.scene(until = 130_000)
+            val seen = LookFilm()
+            seen.scene(untilMs = start, place = 1)
+            seen.sign(isLater)
+            seen.shot(untilMs = 61_550, place = 3, camera = 1)
+            seen.preview(untilMs = 92_300, place = 2)
+            val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+            val planner = PartPlanner()
+            val looks = PictureLooks()
+            fun startMs() = planner.plan(listOf(part), NOTHING, film.log, positionMs = 20_000, looks).single().startMs
+
+            assertEquals(listOf(StartFinder.stretchToSee(part.pauses!!)), planner.stretchesToSee(listOf(part)))
+            looks.add(seen, everythingIn = 0L..0L)
+            val told = startMs()
+            assertTrue("starts at $told, not $start", abs(told - start) < 2_500)
+            assertEquals(mapOf(told to false), planner.seen.signed)
+            val count = planner.seenCount
+            val around = planner.stretchesToSee(listOf(part)).single()
+            assertTrue("$around", start - 500 in around && start + 1_100 in around && around.last - around.first < 6_000)
+
+            looks.add(seen, everythingIn = around)
+            val sure = startMs()
+            assertTrue("starts at $sure, not $start", sure in start - 170..start)
+            assertTrue(planner.stretchesToSee(listOf(part)).isEmpty())
+            assertEquals(mapOf(sure to true), planner.seen.signed)
+            assertTrue(planner.seenCount > count)
+        }
     }
 
     /** A preview of half a minute, of which only a picture every two seconds has been looked at. Returns its start. */

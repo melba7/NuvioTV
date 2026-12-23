@@ -163,6 +163,9 @@ private suspend fun PlayerRuntimeController.noteSlowOpening() {
 /** Has the pictures looked at for as long as parts are searched for in this episode. */
 private suspend fun PlayerRuntimeController.watchPictures(key: String) {
     pictureWatch.mayDecode = { hasRenderedFirstFrame && !isStartHeld }
+    // Until the words are known, a preview can be anywhere.
+    pictureWatch.closely = emptyList()
+    pictureWatch.forSigns = listOf(0L..Long.MAX_VALUE)
     pictureWatch.isWanted = true
     try {
         awaitCancellation()
@@ -251,8 +254,8 @@ private suspend fun PlayerRuntimeController.planParts(
         val log = videoPictureLog
         val stretches = planner.stretchesToSee(found)
         if (stretches != pictureWatch.closely) pictureWatch.closely = stretches
-        val withoutParts = planner.stretchesWithoutParts(found)
-        if (withoutParts != pictureWatch.forSigns) pictureWatch.forSigns = withoutParts
+        val forSigns = planner.stretchesForSigns(found)
+        if (forSigns != pictureWatch.forSigns) pictureWatch.forSigns = forSigns
         val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
         val basis = listOf(planner, found, search, log, log.size, looks, looks?.count)
         if (basis != plannedWith) {
