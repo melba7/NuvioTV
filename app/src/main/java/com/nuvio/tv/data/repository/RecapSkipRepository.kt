@@ -74,6 +74,15 @@ class RecapSkipRepository @Inject constructor(
         }
     }
 
+    fun writePictureReport(season: Int, episode: Int, report: String) {
+        try {
+            val directory = context.getExternalFilesDir("recap-skip") ?: return
+            File(directory, "S${season}E$episode-pictures.txt").writeText(report)
+        } catch (_: Exception) {
+            // Only a help for checking; nothing depends on it.
+        }
+    }
+
     private class Candidate(val url: String, val headers: Map<String, String>)
 
     private suspend fun fetchSubtitleFile(showId: String, season: Int, episode: Int): List<RecapCue>? =
@@ -170,7 +179,7 @@ class RecapSkipRepository @Inject constructor(
     }
 
     private companion object {
-        const val MAX_REPORTS = 8
+        const val MAX_REPORTS = 16
         const val TAG = "RecapSkip"
         const val PUBLIC_INDEX = "https://opensubtitles-v3.strem.io"
         const val INDEX_TIMEOUT_MS = 10_000L

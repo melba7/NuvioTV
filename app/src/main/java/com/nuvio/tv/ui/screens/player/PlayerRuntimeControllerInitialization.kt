@@ -1044,6 +1044,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         inspectDolbyVisionRpu = DoviBridge.isInspectionAvailable(),
                         statsGeneration = dvStatsGeneration
                     ).let { autoSyncExtractorsFactory(it, url, headers) } // AutoSync hook
+                        .let { videoPictureExtractorsFactory(it) } // Recap skip hook
             configureBdavAutoSync() // AutoSync hook for Blu-ray clips
 
             setLoadingStatus(
@@ -1273,6 +1274,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         )
                         if (playbackState == Player.STATE_READY) {
                             mediaSourceFactory.unlockStartupPrefetch()
+                            noteAutomaticSkip("ready")
                         }
                         val playerDuration = duration
                         if (playerDuration > lastKnownDuration) { lastKnownDuration = playerDuration }
@@ -1541,6 +1543,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     override fun onRenderedFirstFrame() {
                         val isFirstFrame = !hasRenderedFirstFrame  // capture BEFORE flipping
                         hasRenderedFirstFrame = true
+                        noteAutomaticSkip("picture shown")
                         if (isFirstFrame) recordPlayedRelease()
                         tunneledFirstFrameAssumed = false
                         mediaSourceFactory.unlockStartupPrefetch()

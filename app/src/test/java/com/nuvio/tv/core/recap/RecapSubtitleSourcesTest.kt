@@ -1,7 +1,9 @@
 package com.nuvio.tv.core.recap
 
 import java.io.File
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -282,6 +284,7 @@ class RecapSubtitleSourcesTest {
             throw AssertionError("nothing to report without subtitles")
         }
 
+        notes.removeAll { !it.startsWith("own subtitles: ") }
         assertEquals(3, notes.size)
         assertTrue(notes[0], notes[0].startsWith("own subtitles: track ") && notes[0].endsWith("downloaded lines: 0"))
         assertTrue(notes[1], notes[1].startsWith("own subtitles: read ${sampleCues.size} lines"))
@@ -338,6 +341,46 @@ class RecapSubtitleSourcesTest {
         assertTrue("starts with the next preview", covers(firstWithResult.segments.first(), episode.previews[2]))
         assertTrue(updates.last().complete)
         assertEquals(episode.previews.size, updates.last().segments.size)
+    }
+
+    @Test
+    fun `only the first words are read while the player needs the connection`() = runBlocking {
+        val cues = longEpisode()
+        val bytes = RecapTestVideo.build(cues)
+        var checks = 0
+        var hasRoom = false
+        var readWithoutRoom = 0
+        val video = ByteRangeSource { start, length ->
+            if (!hasRoom) readWithoutRoom++
+            if (start >= bytes.size) null else bytes.copyOfRange(start.toInt(), minOf(bytes.size.toLong(), start + length).toInt())
+        }
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+
+        engine.run(
+            RecapSkipEngine.Request(
+                "tt0000001", 1, 5, video,
+                playbackFirst = PlaybackFirst { checks++; hasRoom = checks > 3; hasRoom },
+            )
+        ) { updates.add(it) }
+
+        val firstWords = cues.count { it.startMs < 5 * 60_000L }
+        assertTrue("$readWithoutRoom reads, $firstWords first lines", readWithoutRoom in firstWords..firstWords + 5)
+        assertTrue(cues.size > firstWords * 2)
+        assertTrue(updates.last().complete)
+        assertEquals(cues.size, updates.last().text.lineCount)
+    }
+
+    @Test
+    fun `reading goes on slowly when the player never has room`() = runBlocking {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val gate = PlaybackFirst(longestWaitMs = 500) { false }
+
+        withTimeoutOrNull(1_800) {
+            repeat(6) { launch { gate.await(); reads.incrementAndGet() } }
+        }
+
+        assertTrue("${reads.get()} reads let through", reads.get() in 1..3)
     }
 
     @Test

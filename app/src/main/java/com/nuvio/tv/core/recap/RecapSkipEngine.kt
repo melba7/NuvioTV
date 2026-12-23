@@ -49,7 +49,11 @@ class RecapSkipEngine(
         val positionMs: () -> Long = { 0L },
         /** Number of the subtitle track in the video that the viewer has on, if any. */
         val shownTrackNumber: () -> Long? = { null },
+        /** Holds back reading the video file while the player needs the connection. */
+        val playbackFirst: PlaybackFirst = PlaybackFirst { true },
         val options: RecapDetector.Options = RecapDetector.Options(),
+        /** Given the video's key pictures once the file's index has been read. */
+        val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
         /** Told where the words come from, or why there are none. For the log. */
         val note: (String) -> Unit = {},
     )
@@ -132,11 +136,17 @@ class RecapSkipEngine(
 
         val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
         val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
+        val startedAt = System.nanoTime()
+        fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
         val opened = async {
             reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
         }
 
         val matroska = opened.await()
+        if (matroska && reader != null) {
+            request.note("index read after ${sinceStartMs()} ms, ${reader.keyPictures.size} key pictures")
+            request.onKeyPictures(reader.keyPictures)
+        }
         val track = if (matroska && reader != null) {
             MatroskaSubtitleTextReader.chooseTrack(reader.tracks, shownTrackNumber = request.shownTrackNumber())
         } else null
@@ -224,11 +234,16 @@ class RecapSkipEngine(
                 .takeIf { it in MIN_RESUME_MS..lastStart } ?: 0L
             certainFromMs = resumeAt
             val stretches = stretches(resumeAt, lastStart + 1) + stretches(0L, resumeAt)
-            val startedAt = System.nanoTime()
             var failed = false
             for ((index, stretch) in stretches.withIndex()) {
                 val expected = track.startsMs().count { it in stretch }
-                val part = quietly { reader.readLines(track, stretch.first, stretch.last + 1, PARALLEL_READS) }.orEmpty()
+                val part = quietly {
+                    reader.readLines(track, stretch.first, stretch.last + 1, PARALLEL_READS) {
+                        // The words around the viewer are wanted at once, the rest can wait its turn.
+                        if (index > 0) request.playbackFirst.await()
+                    }
+                }.orEmpty()
+                request.note("read ${part.size} lines from ${stretch.first / 1000}s on, after ${sinceStartMs()} ms")
                 if (expected >= 8 && part.size * 2 < expected) {
                     request.note("own subtitles stopped at ${stretch.first / 1000}s: ${part.size} of $expected lines")
                     failed = true
@@ -246,8 +261,7 @@ class RecapSkipEngine(
                 publish()
             }
             request.note(
-                "own subtitles: read ${lines.size} lines from ${resumeAt / 1000}s on in " +
-                    "${(System.nanoTime() - startedAt) / 1_000_000_000} s"
+                "own subtitles: read ${lines.size} lines from ${resumeAt / 1000}s on in ${sinceStartMs() / 1000} s"
             )
             if (!failed && lines.size >= MIN_FILE_LINES) {
                 finish(RecapEpisodeText.from(lines))
@@ -316,7 +330,7 @@ class RecapSkipEngine(
         const val PREVIEW_REACH_MS = 20 * 60_000L
         const val READ_BEFORE_POSITION_MS = 60_000L
         const val MIN_RESUME_MS = 3 * 60_000L
-        const val PARALLEL_READS = 6
+        const val PARALLEL_READS = 8
         const val LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L
         const val OPENING_READ_MS = 150_000L

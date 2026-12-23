@@ -2,18 +2,24 @@ package com.nuvio.tv.ui.screens.player
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.extractor.ExtractorsFactory
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
+import com.nuvio.tv.core.recap.PlaybackFirst
 import com.nuvio.tv.core.recap.RecapSegment
 import com.nuvio.tv.core.recap.RecapSegmentKind
 import com.nuvio.tv.core.recap.RecapShowFormat
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.core.recap.VideoPictureLog
+import com.nuvio.tv.core.recap.VideoPictureReport
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.data.repository.segmentCategory
 import com.nuvio.tv.ui.screens.player.autosync.EmbeddedSubtitleTimelineLoader
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -51,6 +57,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
 
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
+    var keyPictures = emptyList<MatroskaSubtitleTextReader.KeyPicture>()
+    var parts = emptyList<RecapSegment>()
     val request = RecapSkipEngine.Request(
         showId = showId,
         season = season,
@@ -69,10 +77,13 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         durationMs = { _playbackTimeline.value.duration },
         positionMs = { pendingResumeProgress?.position?.takeIf { it > 0L } ?: _playbackTimeline.value.currentPosition },
         shownTrackNumber = { shownSubtitleTrackNumber() },
+        playbackFirst = PlaybackFirst { hasVideoInStore() },
+        onKeyPictures = { keyPictures = it },
         note = { Log.d(RECAP_SKIP_TAG, it) },
     )
     recapSkipJob = scope.launch {
         var foundText = false
+        launch { reportPictures(season, episode, { keyPictures }, { parts }) }
         try {
             recapSkipRepository.detect(request) { update ->
                 withContext(Dispatchers.Main.immediate) {
@@ -84,6 +95,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                             "complete=${update.complete} earlier=${update.earlierEpisodes} " +
                             update.segments.joinToString(" ") { it.forLog() }
                     )
+                    parts = update.segments
                     subtitleSkipIntervals = update.segments.map { it.toSkipInterval() }
                     recomputeMergedSkipIntervals()
                 }
@@ -94,6 +106,26 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         } catch (error: Throwable) {
             // Never let this feature disturb playback, not even when memory runs short.
             Log.w(RECAP_SKIP_TAG, "Detection stopped: ${error.javaClass.simpleName}")
+        }
+    }
+}
+
+/** Keeps a file with the picture sizes around the parts found, to check their edges by. */
+private suspend fun PlayerRuntimeController.reportPictures(
+    season: Int,
+    episode: Int,
+    keyPictures: () -> List<MatroskaSubtitleTextReader.KeyPicture>,
+    parts: () -> List<RecapSegment>,
+) {
+    var written = 0
+    while (true) {
+        delay(PICTURE_REPORT_EVERY_MS)
+        val log = videoPictureLog
+        val found = parts()
+        if (found.isEmpty() || log.size == written) continue
+        written = log.size
+        withContext(Dispatchers.IO) {
+            recapSkipRepository.writePictureReport(season, episode, VideoPictureReport.write(log, keyPictures(), found))
         }
     }
 }
@@ -180,10 +212,37 @@ internal fun PlayerRuntimeController.skipPartFoundFromSubtitles(positionMs: Long
     ) ?: return false
     Log.d(
         RECAP_SKIP_TAG,
-        "skipping ${part.type} at ${clock(positionMs)} to ${clock((part.endTime * 1000).toLong())}, " +
+        "skipping ${part.type} at $positionMs to ${(part.endTime * 1000).toLong()} ms, " +
+            "loaded until ${_playbackTimeline.value.bufferedPosition} ms, " +
             "subtitles ${shownSubtitle()}, delay ${state.subtitleDelayMs} ms"
     )
+    recapSkipAskedAtMs = SystemClock.elapsedRealtime()
     return skipInterval(part)
+}
+
+/** Logs how long an automatic skip takes until the video goes on. */
+internal fun PlayerRuntimeController.noteAutomaticSkip(what: String) {
+    val askedAtMs = recapSkipAskedAtMs
+    if (askedAtMs == 0L) return
+    val tookMs = SystemClock.elapsedRealtime() - askedAtMs
+    if (tookMs > SKIP_LOG_LIMIT_MS) recapSkipAskedAtMs = 0L
+    else Log.d(RECAP_SKIP_TAG, "skip: $what after $tookMs ms")
+}
+
+/** Wraps the player's [delegate] so the sizes of the pictures it loads are noted. */
+internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: ExtractorsFactory): ExtractorsFactory {
+    val log = VideoPictureLog()
+    videoPictureLog = log
+    if (!recapSkipEnabled || currentSeason == null || currentEpisode == null) return delegate
+    return VideoPictureExtractorsFactory(delegate, log)
+}
+
+/** True when the player has loaded enough of what comes next to share the connection. */
+private fun PlayerRuntimeController.hasVideoInStore(): Boolean {
+    if (!hasRenderedFirstFrame) return false
+    val timeline = _playbackTimeline.value
+    return timeline.bufferedPosition - timeline.currentPosition >= VIDEO_IN_STORE_MS ||
+        (timeline.duration > 0L && timeline.bufferedPosition >= timeline.duration - 1_000L)
 }
 
 /** The Matroska number of the subtitle track inside the video that is on screen. */
@@ -216,3 +275,6 @@ private fun RecapSegment.toSkipInterval(): SkipInterval = SkipInterval(
 
 private const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40
+private const val VIDEO_IN_STORE_MS = 10_000L
+private const val SKIP_LOG_LIMIT_MS = 15_000L
+private const val PICTURE_REPORT_EVERY_MS = 15_000L

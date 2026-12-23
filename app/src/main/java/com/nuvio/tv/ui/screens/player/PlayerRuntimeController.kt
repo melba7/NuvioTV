@@ -599,6 +599,10 @@ class PlayerRuntimeController(
     internal var recapSkipJob: Job? = null
     internal var recapSkipKey: String? = null
     internal val subtitleSkipGate = SubtitleSkipGate()
+    /** Sizes of the pictures of the stream being played, as far as it has been loaded. */
+    internal var videoPictureLog = com.nuvio.tv.core.recap.VideoPictureLog()
+    /** When the last automatic skip was asked for, until its first new picture is on screen. */
+    internal var recapSkipAskedAtMs: Long = 0L
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()
     internal var skipChaptersComputedForDuration: Long = 0L
     internal var skipIntroEnabled: Boolean = true

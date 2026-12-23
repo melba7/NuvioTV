@@ -41,10 +41,18 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
 
     internal class Entry(val timeMs: Long, val durationMs: Long, val clusterPosition: Long, val relativePosition: Long)
 
+    /** A place where the picture can be started from, and where in the file it is stored. */
+    class KeyPicture internal constructor(val timeMs: Long, val position: Long)
+
     private var segmentDataStart = 0L
     private var timestampScaleNs = 1_000_000L
     private var clusterHeaderGuess = -1
+    private var videoTrackNumber = -1L
     var tracks: List<Track> = emptyList()
+        private set
+
+    /** The key pictures of the video, known from the index alone, in time order. */
+    var keyPictures: List<KeyPicture> = emptyList()
         private set
     var requests = 0
         private set
@@ -166,6 +174,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                     }
                 }
             }
+            if (type == TRACK_TYPE_VIDEO && number >= 0 && videoTrackNumber < 0) videoTrackNumber = number
             if (type == TRACK_TYPE_SUBTITLE && number >= 0) {
                 out.add(Track(number, codec, languageIetf ?: language, name, forced, default, compression, stripped))
             }
@@ -175,6 +184,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
 
     private fun parseCues(bytes: ByteArray, tracks: List<Track>) {
         val byNumber = tracks.associateBy { it.number }
+        val pictures = ArrayList<KeyPicture>()
         val root = Ebml.element(bytes, 0) ?: return
         if (root.id != ID_CUES) return
         Ebml.children(bytes, root.dataStart, minOf(root.end, bytes.size.toLong()).toInt()) { point ->
@@ -198,8 +208,11 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                         ID_CUE_DURATION -> duration = Ebml.unsigned(bytes, part)
                     }
                 }
-                val track = byNumber[trackNumber] ?: return@children
                 if (cluster < 0) return@children
+                if (trackNumber == videoTrackNumber) {
+                    pictures.add(KeyPicture(ticksToMs(time), segmentDataStart + cluster + maxOf(relative, 0L)))
+                }
+                val track = byNumber[trackNumber] ?: return@children
                 track.entries.add(
                     Entry(
                         timeMs = ticksToMs(time),
@@ -211,19 +224,26 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             }
         }
         for (track in tracks) track.entries.sortBy { it.timeMs }
+        keyPictures = pictures.sortedBy { it.timeMs }
     }
 
     /**
      * Reads the words of the track's lines that start inside [fromMs, untilMs). Lines come back
-     * in time order; a line that cannot be read is left out.
+     * in time order; a line that cannot be read is left out. [beforeEach] can hold a read back.
      */
-    suspend fun readLines(track: Track, fromMs: Long, untilMs: Long, parallel: Int = 3): List<RecapCue> {
+    suspend fun readLines(
+        track: Track,
+        fromMs: Long,
+        untilMs: Long,
+        parallel: Int = 3,
+        beforeEach: suspend () -> Unit = {},
+    ): List<RecapCue> {
         if (!track.isText || track.compression == COMPRESSION_UNSUPPORTED) return emptyList()
         val wanted = track.entries.filter { it.timeMs in fromMs until untilMs && it.relativePosition >= 0 }
         if (wanted.isEmpty()) return emptyList()
-        val gate = Semaphore(parallel.coerceIn(1, 6))
+        val gate = Semaphore(parallel.coerceIn(1, 12))
         val cues = coroutineScope {
-            wanted.map { entry -> async { gate.withPermit { readLine(track, entry) } } }.awaitAll()
+            wanted.map { entry -> async { gate.withPermit { beforeEach(); readLine(track, entry) } } }.awaitAll()
         }
         return cues.filterNotNull()
     }
@@ -474,6 +494,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val ID_BLOCK_GROUP = 0xA0L
         private const val ID_BLOCK = 0xA1L
         private const val ID_BLOCK_DURATION = 0x9BL
+        private const val TRACK_TYPE_VIDEO = 1L
         private const val TRACK_TYPE_SUBTITLE = 17L
     }
 }

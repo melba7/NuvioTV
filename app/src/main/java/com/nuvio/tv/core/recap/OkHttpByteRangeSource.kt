@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -23,6 +24,14 @@ class OkHttpByteRangeSource(
     private val maxRequests: Int = DEFAULT_MAX_REQUESTS,
 ) : ByteRangeSource {
     private val client = client.newBuilder()
+        // A queue of its own: in the player's queue these reads would wait for the video, and the
+        // video for them.
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = MAX_AT_ONCE
+                maxRequestsPerHost = MAX_AT_ONCE
+            }
+        )
         .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
     private val requests = AtomicInteger()
@@ -133,6 +142,7 @@ class OkHttpByteRangeSource(
         const val DEFAULT_MAX_REQUESTS = 4_000
         const val MAX_FAILURES_IN_A_ROW = 6
         const val ATTEMPTS = 3
+        const val MAX_AT_ONCE = 10
         const val RETRY_DELAY_MS = 500L
         const val CALL_TIMEOUT_SECONDS = 12L
         val SKIPPED_HEADERS = listOf("Range", "Accept-Encoding", "Content-Length", "Host")
