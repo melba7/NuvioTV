@@ -94,6 +94,18 @@ class RecapSkipRepository @Inject constructor(
         }
     }
 
+    /** Adds what pictures look like, in numbers, to the file with the ones before. */
+    fun addLooks(season: Int, episode: Int, rows: String) {
+        try {
+            val directory = context.getExternalFilesDir("recap-skip") ?: return
+            val file = File(directory, "S${season}E$episode-looks.txt")
+            if (file.length() > MAX_LOOKS_BYTES) file.delete()
+            file.appendText(rows)
+        } catch (_: Exception) {
+            // Only a help for checking; nothing depends on it.
+        }
+    }
+
     private class Candidate(val url: String, val headers: Map<String, String>)
 
     private suspend fun fetchSubtitleFile(showId: String, season: Int, episode: Int): List<RecapCue>? =
@@ -201,6 +213,7 @@ class RecapSkipRepository @Inject constructor(
         const val MIN_USABLE_LINES = 100
         const val RECENT_FILES = 8
         const val RECENT_MISSES = 64
+        const val MAX_LOOKS_BYTES = 40L * 1024 * 1024
         const val MISS_MEMORY_MS = 10 * 60_000L
     }
 }

@@ -610,6 +610,8 @@ class PlayerRuntimeController(
     internal val seamlessCutCheck = SeamlessCutCheck()
     /** Sizes of the pictures of the stream being played, as far as it has been loaded. */
     internal var videoPictureLog = com.nuvio.tv.core.recap.VideoPictureLog()
+    /** Looks at the pictures while they are loaded, to see where a preview starts. */
+    internal val pictureWatch = PictureWatch { android.util.Log.d("RecapSkip", it) }
     /** When the last automatic skip was asked for, until its first new picture is on screen. */
     internal var recapSkipAskedAtMs: Long = 0L
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()

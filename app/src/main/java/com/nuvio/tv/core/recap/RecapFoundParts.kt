@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.recap
 
+import kotlin.math.roundToInt
+
 /**
  * What was found in the words of an episode. It is kept next to the words, so that the next time
  * the episode is played its parts are known before the first picture.
@@ -22,23 +24,38 @@ internal class RecapFoundParts(
             )) out.append('\t').append(time)
             out.append('\t').append(segment.matchedLines).append('\t').append(segment.judgedLines)
                 .append('\t').append(if (segment.isCertain) 1 else 0).append('\n')
+            for (start in segment.starts) {
+                out.append(START).append('\t').append(start.beforeEndMs).append('\t').append(start.firstWordMs)
+                    .append('\t').append((start.fit * FIT_SCALE).roundToInt()).append('\n')
+            }
         }
         return out.toString()
     }
 
     companion object {
         /** Goes up whenever the search finds other parts in the same words than before. */
-        private const val HEADER = "recap-parts-2"
+        private const val HEADER = "recap-parts-3"
+
+        /** A row of its own for every place the part before it can start at. */
+        private const val START = "start"
+        private const val FIT_SCALE = 100f
 
         fun decode(encoded: String): RecapFoundParts? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
             val head = rows.firstOrNull() ?: return null
             if (head.size != 3 || head[0] != HEADER) return null
-            val segments = rows.drop(1).map { row ->
-                val kind = RecapSegmentKind.entries.firstOrNull { it.name == row[0] } ?: return null
+            val segments = ArrayList<RecapSegment>()
+            for (row in rows.drop(1)) {
                 val numbers = row.drop(1).map { it.toLongOrNull() ?: return null }
+                if (row[0] == START) {
+                    if (numbers.size != 3 || segments.isEmpty()) return null
+                    val start = RecapSegment.Start(numbers[0], numbers[1], numbers[2] / FIT_SCALE)
+                    segments[segments.size - 1] = segments.last().let { it.copy(starts = it.starts + start) }
+                    continue
+                }
+                val kind = RecapSegmentKind.entries.firstOrNull { it.name == row[0] } ?: return null
                 if (numbers.size != 9) return null
-                RecapSegment(
+                segments += RecapSegment(
                     startMs = numbers[0],
                     endMs = numbers[1],
                     kind = kind,

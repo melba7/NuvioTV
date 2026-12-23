@@ -28,7 +28,17 @@ data class RecapSegment(
     val isCertain: Boolean = true,
     /** The talk around it. The exact cuts are somewhere in the pauses. */
     val talk: Talk? = null,
+    /** The pauses it can start in, when the words leave that open. */
+    val starts: List<Start> = emptyList(),
 ) {
+    /** The part can start in the pause from [beforeEndMs] to [firstWordMs]. */
+    data class Start(
+        val beforeEndMs: Long,
+        val firstWordMs: Long,
+        /** How well that fits the words, as a natural logarithm. */
+        val fit: Float,
+    )
+
     data class Talk(
         /** End of the last words before the segment, or 0. */
         val beforeEndMs: Long,

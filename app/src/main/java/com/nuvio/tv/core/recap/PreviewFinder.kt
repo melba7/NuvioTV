@@ -29,7 +29,19 @@ internal class PreviewFinder(
         this(lines, SaidAgain.find(lines, stream, vocabulary))
 
     /** Lines [first] to [last] are a preview; [matched] of the [judged] lines in it come again later. */
-    class Found(val first: Int, val last: Int, val gain: Float, val certain: Boolean, val matched: Int, val judged: Int)
+    class Found(
+        val first: Int,
+        val last: Int,
+        val gain: Float,
+        val certain: Boolean,
+        val matched: Int,
+        val judged: Int,
+        /** The lines it can start with, [first] among them, when others fit nearly as well. */
+        val starts: List<Start>,
+    )
+
+    /** A line a preview can start with, and how well that fits, as a natural logarithm. */
+    class Start(val line: Int, val fit: Float)
 
     /** The lines with talk in them; everything below counts in these. */
     private val spoken: IntArray = lines.indices.filter { lines[it].isSpoken }.toIntArray()
@@ -126,7 +138,20 @@ internal class PreviewFinder(
         certain = certain,
         matched = (stretch.first..stretch.last).count { evidence[it] > 0f },
         judged = stretch.last - stretch.first + 1,
+        starts = startsOf(stretch),
     )
+
+    private fun startsOf(stretch: Stretch): List<Start> {
+        val out = ArrayList<Start>()
+        for (first in stretch.last downTo 0) {
+            if (startOf(stretch) - lines[spoken[first]].startMs > OTHER_START_MS) break
+            follow(first) { last, gain ->
+                if (last == stretch.last) out.add(Start(spoken[first], gain + max(0f, shownAgain[first])))
+            }
+        }
+        val chosen = out.firstOrNull { it.line == spoken[stretch.first] }?.fit ?: return emptyList()
+        return out.filter { it.fit > chosen - OTHER_START_FIT }.sortedBy { it.line }
+    }
 
     /** Where a long stretch has no preview, the likeliest place for one, if there is a fair one. */
     private fun guesses(clear: List<Stretch>): List<Stretch> {
@@ -310,6 +335,10 @@ internal class PreviewFinder(
         const val FIRST_AFTER_MS = 480_000L
 
         const val MAX_LENGTH_MS = 100_000L
+
+        /** How much earlier another start may be, and how much worse it may fit. */
+        const val OTHER_START_MS = 40_000L
+        const val OTHER_START_FIT = 7f
 
         /** One in ten is longer than this, and few are much longer. */
         const val USUAL_LENGTH_MS = 40_000L

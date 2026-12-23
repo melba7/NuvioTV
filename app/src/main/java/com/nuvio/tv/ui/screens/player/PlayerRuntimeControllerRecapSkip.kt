@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
 import android.os.SystemClock
+import android.util.Base64
 import android.util.Log
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.LoadControl
@@ -27,6 +28,7 @@ import com.nuvio.tv.ui.screens.settings.MemoryBudget
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
@@ -73,6 +75,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val fileName = currentFilename
     val address = { openedLink?.takeIf { it.first == url }?.second }
     recapSkipJob = scope.launch {
+        launch { withoutDisturbing { watchPictures(key) } }
         launch { withoutDisturbing { reportPictures(season, episode, parts) } }
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts) } }
         launch { withoutDisturbing { followParts(parts) } }
@@ -136,6 +139,26 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     }
 }
 
+/** Has the pictures looked at for as long as parts are searched for in this episode. */
+private suspend fun PlayerRuntimeController.watchPictures(key: String) {
+    pictureWatch.mayDecode = { hasRenderedFirstFrame }
+    pictureWatch.isWanted = true
+    try {
+        awaitCancellation()
+    } finally {
+        if (recapSkipKey == null || recapSkipKey == key) pictureWatch.isWanted = false
+    }
+}
+
+/** The stretches in which previews start, as far as the words tell. */
+private fun List<RecapSegment>.stretchesWithStarts(): List<LongRange> = mapNotNull { part ->
+    val talk = part.talk
+    if (part.kind != RecapSegmentKind.PREVIEW || talk == null) return@mapNotNull null
+    val fromMs = minOf(part.starts.minOfOrNull { it.beforeEndMs } ?: talk.beforeEndMs, talk.firstWordMs - LEAST_BEFORE_START_MS)
+    val untilMs = maxOf(part.starts.maxOfOrNull { it.firstWordMs } ?: 0L, talk.firstWordMs)
+    maxOf(fromMs, talk.firstWordMs - MOST_BEFORE_START_MS) - AROUND_START_MS..untilMs + AROUND_START_MS
+}
+
 /** Runs a piece of this feature so that it can never stop playback, not even when memory runs short. */
 private suspend fun withoutDisturbing(block: suspend () -> Unit) {
     try {
@@ -183,6 +206,7 @@ private suspend fun PlayerRuntimeController.planParts(
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
+    var watchedFor: List<RecapSegment>? = null
     while (true) {
         withTimeoutOrNull(PLAN_EVERY_MS) { parts.changed.receive() }
         val search = parts.previewEndingAt ?: continue
@@ -193,6 +217,10 @@ private suspend fun PlayerRuntimeController.planParts(
         }
         val found = parts.found
         val log = videoPictureLog
+        if (found !== watchedFor) {
+            watchedFor = found
+            pictureWatch.closely = found.stretchesWithStarts()
+        }
         val basis = listOf(planner, found, search, log, log.size)
         if (basis != plannedWith) {
             plannedWith = basis
@@ -324,8 +352,14 @@ private fun PlayerRuntimeController.checkLastCut(positionMs: Long) {
 /** Keeps a file with the picture sizes around the parts found, to check their edges by. */
 private suspend fun PlayerRuntimeController.reportPictures(season: Int, episode: Int, parts: RecapParts) {
     var written = 0
+    val writtenLooks = HashSet<Long>()
     while (true) {
         delay(PICTURE_REPORT_EVERY_MS)
+        val looks = pictureWatch.looks.between(0L, Long.MAX_VALUE).filter { writtenLooks.add(it.timeMs) }
+        if (looks.isNotEmpty()) withContext(Dispatchers.IO) {
+            val rows = looks.joinToString("") { "${it.timeMs} ${Base64.encodeToString(it.fields, Base64.NO_WRAP)}\n" }
+            recapSkipRepository.addLooks(season, episode, rows)
+        }
         val log = videoPictureLog
         val found = parts.found
         val planned = parts.planned
@@ -469,7 +503,7 @@ internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: Ext
     val log = VideoPictureLog()
     videoPictureLog = log
     mediaSourceFactory.seamlessCuts = seamlessCuts.takeIf { mayHaveRecaps }
-    return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log) else delegate
+    return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log, pictureWatch) else delegate
 }
 
 /** Has the player load a whole part in time when one comes up, where [control] would stop earlier. */
@@ -518,6 +552,9 @@ internal const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40
 private const val VIDEO_IN_STORE_MS = 10_000L
 private const val PICTURE_REPORT_EVERY_MS = 15_000L
+private const val LEAST_BEFORE_START_MS = 10_000L
+private const val MOST_BEFORE_START_MS = 30_000L
+private const val AROUND_START_MS = 4_000L
 private const val MAX_ATTEMPTS = 4
 private const val RETRY_AFTER_MS = 20_000L
 private const val PLAN_EVERY_MS = 500L

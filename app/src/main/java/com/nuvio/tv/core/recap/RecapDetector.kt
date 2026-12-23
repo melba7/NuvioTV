@@ -3,6 +3,7 @@ package com.nuvio.tv.core.recap
 import com.nuvio.tv.core.recap.RecapEpisodeText.Line
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Finds the parts of an episode that only show other material, using nothing but subtitle text:
@@ -84,6 +85,10 @@ object RecapDetector {
             judgedLines = found.judged,
             isCertain = found.certain,
             talk = talk,
+            starts = found.starts.map {
+                // Rounded, so that it is still the same after it has been stored as text.
+                RecapSegment.Start(talkEndBefore(lines, it.line), lines[it.line].startMs, (it.fit * 100f).roundToInt() / 100f)
+            },
         )
     }
 
@@ -91,16 +96,17 @@ object RecapDetector {
     private fun end(talk: RecapSegment.Talk, tailMs: Long): Long =
         max(talk.lastWordMs, min(talk.lastWordMs + tailMs, talk.nextMs - LEAD_IN_MS))
 
+    /** End of the last words before line [first], or 0. */
+    private fun talkEndBefore(lines: List<Line>, first: Int): Long {
+        val before = (first - 1 downTo 0).firstOrNull { lines[it].isSpoken } ?: return 0L
+        return min(lines[before].endMs, lines[first].startMs)
+    }
+
     private fun talkAround(lines: List<Line>, first: Int, last: Int): RecapSegment.Talk {
-        var beforeEndMs = 0L
-        for (k in first - 1 downTo 0) if (lines[k].isSpoken) {
-            beforeEndMs = min(lines[k].endMs, lines[first].startMs)
-            break
-        }
         val next = (last + 1 until lines.size).firstOrNull { lines[it].isSpoken }
         val lastWordMs = lines[last].endMs
         return RecapSegment.Talk(
-            beforeEndMs = beforeEndMs,
+            beforeEndMs = talkEndBefore(lines, first),
             firstWordMs = lines[first].startMs,
             lastWordMs = lastWordMs,
             nextMs = if (next != null) max(lines[next].startMs, lastWordMs) else Long.MAX_VALUE,
