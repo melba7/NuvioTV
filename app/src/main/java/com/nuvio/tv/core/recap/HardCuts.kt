@@ -30,6 +30,10 @@ internal object HardCuts {
         }.map { Cut(pictures[it].timeMs, strengths[it]) }
     }
 
+    /** True when a new shot can start [within] these times, as far as the pictures there are in the [log]. */
+    fun isAnyIn(log: VideoPictureLog, within: LongRange): Boolean =
+        find(log.between(within.first - NEEDS_BEFORE_MS, within.last + NEEDS_AFTER_MS), within.first, within.last).isNotEmpty()
+
     private fun strengthAt(pictures: List<Picture>, i: Int, keysMarkCuts: Boolean): Float {
         val picture = pictures[i]
         if (picture.isKey) return if (keysMarkCuts && !isAtLongestGap(pictures, i)) KEY_STRENGTH else 0f

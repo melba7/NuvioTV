@@ -306,6 +306,78 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `a sign tells of a preview that the words miss`() {
+        val start = signedPreview()
+
+        val planned = plan(emptyList()).single()
+
+        assertTrue("starts at ${planned.startMs}, not $start", planned.startMs in start - 170..start)
+        assertTrue(planned.canBeLeftOut)
+        assertTrue(planned.endsInBlack)
+        // Known the next time, before anything is loaded.
+        val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
+        planner = PartPlanner(seenBefore = SeenEdges.decode(planner.seen.encode(video), video))
+        assertEquals(listOf(planned.copy(canBeLeftOut = false)), planner.plan(emptyList(), NOTHING, VideoPictureLog(), positionMs = 0))
+    }
+
+    @Test
+    fun `a sign tells where a preview starts whose first words the search has missed`() {
+        val start = signedPreview()
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+
+        val planned = plan(listOf(part)).single()
+
+        assertTrue("starts at ${planned.startMs}, not $start", planned.startMs in start - 170..start)
+        assertTrue(planned.endsInBlack)
+    }
+
+    @Test
+    fun `a sign is nothing to skip by as long as no black screen follows`() {
+        film.scene(until = 58_000)
+        film.shot(until = 60_000)
+        film.scene(until = 260_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 60_000, place = 1)
+        seen.sign(isLater = true)
+        seen.preview(untilMs = 92_300, place = 2)
+        looks.add(seen, everythingIn = 0L..0L)
+
+        assertTrue(plan(emptyList()).isEmpty())
+        assertEquals(1, planner.seen.signed.size)
+        film.black(2_045)
+        film.scene(until = 280_000)
+        assertTrue(plan(emptyList(), positionMs = 200_000).isEmpty())
+    }
+
+    @Test
+    fun `signs are looked for where no preview is known to be near`() {
+        val part = preview(beforeEndMs = 600_000, firstWordMs = 606_000, lastWordMs = 630_000, nextMs = 644_000)
+        val unsure = preview(beforeEndMs = 1_200_000, firstWordMs = 1_206_000, lastWordMs = 1_230_000, nextMs = 1_244_000, isCertain = false)
+
+        assertEquals(
+            listOf(0L..part.startMs - 180_000, part.endMs + 180_000..Long.MAX_VALUE),
+            planner.stretchesWithoutParts(listOf(part, unsure)),
+        )
+        assertEquals(listOf(0L..Long.MAX_VALUE), planner.stretchesWithoutParts(emptyList()))
+    }
+
+    /** A preview of half a minute, of which only a picture every two seconds has been looked at. Returns its start. */
+    private fun signedPreview(): Long {
+        film.scene(until = 58_000)
+        film.shot(until = 61_000)
+        val start = film.shot(until = 63_500)
+        film.scene(until = 92_300)
+        film.black(2_045)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = start, place = 1)
+        seen.sign(isLater = true)
+        seen.preview(untilMs = 92_300, place = 2)
+        looks.add(seen, everythingIn = 0L..0L)
+        return start
+    }
+
+    @Test
     fun `a preview that was found in part is made whole`() {
         film.scene(until = 92_300)
         film.black(2_045)

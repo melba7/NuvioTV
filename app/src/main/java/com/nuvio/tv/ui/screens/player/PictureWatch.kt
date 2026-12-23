@@ -26,7 +26,9 @@ import java.io.ByteArrayOutputStream
  * It takes copies of what the player loads, and a second decoder, which runs on the processor and
  * not in the TV's video chip, turns them into [looks]. One picture every two seconds or so is
  * enough to know a place again. Only [closely] around the starts it takes all of them that others
- * need to be decoded. The rest cannot be told apart from those in the video either.
+ * need to be decoded. The rest cannot be told apart from those in the video either. Elsewhere there
+ * can be a preview that nobody knows of. Its sign shows for less than those two seconds, so [forSigns]
+ * it takes a few more where a new shot starts shortly before.
  *
  * Nothing depends on it: without a decoder, or when it is too slow, there are just no looks.
  */
@@ -40,6 +42,14 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     var closely: List<LongRange> = emptyList()
 
+    /** Where no sign of a preview may be missed, in milliseconds. */
+    @Volatile
+    var forSigns: List<LongRange> = emptyList()
+
+    /** Tells whether a new shot can start between two times, as far as has been loaded. */
+    @Volatile
+    var hasCutIn: (LongRange) -> Boolean = { true }
+
     /** True while there is somebody who wants to know. Nothing is copied otherwise. */
     @Volatile
     var isWanted = false
@@ -51,14 +61,29 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     private class Stored(val timeMs: Long, val bytes: ByteArray)
 
     /** Pictures that can be decoded one after the other; the first one is a key picture. */
-    private class Group(val format: Format, val setUp: ByteArray, val looks: PictureLooks) {
+    private class Group(
+        val format: Format,
+        val setUp: ByteArray,
+        val looks: PictureLooks,
+        /** All its pictures are wanted, and not just those in which there can be a sign. */
+        val isClose: Boolean,
+        /** Its key picture came before its time, which is so at the beginning of a shot. */
+        val isEarly: Boolean,
+    ) {
         val pictures = ArrayList<Stored>()
         var bytes = 0
+
+        fun keepOnlyKeyPicture() {
+            pictures.subList(1, pictures.size).clear()
+            bytes = pictures[0].bytes.size
+        }
     }
 
     private val waiting = ArrayDeque<Group>()
     private var waitingBytes = 0
     private var worker: Thread? = null
+
+    private var failures = 0
 
     @Volatile
     private var isBroken = false
@@ -74,8 +99,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     private var setUp = ByteArray(0)
     private var group: Group? = null
 
-    /** Up to where every picture of the [group] is wanted, or [NONE] when its first one is enough. */
-    private var closeUntilMs = NONE
+    /** The pictures of the [group] are wanted up to the first one behind this, or [NONE] when the key picture is enough. */
+    private var takeUntilMs = NONE
     private var keyMs = NONE
     private var longestGroupMs = 0L
     private var use = PictureUse(isHevc = false)
@@ -117,11 +142,18 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         val format = format ?: return
         if (isKey) {
             handOver()
+            val isEarly = keyMs != NONE && timeMs - keyMs < longestGroupMs * 9 / 10
             if (keyMs != NONE) longestGroupMs = maxOf(longestGroupMs, timeMs - keyMs)
             keyMs = timeMs
             val untilMs = timeMs + longestGroupMs.coerceIn(SHORTEST_GROUP_MS, LONGEST_GROUP_MS)
-            closeUntilMs = closely.filter { it.first <= untilMs && it.last >= timeMs }.maxOfOrNull { it.last } ?: NONE
-            group = Group(format, setUp, looks)
+            val closeUntilMs = closely.filter { it.first <= untilMs && it.last >= timeMs }.maxOfOrNull { it.last }
+            takeUntilMs = when {
+                // Some pictures shown shortly before the end are stored behind later ones.
+                closeUntilMs != null -> closeUntilMs + REORDERED_MS
+                longestGroupMs in 1..SHORTEST_GROUP_MS && forSigns.any { timeMs in it } -> timeMs + SIGN_BEHIND_KEY_MS
+                else -> NONE
+            }
+            group = Group(format, setUp, looks, isClose = closeUntilMs != null, isEarly)
         }
         val group = group ?: return
         if (!isKey && !use.isNeededByOthers(data, offset, length)) return
@@ -130,20 +162,22 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             group.pictures.add(Stored(timeMs, data.copyOfRange(offset, offset + length)))
             group.bytes += length
         }
-        // The rest is not wanted. Some pictures shown shortly before the end are stored behind later ones.
-        if (!fits || closeUntilMs == NONE || timeMs > closeUntilMs + REORDERED_MS) handOver()
+        if (!fits || timeMs > takeUntilMs) handOver()
     }
 
     private fun handOver() {
         val complete = group ?: return
         group = null
         if (complete.pictures.isEmpty()) return
+        // The key picture shows the sign, unless the preview began right before or behind it.
+        if (!complete.isClose && complete.pictures.size > 1 && !complete.isEarly && !hasCutIn(aroundKey(complete))) {
+            complete.keepOnlyKeyPicture()
+        }
         synchronized(waiting) {
             if (isBroken) return
             if (waitingBytes + complete.bytes > MAX_WAITING_BYTES) {
-                // The key picture alone is better than nothing.
-                complete.pictures.subList(1, complete.pictures.size).clear()
-                complete.bytes = complete.pictures[0].bytes.size
+                // Better than nothing.
+                complete.keepOnlyKeyPicture()
                 if (waitingBytes + complete.bytes > MAX_WAITING_BYTES + MAX_GROUP_BYTES) return
             }
             waiting.addLast(complete)
@@ -152,12 +186,15 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         }
     }
 
+    private fun aroundKey(group: Group): LongRange =
+        group.pictures[0].timeMs.let { it - SIGN_COMPLETE_MS..it + CUT_BEHIND_KEY_MS }
+
     /**
-     * Single pictures take next to no time. Of the others the last ones say the most: the closer to its
-     * first word, the likelier a preview starts there.
+     * Single pictures take next to no time. Of the ones around a start the last ones say the most: the
+     * closer to its first word, the likelier a preview starts there. Those for signs can wait.
      */
     private fun next(): Group? = synchronized(waiting) {
-        val group = waiting.firstOrNull { it.pictures.size == 1 } ?: waiting.lastOrNull() ?: return null
+        val group = waiting.firstOrNull { it.pictures.size == 1 } ?: waiting.lastOrNull { it.isClose } ?: waiting.firstOrNull() ?: return null
         waiting.remove(group)
         waitingBytes -= group.bytes
         group
@@ -205,9 +242,10 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
                 idleSinceMs = SystemClock.elapsedRealtime()
             }
         } catch (error: Throwable) {
-            note("looks: given up, ${error.javaClass.simpleName} ${error.message}")
             synchronized(waiting) {
-                isBroken = true
+                // The TV can have been busy with something else.
+                isBroken = ++failures >= MOST_FAILURES
+                note("looks: ${if (isBroken) "given up" else "starting over"}, ${error.javaClass.simpleName} ${error.message}")
                 waiting.clear()
                 waitingBytes = 0
                 worker = null
@@ -228,6 +266,15 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val SHORTEST_GROUP_MS = 2_500L
         const val LONGEST_GROUP_MS = 12_000L
         const val REORDERED_MS = 1_000L
+
+        /**
+         * A sign can be told from 0.58 to 1.92 seconds after the first picture of a preview, and key
+         * pictures are 2 seconds apart. The sizes of the pictures show a cut up to 0.13 seconds late.
+         */
+        const val SIGN_COMPLETE_MS = 600L
+        const val CUT_BEHIND_KEY_MS = 250L
+        const val SIGN_BEHIND_KEY_MS = 650L
+        const val MOST_FAILURES = 3
         const val MAX_GROUP_BYTES = 12 * 1024 * 1024
         const val MAX_WAITING_BYTES = 32 * 1024 * 1024
         const val LOOK_EVERY_MS = 100L

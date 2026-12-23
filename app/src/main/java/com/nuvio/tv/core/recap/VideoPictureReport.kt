@@ -74,6 +74,9 @@ internal object VideoPictureReport {
             }
             i = end + 1
         }
+        for (blink in BlackScreens.findBlinks(all, 0L, Long.MAX_VALUE)) {
+            out.append("blink ").append(clock(blink.fromMs)).append('-').append(clock(blink.untilMs)).append('\n')
+        }
         out.append('\n')
     }
 

@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.extractor.ExtractorsFactory
+import com.nuvio.tv.core.recap.HardCuts
 import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.PartPlanner
@@ -238,7 +239,9 @@ private suspend fun PlayerRuntimeController.planParts(
     var plannedWith: List<Any?> = emptyList()
     while (true) {
         withTimeoutOrNull(PLAN_EVERY_MS) { parts.changed.receive() }
-        val search = parts.previewEndingAt ?: continue
+        // Without any words, the pictures still tell of the previews that begin with a sign.
+        val search = parts.previewEndingAt ?: if (parts.isOpeningKnown) NO_WORDS else continue
+        seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
             planner = PartPlanner(previewsEndInBlack, seenBefore, note)
@@ -248,8 +251,8 @@ private suspend fun PlayerRuntimeController.planParts(
         val log = videoPictureLog
         val stretches = planner.stretchesToSee(found)
         if (stretches != pictureWatch.closely) pictureWatch.closely = stretches
-        // An episode whose starts have all been seen before needs no second decoder.
-        pictureWatch.isWanted = stretches.isNotEmpty() || found.isEmpty()
+        val withoutParts = planner.stretchesWithoutParts(found)
+        if (withoutParts != pictureWatch.forSigns) pictureWatch.forSigns = withoutParts
         val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
         val basis = listOf(planner, found, search, log, log.size, looks, looks?.count)
         if (basis != plannedWith) {
@@ -639,6 +642,7 @@ private val PlayerRuntimeController.mayHaveRecaps: Boolean
 internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: ExtractorsFactory): ExtractorsFactory {
     val log = VideoPictureLog()
     videoPictureLog = log
+    pictureWatch.hasCutIn = { HardCuts.isAnyIn(log, it) }
     picturesOf = currentStreamUrl
     mediaSourceFactory.seamlessCuts = seamlessCuts.takeIf { mayHaveRecaps }
     return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log, pictureWatch) else delegate
@@ -685,6 +689,8 @@ private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
     },
     provider = RECAP_SKIP_PROVIDER,
 )
+
+private val NO_WORDS: (blackMs: Long) -> RecapSegment? = { null }
 
 internal const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40

@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.recap
 
+import kotlin.math.max
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -13,10 +14,18 @@ internal class LookFilm {
         val untilMs: Long,
         val opensInMs: Int,
         val column: Int,
-        val brightness: List<Int>,
+        /** Each row is for one time in ms since the first picture. In between it changes evenly. */
+        val brightness: Map<Int, List<Int>>,
         val blue: List<Int>,
         val red: List<Int>,
-    )
+    ) {
+        fun brightnessAt(ageMs: Long): List<Int> {
+            val before = brightness.entries.lastOrNull { it.key <= ageMs } ?: brightness.entries.first()
+            val after = brightness.entries.firstOrNull { it.key > ageMs } ?: return before.value
+            val share = ((ageMs - before.key).toFloat() / max(1, after.key - before.key)).coerceIn(0f, 1f)
+            return before.value.zip(after.value) { a, b -> (a + (b - a) * share).toInt() }
+        }
+    }
 
     val shots = ArrayList<Shot>()
     private val signs = ArrayList<Sign>()
@@ -31,10 +40,18 @@ internal class LookFilm {
         if (flickers) flickerMs = fromMs + 800
         val pale = if (isPale) 20 else 0
         signs += if (isLater) {
-            val brightness = listOf(100, 175, 182, 189, 193, 187, 203, 194, 185, 95)
+            // It gets darker from the left to the right.
+            val brightness = mapOf(
+                625 to listOf(100, 179, 188, 195, 201, 197, 208, 197, 186, 95),
+                1_000 to listOf(100, 176, 184, 192, 197, 193, 207, 197, 186, 95),
+                1_250 to listOf(100, 174, 181, 189, 193, 187, 204, 197, 186, 95),
+                1_500 to listOf(100, 173, 179, 186, 190, 181, 200, 194, 185, 95),
+                1_750 to listOf(100, 173, 179, 184, 187, 177, 196, 188, 182, 95),
+                2_000 to listOf(100, 173, 179, 183, 185, 173, 193, 181, 173, 95),
+            )
             Sign(fromMs, fromMs + 2_100, opensInMs = 650, column = 2, brightness, listOf(101, 98, 94, 81, 100).map { it + pale }, listOf(150, 151, 151, 152, 140))
         } else {
-            val brightness = listOf(158, 164, 164, 169, 151, 167, 146, 139)
+            val brightness = mapOf(0 to listOf(158, 164, 164, 169, 151, 167, 146, 139))
             Sign(fromMs, fromMs + 3_400, opensInMs = 400, column = 4, brightness, listOf(79, 78, 78, 69).map { it + pale }, listOf(165, 166, 166, 176))
         }
     }
@@ -90,9 +107,10 @@ internal class LookFilm {
         }
         for (sign in signs) if (timeMs in sign.fromMs until sign.untilMs) {
             val opened = (timeMs - sign.fromMs).toFloat() / sign.opensInMs
-            for (i in sign.brightness.indices) if (i < opened * sign.brightness.size) for (row in 14..15) {
+            val brightness = sign.brightnessAt(timeMs - sign.fromMs)
+            for (i in brightness.indices) if (i < opened * brightness.size) for (row in 14..15) {
                 val brighter = if (timeMs in flickerMs..flickerMs + 100) 15 else 0
-                fields[row * PictureLook.COLUMNS + sign.column + i] = (sign.brightness[i] + brighter + noise.nextInt(-2, 3)).toByte()
+                fields[row * PictureLook.COLUMNS + sign.column + i] = (brightness[i] + brighter + noise.nextInt(-2, 3)).toByte()
             }
             for (i in sign.blue.indices) if (i < opened * sign.blue.size) {
                 val at = PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2 + sign.column / 2 + i

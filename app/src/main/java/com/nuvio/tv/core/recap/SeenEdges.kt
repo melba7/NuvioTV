@@ -12,6 +12,8 @@ internal class SeenEdges(
     val scenes: Set<RecapSegment.Talk>,
     /** Where parts end that do not end in black. */
     val ends: Map<RecapSegment.Talk, Long> = emptyMap(),
+    /** Where previews start by their sign. */
+    val signed: Collection<Long> = emptyList(),
 ) {
     /** [video] is the one the pictures are of. */
     fun encode(video: RecapVideoMark): String = buildString {
@@ -20,6 +22,7 @@ internal class SeenEdges(
         for ((talk, startMs) in starts) row(START, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, startMs)
         for ((talk, endMs) in ends) row(END, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs, endMs)
         for (talk in scenes) row(SCENE, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs)
+        for (startMs in signed) row(SIGN, startMs)
     }
 
     private fun StringBuilder.row(what: String, vararg times: Long) {
@@ -38,6 +41,7 @@ internal class SeenEdges(
         private const val START = "start"
         private const val END = "end"
         private const val SCENE = "scene"
+        private const val SIGN = "sign"
 
         /**
          * Null when [encoded] is not about [video]. A file of the same length that goes by another
@@ -51,6 +55,7 @@ internal class SeenEdges(
             val starts = HashMap<RecapSegment.Talk, Long>()
             val ends = HashMap<RecapSegment.Talk, Long>()
             val scenes = HashSet<RecapSegment.Talk>()
+            val signed = ArrayList<Long>()
             for (row in rows.drop(1)) {
                 val times = row.drop(1).map { it.toLongOrNull() ?: return null }
                 when {
@@ -58,11 +63,12 @@ internal class SeenEdges(
                     row[0] == START && times.size == 5 -> starts[talk(times)] = times[4]
                     row[0] == END && times.size == 5 -> ends[talk(times)] = times[4]
                     row[0] == SCENE && times.size == 4 -> scenes.add(talk(times))
+                    row[0] == SIGN && times.size == 1 -> signed.add(times[0])
                     else -> return null
                 }
             }
             if (head[0] != HEADER) starts.clear()
-            return SeenEdges(blacks, starts, scenes, ends)
+            return SeenEdges(blacks, starts, scenes, ends, signed)
         }
 
         private fun talk(times: List<Long>) = RecapSegment.Talk(times[0], times[1], times[2], times[3])

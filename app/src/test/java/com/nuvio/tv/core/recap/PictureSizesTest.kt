@@ -74,6 +74,15 @@ class PictureSizesTest {
         assertEquals(1, planner.seenCount)
     }
 
+    @Test
+    fun `tells whether a new shot can start within a moment`() {
+        val log = log(TITLE_CARD, fromMs = 140_140)
+        assertTrue(HardCuts.isAnyIn(log, 146_300L..147_150L))
+        // The title card stands still.
+        assertFalse(HardCuts.isAnyIn(log, 145_200L..146_050L))
+        assertFalse(HardCuts.isAnyIn(VideoPictureLog(), 146_300L..147_150L))
+    }
+
     private fun assertEquals(expectedMs: Long, actualMs: Long, slackMs: Long) =
         assertTrue("ends at $actualMs, not $expectedMs", actualMs in expectedMs - slackMs..expectedMs + slackMs)
 
