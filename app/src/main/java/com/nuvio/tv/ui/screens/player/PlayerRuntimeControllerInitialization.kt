@@ -1261,6 +1261,9 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
                         if (isReleasingPlayer) return
+                        // The length is known some time before the first picture. With it, so are the
+                        // parts of an episode that was saved under another file name.
+                        if (duration > 0L) updatePlaybackTimeline(duration = duration)
                         if (pendingResumeProgress?.isPercentOnlyResume() == true && duration > 0L) {
                             tryApplyPendingResumeProgress(this@apply)
                         }

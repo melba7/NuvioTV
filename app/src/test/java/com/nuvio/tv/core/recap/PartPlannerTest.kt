@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -227,7 +228,7 @@ class PartPlannerTest {
         assertEquals(seenBefore.map { it.copy(canBeLeftOut = false) }, planned)
         assertEquals(kept.lines().toSet(), planner.seen.encode(video).lines().toSet())
         assertNull(SeenEdges.decode(kept, video.copy(lengthMs = 4_020_000)))
-        assertNull(SeenEdges.decode(kept, video.copy(nameHash = 1)))
+        assertNotNull(SeenEdges.decode(kept, video.copy(nameHash = 1)))
     }
 
     @Test

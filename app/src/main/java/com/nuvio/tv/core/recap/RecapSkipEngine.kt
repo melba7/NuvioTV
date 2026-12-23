@@ -295,7 +295,14 @@ class RecapSkipEngine(
             waitUntil(PLAYER_PATIENCE_MS) { savedOf.hasLength(request.durationMs()) || request.isOnScreen() }
             waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
             if (savedOf.hasLength(request.durationMs())) {
-                if (!hasSameName) emitFoundBefore()
+                if (!hasSameName) {
+                    emitFoundBefore()
+                    // From now on this file is known by its name, before the player has its length.
+                    val named = savedOf.copy(nameHash = RecapVideoMark.hashOf(request.fileName))
+                    if (named.nameHash != 0) withContext(Dispatchers.IO) {
+                        store.save(request.showId, request.season, request.episode, saved.of(named))
+                    }
+                }
                 seenOfThis = seenBefore
                 return@coroutineScope useSaved(saved)
             }

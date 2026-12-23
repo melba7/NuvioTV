@@ -36,11 +36,14 @@ internal class SeenEdges(
         private const val END = "end"
         private const val SCENE = "scene"
 
-        /** Null when [encoded] is not about [video]. */
+        /**
+         * Null when [encoded] is not about [video]. A file of the same length that goes by another
+         * name shows the same pictures at the same times.
+         */
         fun decode(encoded: String, video: RecapVideoMark): SeenEdges? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
             val head = rows.firstOrNull()?.takeIf { it.size == 3 && it[0] == HEADER } ?: return null
-            if (head[2].toIntOrNull() != video.nameHash || !video.hasLength(head[1].toLongOrNull() ?: return null)) return null
+            if (!video.hasLength(head[1].toLongOrNull() ?: return null)) return null
             val blacks = ArrayList<BlackScreen>()
             val starts = HashMap<RecapSegment.Talk, Long>()
             val ends = HashMap<RecapSegment.Talk, Long>()

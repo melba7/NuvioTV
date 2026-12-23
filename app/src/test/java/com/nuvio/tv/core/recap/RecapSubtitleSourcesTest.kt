@@ -590,13 +590,13 @@ class RecapSubtitleSourcesTest {
         engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "Show.S01E05.mkv")) {}
 
         val sameMs = RecapTestVideo.lengthMs(episode.cues)
-        for (lengthMs in listOf(sameMs, sameMs + 1_000)) {
+        for ((fileName, lengthMs) in listOf("Second.mkv" to sameMs, "Third.mkv" to sameMs + 1_000)) {
             val reads = IntArray(1)
             var looks = 0
             val updates = ArrayList<RecapSkipEngine.Update>()
             engine.run(
                 RecapSkipEngine.Request(
-                    "tt0000001", 1, 5, source(video, reads), fileName = "Other.mkv",
+                    "tt0000001", 1, 5, source(video, reads), fileName = fileName,
                     durationMs = { if (++looks > 3) lengthMs else 0L },
                 )
             ) { updates.add(it) }
@@ -607,6 +607,38 @@ class RecapSubtitleSourcesTest {
             assertEquals(RecapSkipEngine.TextSource.SAVED, updates.last().source)
             assertEquals(episode.previews.size, updates.first().segments.size)
         }
+    }
+
+    @Test
+    fun `another file of the same length is known by its name the second time`() = runBlocking {
+        val episode = episodeWithPreviews()
+        val video = RecapTestVideo.build(episode.cues)
+        val lengthMs = RecapTestVideo.lengthMs(episode.cues)
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store) { _, _, _ -> null }
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "First.mkv")) {}
+        val seen = SeenEdges(listOf(BlackScreen(100_000, 102_000)), emptyMap(), emptySet())
+        store.saveSeen("tt0000001", 1, 5, RecapVideoMark(lengthMs, RecapVideoMark.hashOf("First.mkv")), seen)
+
+        val looksBeforeTold = List(2) {
+            var looks = 0
+            var before = -1
+            engine.run(
+                RecapSkipEngine.Request(
+                    "tt0000001", 1, 5, source(video), fileName = "Second.mkv",
+                    durationMs = { if (++looks > 3) lengthMs else 0L },
+                )
+            ) { update ->
+                if (before < 0) before = looks
+                assertEquals(episode.previews.size, update.segments.size)
+                // What the pictures of the first file showed goes for this one too.
+                assertEquals(100_000L, update.seenBefore?.blacks?.single()?.fromMs)
+            }
+            before
+        }
+
+        assertTrue("after ${looksBeforeTold[0]} looks", looksBeforeTold[0] > 3)
+        assertEquals(0, looksBeforeTold[1])
     }
 
     @Test
