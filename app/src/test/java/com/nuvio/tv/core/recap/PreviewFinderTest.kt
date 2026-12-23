@@ -40,6 +40,18 @@ class PreviewFinderTest {
         for (preview in previews) assertEquals(preview, finder.endingAt(preview.second + 5_000)?.toTimes())
     }
 
+    @Test
+    fun `what looks like a preview in the first minutes has to be confirmed`() {
+        val sooner = 400_000L
+        val left = lines.indices.filter { lines[it].startMs > sooner }
+        val finder = PreviewFinder(
+            left.map { lines[it].run { Line(startMs - sooner, endMs - sooner, words, kind) } },
+            left.map { saidAgain[it]?.run { SaidAgain(information, score, copyMs - sooner, goesOn, sameStory) } },
+        )
+
+        assertEquals(previews.map { it.first - sooner > 480_000L }, finder.find().map { it.certain })
+    }
+
     private fun PreviewFinder.Found.toTimes() = lines[first].startMs to lines[last].endMs
 
     private fun add(row: List<Int>) {

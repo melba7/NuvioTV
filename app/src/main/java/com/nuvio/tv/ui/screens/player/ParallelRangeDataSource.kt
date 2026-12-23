@@ -56,6 +56,9 @@ internal class ParallelRangeDataSource(
         private const val IN_FLIGHT_WAIT_CAP_MS = 3_000L
         private const val IN_FLIGHT_POLL_MS = 2L
 
+        // More than this is not there sooner than the answer to a new request.
+        private const val WORTH_WAITING_FOR_BYTES = 1L * 1024L * 1024L
+
         private const val HEDGE_MIN_OPEN_MS = 1_500L
         private const val HEDGE_WINDOW_MS = 2_000L
         private const val HEDGE_STALL_RATE_BPS = 256L * 1024L
@@ -665,8 +668,7 @@ internal class ParallelRangeDataSource(
                 pendingContinuationOpen = false
             } else {
 
-                pendingContinuationOpen = allowContinuationReopen &&
-                    attachedSession.futures[position / chunkSize] == null
+                pendingContinuationOpen = allowContinuationReopen && !isAtHand(attachedSession)
             }
             Log.d(
                 TAG,
@@ -949,6 +951,20 @@ internal class ParallelRangeDataSource(
         return readSize
     }
 
+    /**
+     * False when nothing at [position] is loaded, nor about to be. After a jump far into a chunk that is
+     * still on its way, a request of its own brings the picture there long before that chunk does.
+     */
+    private fun isAtHand(activeSession: ChunkSession): Boolean {
+        val chunkIndex = position / chunkSize
+        val future = activeSession.futures[chunkIndex] ?: return false
+        if (future.isDone) return true
+        // Native memory is only filled from whole chunks.
+        val neededBytes = if (useNativeMemory) minOf(chunkSize, totalFileLength - chunkIndex * chunkSize) else position % chunkSize
+        val loadedBytes = activeSession.inFlight[chunkIndex]?.watermark ?: 0
+        return neededBytes - loadedBytes <= WORTH_WAITING_FOR_BYTES
+    }
+
     private fun materialisePendingContinuation() {
         pendingContinuationOpen = false
         if (bytesRemaining <= 0L) return
@@ -975,7 +991,10 @@ internal class ParallelRangeDataSource(
         continuationSource = source
         continuationEndPositionExclusive = end
 
-        activeSession.noteRead(position / chunkSize)
+        val chunkIndex = position / chunkSize
+        // A chunk that was still on its way would only take the connection from the one that brings the same.
+        if (activeSession.futures[chunkIndex]?.isDone == false) evictFuture(activeSession, chunkIndex, maxPoolSize)
+        activeSession.noteRead(chunkIndex)
         Log.d(TAG, "Continuation open at $position, $length bytes to boundary $end")
     }
 

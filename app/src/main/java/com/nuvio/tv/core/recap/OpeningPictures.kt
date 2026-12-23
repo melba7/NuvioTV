@@ -1,7 +1,55 @@
 package com.nuvio.tv.core.recap
 
 import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
+/** When somebody talks in an opening, and where its recap ends, as far as the words have told that by now. */
+internal class OpeningTalk(
+    /** When each line is spoken, in their order. */
+    private val lines: List<LongRange>,
+    private val lastWordOfRecapMs: Long? = null,
+) {
+    /**
+     * Where the title card can stand, the likeliest places first. Nobody talks while it does, so it is mostly
+     * right behind the last words of the recap. When that is not known, or not true, it is in a long pause
+     * after about as many words as other recaps have.
+     */
+    fun placesOfCard(length: RecapLength): List<LongRange> {
+        val firstWordMs = lines.firstOrNull()?.first ?: return emptyList()
+        val pauses = ArrayList<LongRange>()
+        var silentFromMs = firstWordMs
+        for (line in lines) {
+            if (line.first - silentFromMs >= SHORTEST_PAUSE_MS) pauses.add(silentFromMs..line.first)
+            silentFromMs = max(silentFromMs, line.last)
+        }
+        return pauses.filter { it.last > BehindTitleCard.EARLIEST_MS && it.first < BehindTitleCard.LATEST_MS }
+            .sortedByDescending { pause ->
+                if (lastWordOfRecapMs != null && lastWordOfRecapMs in pause.first - SLACK_MS..pause.last) Float.MAX_VALUE
+                else length.fitOf(pause.first - firstWordMs) + LONG_COUNTS * ln((pause.last - pause.first) / 1_000f)
+            }
+            .map { max(it.first, BehindTitleCard.EARLIEST_MS)..min(it.last + NEXT_KEY_PICTURE_MS, it.first + COMES_WITHIN_MS) }
+    }
+
+    private companion object {
+        /** Behind 153 recaps, nobody talked for at least this long. */
+        const val SHORTEST_PAUSE_MS = 4_000L
+        const val LONG_COUNTS = 2f
+        const val SLACK_MS = 500L
+
+        /** The picture behind the card is needed as well, and can be the first one with a word in it. */
+        const val NEXT_KEY_PICTURE_MS = 2_500L
+
+        /** The longest title sequence that was seen had its card up 16 seconds after the last word. */
+        const val COMES_WITHIN_MS = 20_000L
+    }
+}
 
 /**
  * Reads pictures of an opening out of the video file, so that it can open with the first one behind the
@@ -10,79 +58,137 @@ import kotlinx.coroutines.CancellationException
 internal class OpeningPictures(
     private val request: RecapSkipEngine.Request,
     private val reader: MatroskaSubtitleTextReader,
+    /** How long the recaps of the season are. */
+    private val length: RecapLength,
     seenBefore: SeenEdges? = null,
+    /** Asked again and again, as more words can have been read in the meantime. */
+    private val talk: () -> OpeningTalk,
 ) {
     private val pictures = VideoPictureLog()
     private val looks = PictureLooks()
     private val planner = PartPlanner(seenBefore = seenBefore, cards = request.cards, note = request.note)
 
+    /** The key pictures that were read, or could not be. */
+    private val tried = HashSet<Long>()
+
+    /** False once it has turned out that nothing tells what the pictures of this video look like. */
+    private var canLook = request.looksOf != null
+
     /** What they have shown. */
     val seen: SeenEdges get() = planner.seen
 
     /**
-     * Looks at the pictures behind the [recap]. When the title card is not where the words have its end, the
-     * words are wrong, and it is looked for elsewhere. Returns the first picture behind it, if that was found.
+     * Looks for the title card, which stands right before the first new scene whatever the words say. That there
+     * is one tells that there is a recap. It looks at the likely places until it has seen [most] key pictures,
+     * or [everywhere]. Returns the first picture behind the card, or null when it was not found.
      */
-    suspend fun seeEndOf(recap: RecapSegment): Long? {
-        val talk = recap.talk ?: return null
-        val stretch = PartPlanner.stretchToSeeEndOf(talk)
-        val isRead = see(stretch.first, stretch.last, listOf(recap))
-        if (planner.seen.behindCardMs == null && looks.count > 0) {
-            var cardMs = looks.between(stretch.first, stretch.last).firstOrNull { request.cards.isOneIn(it) }?.timeMs
-            if (cardMs == null && request.cards.isOneExpected) {
-                // The words have the end too early more often than too late.
-                val later = (stretch.last..BehindTitleCard.LATEST_MS step SEARCH_MS).map { it..it + SEARCH_MS }
-                val earlier = (BehindTitleCard.EARLIEST_MS..stretch.first step SEARCH_MS).map { it..it + SEARCH_MS }.reversed()
-                cardMs = findCard(later + earlier)
-                request.note("no title card where the words have the end, " + if (cardMs == null) "nor anywhere else" else "but one at $cardMs ms")
-            }
-            if (cardMs != null) see(cardMs, cardMs + LONGEST_CARD_MS, listOf(recap))
+    suspend fun findEnd(most: Int = LIKELY, everywhere: Boolean = false): Long? = coroutineScope {
+        /** Has the next ones read, when there are any left to look at. */
+        suspend fun ask(): Reading? {
+            if (!canLook || !everywhere && tried.size >= most) return null
+            return next(everywhere).takeIf { it.isNotEmpty() }?.let { read(it) }
         }
-        if (isRead) planner.isCardLookedFor = true
-        val endMs = planner.seen.behindCardMs ?: planner.seen.ends[talk]
-        request.note(
-            "the recap ends at ${endMs ?: "an unknown time"} ms, ${pictures.size} pictures read" + (if (isRead) "" else ", not all") +
-                ", ${looks.count} looked at"
-        )
-        return endMs
+
+        var cardMs: Long? = null
+        var reading = ask()
+        while (cardMs == null && reading != null && canLook) {
+            val keys = reading.keys.await()
+            // The next ones are on their way while these are looked at.
+            reading = ask()
+            look(keys)
+            cardMs = keys.keys.firstOrNull(::isCard)
+        }
+        if (cardMs != null) seeBehind(cardMs, reading)
+        if (reading != null) {
+            reading.keys.cancel()
+            tried -= reading.timesMs.filterNot(::isLookedAt).toSet()
+        }
+        request.note("${cardMs?.let { "found the title card at $it ms" } ?: "no title card"}, ${looks.count} pictures looked at")
+        planner.seen.behindCardMs
     }
 
     /**
-     * Looks for the title card in an episode without any words, from where it [usually][usualMs] is on. That there is
-     * one tells that there is a recap. Returns the first picture behind it, or null when there is none.
+     * Looks at the end of the [recap]. Without a title card that is known, the sizes of the pictures there tell it.
+     * Returns the first picture behind it, if that was found.
      */
-    suspend fun findEnd(usualMs: Long): Long? {
-        val stretches = (BehindTitleCard.EARLIEST_MS..BehindTitleCard.LATEST_MS step SEARCH_MS).map { it..it + SEARCH_MS }
-        val cardMs = findCard(stretches.sortedBy { abs(it.first + SEARCH_MS / 2 - usualMs) })
-        if (cardMs != null) see(cardMs, cardMs + LONGEST_CARD_MS, emptyList())
-        request.note(if (cardMs == null) "no title card, ${looks.count} pictures looked at" else "a title card at $cardMs ms, although there are no words")
-        return planner.seen.behindCardMs
-    }
-
-    /** Reads a stretch and goes by what it shows. Returns false when not all of it could be read. */
-    private suspend fun see(fromMs: Long, untilMs: Long, parts: List<RecapSegment>): Boolean {
-        val keys = LinkedHashMap<Long, ByteArray>()
-        val isRead = quietly {
-            reader.readPictureSizes(fromMs, untilMs, pictures, keys::put) { request.playbackFirst.await() }
-        } == true
-        lookAt(keys)
-        planner.plan(parts, { null }, pictures, positionMs = fromMs, looks, canMissRecap = true)
-        return isRead
-    }
-
-    /** The first key picture with the title card in one of the [stretches], which are gone through in this order. */
-    private suspend fun findCard(stretches: List<LongRange>): Long? {
-        for (stretch in stretches) {
+    suspend fun seeEndOf(recap: RecapSegment): Long? {
+        val talk = recap.talk ?: return null
+        if (findEnd() == null && request.cards.isOneExpected) findEnd(everywhere = true)
+        if (planner.seen.behindCardMs == null) {
+            val stretch = PartPlanner.stretchToSeeEndOf(talk)
             val keys = LinkedHashMap<Long, ByteArray>()
-            quietly { reader.readKeyPictures(stretch.first, stretch.last, { request.playbackFirst.await() }, keys::put) }
-            lookAt(keys)
-            keys.keys.firstOrNull { timeMs -> looks.between(timeMs, timeMs + 1).any { request.cards.isOneIn(it) } }?.let { return it }
+            if (readAll(stretch.first, stretch.last, keys::put)) planner.isCardLookedFor = true
+            lookAt(keys.filterKeys { it !in tried })
+            plan(stretch.first, listOf(recap))
         }
-        return null
+        val endMs = planner.seen.behindCardMs ?: planner.seen.ends[talk]
+        request.note("the recap ends at ${endMs ?: "an unknown time"} ms, ${pictures.size} pictures read, ${looks.count} looked at")
+        return endMs
+    }
+
+    /** The key pictures to look at next. */
+    private suspend fun next(everywhere: Boolean): List<Long> {
+        val places = talk().placesOfCard(length) + if (everywhere) ANYWHERE.sortedBy { abs(it.first + it.last - 2 * length.usualEndMs) } else emptyList()
+        return places.flatMap { reader.timesOfKeyPictures(it) }.distinct().filter { it !in tried }.take(AT_ONCE)
+    }
+
+    /** Finds the first picture behind the title card that is up at [cardMs]. The next ones may be on their way already, in [reading]. */
+    private suspend fun CoroutineScope.seeBehind(cardMs: Long, reading: Reading?) {
+        var lastMs = cardMs
+        for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + LONGEST_CARD_MS)) {
+            if (isCard(timeMs)) {
+                lastMs = timeMs
+                continue
+            }
+            // It is most likely one of those between these two, so they are read while this one is looked at.
+            val fromMs = lastMs
+            val between = async { readAll(fromMs, timeMs - 1) }
+            if (!isLookedAt(timeMs)) {
+                val keys = (reading?.takeIf { timeMs in it.timesMs } ?: read(listOf(timeMs))).keys.await()
+                look(keys.filterKeys { it == timeMs })
+            }
+            if (!isCard(timeMs)) {
+                between.await()
+                return plan(fromMs, emptyList())
+            }
+            between.cancel()
+            lastMs = timeMs
+        }
+    }
+
+    private fun isCard(timeMs: Long): Boolean = looks.between(timeMs, timeMs + 1).any { request.cards.isOneIn(it) }
+
+    private fun isLookedAt(timeMs: Long): Boolean = looks.between(timeMs, timeMs + 1).isNotEmpty()
+
+    /** Key pictures that are being read, all of them together. */
+    private class Reading(val timesMs: List<Long>, val keys: Deferred<Map<Long, ByteArray>>)
+
+    private fun CoroutineScope.read(timesMs: List<Long>): Reading {
+        // The start waits for the first ones, so the player has no use for the connection.
+        val isUrgent = request.isPlaying && tried.size < if (request.cards.isOneExpected) MOST_URGENT else LIKELIEST
+        tried += timesMs
+        return Reading(timesMs, async {
+            quietly { reader.readKeyPictures(timesMs) { if (!isUrgent) request.playbackFirst.await() } }.orEmpty()
+        })
+    }
+
+    private suspend fun look(keys: Map<Long, ByteArray>) {
+        for ((timeMs, bytes) in keys) pictures.add(timeMs, bytes.size, isKey = true)
+        lookAt(keys)
+        if (keys.isNotEmpty() && looks.count == 0) canLook = false
     }
 
     private suspend fun lookAt(keys: Map<Long, ByteArray>) {
         quietly { request.looksOf?.invoke(reader.videoFormat ?: return@quietly, keys)?.forEach { looks.add(it) } }
+    }
+
+    /** Reads the sizes of all pictures of a stretch. Returns false when that was not possible. */
+    private suspend fun readAll(fromMs: Long, untilMs: Long, onKeyPicture: ((Long, ByteArray) -> Unit)? = null): Boolean = quietly {
+        reader.readPictureSizes(fromMs, untilMs, pictures, onKeyPicture) { if (!request.isPlaying) request.playbackFirst.await() }
+    } == true
+
+    private fun plan(positionMs: Long, parts: List<RecapSegment>) {
+        planner.plan(parts, { null }, pictures, positionMs, looks, canMissRecap = true)
     }
 
     private suspend fun <T> quietly(block: suspend () -> T): T? = try {
@@ -93,9 +199,23 @@ internal class OpeningPictures(
         null
     }
 
-    private companion object {
-        /** How much is looked through at a time for a title card, and for how long one can go on at most. */
-        const val SEARCH_MS = 16_000L
-        const val LONGEST_CARD_MS = 8_000L
+    companion object {
+        /**
+         * With the end that the words give, the card was among the first 4 key pictures in 88 of 100 episodes, and
+         * among the first 16 in 98. So many are enough to see all of one pause, and to have been to the likely ones.
+         */
+        const val LIKELIEST = 8
+        const val LIKELY = 16
+        private const val MOST_URGENT = 32
+
+        /** How many are read together. */
+        private const val AT_ONCE = 4
+
+        /** For how long the card can go on. */
+        private const val LONGEST_CARD_MS = 8_000L
+        private const val SEARCH_MS = 16_000L
+
+        /** Without words, or when they have a pause at another place than the card, it can be anywhere. */
+        private val ANYWHERE = (BehindTitleCard.EARLIEST_MS..BehindTitleCard.LATEST_MS step SEARCH_MS).map { it..it + SEARCH_MS }
     }
 }

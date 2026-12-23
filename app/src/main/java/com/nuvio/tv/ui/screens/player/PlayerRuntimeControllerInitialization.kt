@@ -1277,7 +1277,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 "userPaused=$userPausedManually"
                         )
                         if (playbackState == Player.STATE_READY) {
-                            mediaSourceFactory.unlockStartupPrefetch()
+                            if (!isOpeningAwaited()) mediaSourceFactory.unlockStartupPrefetch() // Recap skip hook
                             noteAutomaticSkip("ready", isOver = true)
                         }
                         val playerDuration = duration
@@ -1551,12 +1551,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                         noteAutomaticSkip("picture shown", isOver = false)
                         if (isFirstFrame) recordPlayedRelease()
                         tunneledFirstFrameAssumed = false
-                        mediaSourceFactory.unlockStartupPrefetch()
+                        if (!isOpeningAwaited()) mediaSourceFactory.unlockStartupPrefetch() // Recap skip hook
                         if (isFirstFrame && _uiState.value.postPlayDismissedForCurrentEpisode) {
                             _uiState.update { it.copy(postPlayDismissedForCurrentEpisode = false) }
                         }
                         updateAudioControlAvailability()
                         val revealFirstFrame = {
+                            mediaSourceFactory.unlockStartupPrefetch()
                             // Start playback now that the first video frame is
                             // visible: audio and video begin in sync.
                             val isToPlay = !startPaused && !userPausedManually

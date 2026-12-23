@@ -45,6 +45,10 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
     val opening: RecapSegment?
         @Synchronized get() = found?.let { RecapDetector.opening(lines, it) }
 
+    /** When somebody talks, as far as that is known by now. */
+    val spokenTimes: List<LongRange>
+        @Synchronized get() = RecapEpisodeText(lines.toList()).spokenTimes
+
     /** What has been read so far. */
     val text: RecapEpisodeText
         @Synchronized get() = RecapEpisodeText(lines.filterIndexed { index, _ -> isRead[index] })

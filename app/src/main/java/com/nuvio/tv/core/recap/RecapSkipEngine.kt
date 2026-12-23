@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
@@ -96,9 +97,15 @@ class RecapSkipEngine(
         internal val seenBefore: SeenEdges? = null,
         /** True when there can be a recap although none was found, as the episode before is not known. */
         internal val canMissRecap: Boolean = false,
+        /** True while the title card is being looked for, which can still tell of a recap, or that it ends somewhere else. */
+        internal val isCardAwaited: Boolean = false,
         /** The preview that ends where the screen goes black at a given time, if there is one. */
         val previewEndingAt: (blackMs: Long) -> RecapSegment? = { null },
-    )
+    ) {
+        /** The same parts once the card has been looked for. */
+        internal fun with(seen: SeenEdges?): Update =
+            Update(segments, source, complete, earlierEpisodes, text, seen, canMissRecap, isCardAwaited = false, previewEndingAt)
+    }
 
     /**
      * True when everything is there to open an episode behind its recap: its words, the parts in them,
@@ -157,6 +164,7 @@ class RecapSkipEngine(
     suspend fun run(request: Request, emit: suspend (Update) -> Unit): Boolean = coroutineScope {
         val earlier = TreeMap<Long, EarlierEpisode>()
         val lock = Mutex()
+        val tellLock = Mutex()
         var current: RecapEpisodeText? = null
         var source = TextSource.DOWNLOAD
         var complete = false
@@ -166,7 +174,7 @@ class RecapSkipEngine(
         var previewsAhead: List<RecapSegment>? = null
         // What the pictures showed before, once it is clear that they were those of this video.
         var seenOfThis: SeenEdges? = null
-        var hasTold = false
+        var told: Update? = null
         // Done once an episode is known that the recap is likely to be made of, or when none can be had.
         val telling = CompletableDeferred<Unit>()
         // Set once it is clear that the words have to be read from the video, beginning with the recap.
@@ -179,9 +187,13 @@ class RecapSkipEngine(
             return OpeningHints(request.showName, lengths, word?.wentOn)
         }
 
-        suspend fun tell(update: Update) {
-            hasTold = true
-            emit(update)
+        /** Has a lock of its own: what a picture has shown is told while words are still being compared. */
+        suspend fun tell(update: () -> Update?) = tellLock.withLock {
+            val news = update()
+            if (news != null) {
+                told = news
+                emit(news)
+            }
         }
 
         /** Nearly all of a recap is found in the episode right before it. */
@@ -198,11 +210,24 @@ class RecapSkipEngine(
             return request.durationMs() > 0L && abs(lengthMs - request.durationMs()) > OTHER_LENGTH_MS
         }
 
-        // Detection and delivery happen under one lock so results always arrive in order.
+        // Looks for the title card, next to everything that is done to get the words.
+        var cardSearch: Job? = null
+        var isCardAwaited = false
+
+        val startedAt = System.nanoTime()
+        fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
+
+        /**
+         * With nothing to compare it with, one recap in sixty would end somewhere in the new scenes. But once the
+         * words [show] that there is one, the title card tells where it ends.
+         */
+        suspend fun awaitEarlier(show: () -> Boolean) =
+            waitUntil(EARLIER_PATIENCE_MS) { telling.isCompleted || seenOfThis?.behindCardMs != null && show() }
+
+        // Detection happens under one lock, so that its results always arrive in order.
         suspend fun publish() {
             if (!request.isPlaying || isOfAnotherVideo()) return
-            // With nothing to compare it with, one recap in sixty would end somewhere in the new scenes.
-            if (request.positionMs() < OpeningFinder.SEARCH_MS) withTimeoutOrNull(EARLIER_PATIENCE_MS) { telling.await() }
+            if (request.positionMs() < OpeningFinder.SEARCH_MS) awaitEarlier { told?.segments?.recapTalk != null }
             lock.withLock {
                 val text = current ?: return
                 val others = earlier.values.toList()
@@ -212,9 +237,15 @@ class RecapSkipEngine(
                 if (!complete && nothingCertain && !openingRead) return
                 val hints = hints()
                 val search = withContext(Dispatchers.Default) { RecapDetector.Search(text, others, request.options, hints) }
+                val canMissRecap = canMissRecap(others)
+                if (search.opening == null && !canMissRecap) {
+                    // Then a card is no sign of one either.
+                    cardSearch?.cancel()
+                    isCardAwaited = false
+                }
                 // The viewer may be looking at the recap already.
-                if (!hasTold && search.opening != null) {
-                    tell(Update(listOf(search.opening), source, complete = false, others.size, text, seenOfThis))
+                if (told == null && search.opening != null) {
+                    tell { Update(listOf(search.opening), source, complete = false, others.size, text, seenOfThis, canMissRecap, isCardAwaited) }
                 }
                 val result = withContext(Dispatchers.Default) { search.finish() }
                 val found = result.segments
@@ -231,28 +262,26 @@ class RecapSkipEngine(
                     found.filter { it.kind == RecapSegmentKind.RECAP } + previews
                 }
                 val known = if (complete) 0L..Long.MAX_VALUE else certainFromMs..certainUntilMs
-                tell(
-                    Update(segments, source, complete, others.size, text, seenOfThis, complete && canMissRecap(others)) {
+                tell {
+                    Update(segments, source, complete, others.size, text, seenOfThis, canMissRecap, isCardAwaited) {
                         if (it in known) result.previewEndingAt(it) else null
                     }
-                )
+                }
                 if (complete) keep(request, text, segments, others.size)
             }
         }
 
-        val startedAt = System.nanoTime()
-        fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
-
         /** Tells of the recap as soon as the lines read so far make clear where it ends. */
         suspend fun publishOpening(reading: QuickOpening) {
-            if (hasTold || reading.opening == null || isOfAnotherVideo()) return
-            withTimeoutOrNull(EARLIER_PATIENCE_MS) { telling.await() }
+            if (told != null || reading.opening == null || isOfAnotherVideo()) return
+            awaitEarlier { true }
             lock.withLock {
                 val opening = reading.opening
-                if (hasTold || opening == null) return
+                if (told != null || opening == null) return
                 val text = reading.text
                 request.note("the recap is clear after ${text.lineCount} lines, after ${sinceStartMs()} ms")
-                tell(Update(listOf(opening), TextSource.VIDEO_TRACK, complete = false, earlier.size, text))
+                val canMissRecap = canMissRecap(earlier.values)
+                tell { Update(listOf(opening), TextSource.VIDEO_TRACK, complete = false, earlier.size, text, seenOfThis, canMissRecap, isCardAwaited) }
             }
         }
 
@@ -271,7 +300,7 @@ class RecapSkipEngine(
         val hasSameName = saved?.video?.hasName(request.fileName) == true
         if (knownBefore != null && hasSameName) {
             request.note("parts known from before, after ${sinceStartMs()} ms")
-            tell(knownBefore)
+            tell { knownBefore }
         } else if (knownBefore != null && saved?.video != null) {
             request.note("parts known of a video of ${saved.video.lengthMs} ms, after ${sinceStartMs()} ms")
             request.onKnownForLength(saved.video.lengthMs, knownBefore)
@@ -334,7 +363,7 @@ class RecapSkipEngine(
             val segments = withContext(Dispatchers.Default) { RecapDetector.search(text, others, request.options, hints) }.segments
             keep(request, text, segments, others.size)
             request.note("${segments.size} parts found")
-            if (reader != null) seeEndOfRecap(request, reader, text.video ?: return, segments)
+            if (reader != null) seeEndOfRecap(request, reader, text, segments, RecapLength(lengths))
         }
 
         /** The words saved when this episode was opened before are those of the video as well. */
@@ -354,7 +383,7 @@ class RecapSkipEngine(
                 complete = true
                 if (found != null) {
                     val canMissRecap = canMissRecap(storedEarlier)
-                    tell(Update(found.segments, source, complete, storedEarlier.size, text, seenOfThis, canMissRecap, found::previewEndingAt))
+                    tell { Update(found.segments, source, complete, storedEarlier.size, text, seenOfThis, canMissRecap, previewEndingAt = found::previewEndingAt) }
                     keep(request, text, found.segments, storedEarlier.size)
                 }
             }
@@ -370,7 +399,7 @@ class RecapSkipEngine(
             waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
             if (savedOf.hasLength(request.durationMs())) {
                 if (!hasSameName) {
-                    if (knownBefore != null) tell(knownBefore)
+                    if (knownBefore != null) tell { knownBefore }
                     // From now on this file is known by its name, before the player has its length.
                     val named = savedOf.copy(nameHash = RecapVideoMark.hashOf(request.fileName))
                     if (named.nameHash != 0) withContext(Dispatchers.IO) {
@@ -381,7 +410,7 @@ class RecapSkipEngine(
                 return@coroutineScope useSaved(saved)
             }
             request.note("the saved words are of another video")
-            if (hasSameName && foundBefore != null) tell(Update(emptyList(), TextSource.SAVED, false, 0, saved))
+            if (hasSameName && foundBefore != null) tell { Update(emptyList(), TextSource.SAVED, false, 0, saved) }
         }
 
         val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
@@ -429,19 +458,58 @@ class RecapSkipEngine(
         }
         foundInSaved?.cancel()
 
+        // It can take a while to download the words, or to find out that there are none.
+        var isWithoutWords = !trackReadable
+
+        /** Tells the same parts again with what the title card has shown, or that nobody has to wait for it any longer. */
+        suspend fun tellOfCard() = tell {
+            val before = told
+            when {
+                before != null -> before.with(seenOfThis).takeIf { before.isCardAwaited || before.seenBefore !== seenOfThis }
+                isWithoutWords && seenOfThis?.behindCardMs != null ->
+                    Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seenOfThis, canMissRecap = true)
+                else -> null
+            }
+        }
+
+        /**
+         * The title card tells where the recap ends whatever the words say, and that there is one. The start waits
+         * for it, but not as long as it takes to look at all of the opening, and less where nobody knows of a card.
+         */
+        suspend fun findCard(reader: MatroskaSubtitleTextReader) {
+            val opening = OpeningPictures(request, reader, RecapLength(lengths), seenOfThis) {
+                val recap = told?.segments?.recapTalk ?: quick?.opening?.talk
+                OpeningTalk(current?.spokenTimes ?: quick?.spokenTimes.orEmpty(), recap?.lastWordMs)
+            }
+            var endMs = opening.findEnd(if (request.cards.isOneExpected) OpeningPictures.LIKELY else OpeningPictures.LIKELIEST)
+            if (endMs == null) {
+                isCardAwaited = false
+                tellOfCard()
+                endMs = opening.findEnd(everywhere = request.cards.isOneExpected || isWithoutWords)
+            }
+            if (endMs != null && !isOfAnotherVideo()) seenOfThis = opening.seen else endMs = null
+            isCardAwaited = false
+            tellOfCard()
+            if (endMs != null) withContext(Dispatchers.IO) {
+                store.saveSeen(request.showId, request.season, request.episode, videoMark, opening.seen)
+            }
+        }
+
+        isCardAwaited = matroska && request.isPlaying && request.episode > 1 && request.positionMs() < BehindTitleCard.EARLIEST_MS
+
         // A recap at the very beginning plays before anything else is known, so its words are read
         // at once, next to everything below.
         val resumeAt = track?.let { resumePosition(request.positionMs(), it) } ?: 0L
         val beginning = if (reader != null && track != null && trackReadable && resumeAt == 0L && request.isPlaying) {
+            val reading = lock.withLock { quick }
+            reading?.begin(reader.timesOfLines(track, 0L, FIRST_STRETCH_MS))
             async {
                 request.onReadingBeginning()
-                val reading = lock.withLock { quick }
-                reading?.begin(reader.timesOfLines(track, 0L, FIRST_STRETCH_MS))
                 val order = if (reading == null) null else object : MatroskaSubtitleTextReader.Order by reading {
                     private var clear: RecapSegment? = null
 
                     override fun onRead(index: Int, line: RecapCue?) {
-                        if (hasTold) return
+                        if (told != null) return
                         reading.onRead(index, line)
                         val opening = reading.opening
                         if (opening != null && opening != clear) launch { publishOpening(reading) }
@@ -469,22 +537,10 @@ class RecapSkipEngine(
         }
         if (isOfAnotherVideo()) return@coroutineScope giveUp()
 
-        /** Without any words the title card still tells of a recap that is playing. */
-        suspend fun findCard() {
-            if (reader == null || !request.isPlaying || request.episode <= 1 || request.positionMs() >= BehindTitleCard.EARLIEST_MS) return
-            // It is worth waiting for only where one is known to come.
+        if (isCardAwaited && reader != null) {
             if (request.cards.isOneExpected) request.onReadingBeginning()
-            val opening = OpeningPictures(request, reader)
-            opening.findEnd(RecapLength(lengths).usualEndMs) ?: return
-            if (isOfAnotherVideo()) return
-            lock.withLock {
-                if (current != null) return
-                seenOfThis = opening.seen
-                tell(Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seenOfThis, canMissRecap = true))
-            }
+            cardSearch = launch { findCard(reader) }
         }
-        // It can take a while to download the words, or to find out that there are none.
-        val findingCard = if (matroska && track == null) launch { findCard() } else null
 
         // When the video's own subtitles can be read, a slow download does not hold them up.
         val file = (if (trackReadable) withTimeoutOrNull(downloadPatienceMs) { download.await() } else download.await())
@@ -503,7 +559,6 @@ class RecapSkipEngine(
         suspend fun finish(text: RecapEpisodeText) {
             // What is still on its way is no longer needed.
             download.cancel()
-            findingCard?.cancel()
             beginning?.cancel()
             withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text.of(videoMark)) }
             topUp.join()
@@ -533,6 +588,7 @@ class RecapSkipEngine(
                 current = text
                 source = from
                 complete = true
+                isWithoutWords = false
             }
             publish()
             finish(text)
@@ -592,7 +648,11 @@ class RecapSkipEngine(
         val untried = file == null || timelines.isEmpty()
         val haveText = lock.withLock { (current?.lineCount ?: 0) >= MIN_FILE_LINES }
         if (late != null && untried && !haveText && adoptDownload(late)) return@coroutineScope true
-        if (matroska && !haveText && findingCard == null) findCard()
+        if (!haveText) {
+            // The title card is all there is to go by then.
+            isWithoutWords = true
+            tellOfCard()
+        }
         topUp.join()
         false
     }
@@ -603,18 +663,20 @@ class RecapSkipEngine(
         }
     }
 
-    /** Looks at the pictures of [video] behind the recap, so that it can open with the first new one. */
+    /** Looks at the pictures behind the recap, so that the episode can open with the first new one. */
     private suspend fun seeEndOfRecap(
         request: Request,
         reader: MatroskaSubtitleTextReader,
-        video: RecapVideoMark,
+        text: RecapEpisodeText,
         segments: List<RecapSegment>,
+        length: RecapLength,
     ) {
+        val video = text.video ?: return
         val recap = segments.firstOrNull { it.kind == RecapSegmentKind.RECAP } ?: return
         val talk = recap.talk ?: return
         val seenBefore = withContext(Dispatchers.IO) { store.loadSeen(request.showId, request.season, request.episode, video) }
         if (seenBefore?.isEndSureOf(talk) == true) return
-        val opening = OpeningPictures(request, reader, seenBefore)
+        val opening = OpeningPictures(request, reader, length, seenBefore) { OpeningTalk(text.spokenTimes, talk.lastWordMs) }
         opening.seeEndOf(recap) ?: return
         withContext(Dispatchers.IO) { store.saveSeen(request.showId, request.season, request.episode, video, opening.seen) }
     }

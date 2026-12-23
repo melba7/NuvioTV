@@ -54,11 +54,10 @@ class PictureSizesTest {
         assertEquals(stored.keys, keys.keys)
         for ((timeMs, picture) in stored) assertArrayEquals(picture, keys[timeMs])
         val withOthers = reads.sumOf { it.count() }
-        keys.clear()
         reads.clear()
-        assertTrue(reader.readKeyPictures(10_010, 22_021, onKeyPicture = keys::put))
-        assertEquals(stored.keys, keys.keys)
-        for ((timeMs, picture) in stored) assertArrayEquals(picture, keys[timeMs])
+        val alone = reader.readKeyPictures(reader.timesOfKeyPictures(10_010L..22_021L))
+        assertEquals(stored.keys.toList(), alone.keys.toList())
+        for ((timeMs, picture) in stored) assertArrayEquals(picture, alone[timeMs])
         assertTrue("read ${reads.sumOf { it.count() }}, and $withOthers with the others", reads.sumOf { it.count() } * 3 < withOthers * 2)
         assertEquals("V_MPEG4/ISO/AVC", reader.videoFormat?.codecId)
         assertArrayEquals(RecapTestVideo.SET_UP, reader.videoFormat?.setUp)
@@ -73,9 +72,9 @@ class PictureSizesTest {
         assertEquals(emptyList<Any>(), reader.tracks)
         val requests = reader.requests
 
-        val keys = LinkedHashMap<Long, ByteArray>()
-        assertTrue(reader.readKeyPictures(6_000, 12_000, onKeyPicture = keys::put))
-        assertEquals(listOf(6_006L, 8_008L, 10_010L), keys.keys.toList())
+        val times = reader.timesOfKeyPictures(6_000L..12_000L)
+        assertEquals(listOf(6_006L, 8_008L, 10_010L), times)
+        assertEquals(times, reader.readKeyPictures(times).keys.toList())
         // Two for the index, which is not asked for again.
         assertEquals(requests + 2 + 3, reader.requests)
         val log = VideoPictureLog()

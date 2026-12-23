@@ -217,6 +217,26 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `a part the words only suggest is skipped when it begins with a sign`() {
+        film.scene(until = 64_000)
+        film.shot(until = 66_000)
+        film.scene(until = 200_000)
+        val part = preview(beforeEndMs = 60_000, firstWordMs = 66_000, lastWordMs = 90_000, nextMs = 104_000, isCertain = false)
+        val seen = LookFilm()
+        seen.scene(untilMs = 64_000, place = 1)
+        looks.add(seen, everythingIn = 0L..0L)
+        assertTrue(plan(listOf(part)).isEmpty())
+
+        seen.sign(isLater = true)
+        seen.preview(untilMs = 100_000, place = 2)
+        looks.add(seen, everythingIn = 0L..0L)
+
+        val planned = plan(listOf(part)).single()
+        assertTrue(planned.hasSign)
+        assertEquals(part.endMs, planned.endMs)
+    }
+
+    @Test
     fun `where all previews end in black a part that does not is a scene`() {
         film.scene(until = 24_000)
         val blackMs = film.black(2_045)

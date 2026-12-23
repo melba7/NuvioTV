@@ -42,7 +42,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
                 isPlaying = false,
                 playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
                 cards = cards,
-                looksOf = ::looksOfKeyPictures,
+                looksOf = { video, pictures -> looksOfKeyPictures(video, pictures) },
                 note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },
             )
         ) {}

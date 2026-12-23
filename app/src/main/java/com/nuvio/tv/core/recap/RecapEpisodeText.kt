@@ -41,6 +41,9 @@ class RecapEpisodeText internal constructor(
 
     val spokenLineCount: Int get() = lines.count { it.kind == LineKind.SPEECH }
 
+    /** When somebody talks. */
+    internal val spokenTimes: List<LongRange> get() = lines.filter { it.isSpoken }.map { it.startMs..it.endMs }
+
     /** Time of the last subtitle line; detection can only vouch for the episode up to here. */
     val coveredUntilMs: Long get() = lines.lastOrNull()?.endMs ?: 0L
 

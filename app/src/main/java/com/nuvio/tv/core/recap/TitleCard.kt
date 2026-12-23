@@ -144,6 +144,7 @@ internal class TitleCards(
     val isOneExpected: Boolean = seen.any { it.season == season && it.episode != episode && cards.any { card -> card.isIn(it.card) } }
 
     /** What stands right before the first new scene of this episode, once that is known. */
+    @Volatile
     var ofThisEpisode: Seen? = null
         private set
 

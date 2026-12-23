@@ -118,8 +118,15 @@ internal class PictureDecoder(val format: Format) {
     }
 }
 
-/** What key pictures look like that were read straight out of the file. They are given as they are stored there, by their time. */
-internal suspend fun looksOfKeyPictures(video: VideoFormat, pictures: Map<Long, ByteArray>): List<PictureLook> {
+/**
+ * What key pictures look like that were read straight out of the file. They are given as they are stored there, by
+ * their time. While a video [isPlaying], that takes longer.
+ */
+internal suspend fun looksOfKeyPictures(
+    video: VideoFormat,
+    pictures: Map<Long, ByteArray>,
+    isPlaying: () -> Boolean = { true },
+): List<PictureLook> {
     if (pictures.isEmpty()) return emptyList()
     val setUp = ParsableByteArray(video.setUp)
     val format = Format.Builder()
@@ -135,10 +142,15 @@ internal suspend fun looksOfKeyPictures(video: VideoFormat, pictures: Map<Long, 
         }
         else -> return emptyList()
     }
-    return looksOf(format.build(), pictures.map { (timeMs, bytes) -> PictureGroup.Picture(timeMs, withStartCodes(bytes, lengthBytes)) })
+    val groups = pictures.map { (timeMs, bytes) -> PictureGroup.Picture(timeMs, withStartCodes(bytes, lengthBytes)) }
+    return looksOf(format.build(), groups, isPlaying)
 }
 
-private suspend fun looksOf(format: Format, pictures: List<PictureGroup.Picture>): List<PictureLook> = withContext(Dispatchers.IO) {
+private suspend fun looksOf(
+    format: Format,
+    pictures: List<PictureGroup.Picture>,
+    isPlaying: () -> Boolean,
+): List<PictureLook> = withContext(Dispatchers.IO) {
     if (!PictureDecoder.canDecode(format)) return@withContext emptyList()
     val setUp = ByteArrayOutputStream().also { out -> format.initializationData.forEach { out.write(it) } }.toByteArray()
     val looks = ArrayList<PictureLook>(pictures.size)
@@ -147,8 +159,8 @@ private suspend fun looksOf(format: Format, pictures: List<PictureGroup.Picture>
         // Each by itself, as they are not from one place in the video.
         for (picture in pictures) {
             decoder.decode(setUp, listOf(picture)) { looks.add(it) }
-            // Leaves most of the processor to the video that is playing.
-            delay(REST_MS)
+            // Leaves most of the processor to the video.
+            if (isPlaying()) delay(REST_MS)
         }
     } finally {
         decoder.release()

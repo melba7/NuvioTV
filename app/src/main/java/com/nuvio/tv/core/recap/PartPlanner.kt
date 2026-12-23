@@ -195,7 +195,7 @@ internal class PartPlanner(
         val blackIsMissed = seenToEndInBlack >= if (previewsEndInBlack) 1 else ENOUGH_TO_EXPECT_BLACK
         for (part in left) {
             // The words of some parts are not enough by themselves.
-            if (!part.isCertain) continue
+            if (!part.isCertain && signIn(part) == null) continue
             if (blackIsMissed && part.kind == RecapSegmentKind.PREVIEW && isScene(part, pictures)) continue
             if (part.kind == RecapSegmentKind.RECAP) {
                 planned.add(planned(part, now, endOfRecap(part, pictures), endsInBlack = false))

@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.zip.Inflater
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -342,24 +344,24 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         }
     }
 
-    /** Reads only the key pictures shown from [fromMs] to [untilMs], as they are stored. */
-    internal suspend fun readKeyPictures(
-        fromMs: Long,
-        untilMs: Long,
-        beforeEach: suspend () -> Unit = {},
-        onKeyPicture: (timeMs: Long, bytes: ByteArray) -> Unit,
-    ): Boolean {
+    /** When the key pictures in this stretch are shown. */
+    internal suspend fun timesOfKeyPictures(within: LongRange): List<Long> {
         findKeyPictures()
-        for ((i, key) in keyPictures.withIndex()) {
-            if (key.timeMs !in fromMs..untilMs) continue
-            val endsAt = keyPictures.getOrNull(i + 1)?.position ?: return false
-            val isRead = readPictures(key, endsAt, KEY_PICTURE_READ_BYTES, withKeyPictures = true, beforeEach) { timeMs, _, bytes ->
-                if (bytes != null) onKeyPicture(timeMs, bytes)
-                bytes == null
+        return keyPictures.map { it.timeMs }.filter { it in within }
+    }
+
+    /** Reads the key pictures at the [timesMs], as they are stored, all of them together. One that cannot be read is left out. */
+    internal suspend fun readKeyPictures(timesMs: List<Long>, beforeEach: suspend () -> Unit = {}): Map<Long, ByteArray> = coroutineScope {
+        keyPictures.zipWithNext().filter { (key, _) -> key.timeMs in timesMs }.map { (key, next) ->
+            async {
+                var stored: ByteArray? = null
+                readPictures(key, next.position, KEY_PICTURE_READ_BYTES, withKeyPictures = true, beforeEach) { _, _, bytes ->
+                    stored = bytes
+                    bytes == null
+                }
+                stored?.let { key.timeMs to it }
             }
-            if (!isRead) return false
-        }
-        return true
+        }.awaitAll().filterNotNull().toMap()
     }
 
     /** Nobody waits for the index of a file without subtitles when it is opened, so that is read only now. */
@@ -399,7 +401,9 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             if (p < 0 || needed > bytes.size) {
                 if (needed > MAX_BLOCK_BYTES + maxOf(p, 0)) return false
                 beforeEach()
-                val more = fetch(bytesAt + bytes.size, atOnce) ?: return false
+                // Of a small video, all that is wanted can take less.
+                val left = (endsAt - bytesAt - bytes.size).coerceAtMost(atOnce.toLong()).toInt()
+                val more = fetch(bytesAt + bytes.size, maxOf(left, needed - bytes.size, LEAST_READ_BYTES)) ?: return false
                 val kept = if (p < 0) bytes else bytes.copyOfRange(minOf(p, bytes.size), bytes.size)
                 bytesAt += bytes.size - kept.size
                 bytes = kept + more
@@ -681,6 +685,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
 
         /** Most key pictures take less. */
         private const val KEY_PICTURE_READ_BYTES = 256 * 1024
+        private const val LEAST_READ_BYTES = 16 * 1024
         private const val MAX_BLOCK_BYTES = 8 * 1024 * 1024
         private const val BLOCK_HEAD_BYTES = 16
         private const val MAX_CLUSTER_HEADER_BYTES = 12

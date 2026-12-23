@@ -104,6 +104,7 @@ internal class PreviewFinder(
     fun find(): List<Found> {
         if (spoken.size < 2) return emptyList()
         val clear = ArrayList<Stretch>()
+        val early = ArrayList<Stretch>()
         val divided = divide()
         // An episode without a single clear preview has none, so a faint one is a coincidence.
         val hasPreviews = divided.count { it.gain >= CLEAR_GAIN } >= MIN_CLEAR
@@ -117,6 +118,11 @@ internal class PreviewFinder(
                 else -> hasPreviews && pauseBefore(stretch.first) >= FAINT_PAUSE_BEFORE_MS && pauseAfterMs >= FAINT_PAUSE_AFTER_MS
             }
             if (!accepted) continue
+            // The first scenes go on for longer, but the end of a recap can look like a preview.
+            if (startOf(stretch) < FIRST_AFTER_MS) {
+                early.add(stretch)
+                continue
+            }
             // Breaks are minutes apart. Of two previews close together one is a scene.
             val previous = clear.lastOrNull()
             if (previous != null && startOf(stretch) - endOf(previous) < MIN_SPACING_MS &&
@@ -128,7 +134,7 @@ internal class PreviewFinder(
             clear.add(stretch)
         }
         val guesses = if (clear.count { it.gain >= CLEAR_GAIN } >= MIN_CLEAR) guesses(clear) else emptyList()
-        return (clear.map { found(it, certain = true) } + guesses.map { found(it, certain = false) }).sortedBy { it.first }
+        return (clear.map { found(it, certain = true) } + (early + guesses).map { found(it, certain = false) }).sortedBy { it.first }
     }
 
     private fun found(stretch: Stretch, certain: Boolean) = Found(
