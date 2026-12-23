@@ -6,15 +6,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** How the previews of a video are made. That goes by the year and the release of a show. */
-internal enum class PreviewStyle {
-    /** The screen is black for two seconds behind each of them, and soon after its start somebody talks. */
-    BLACK_BREAKS,
-
-    /** Just a blink of black is left of the break, and it can take many seconds until somebody talks. */
-    BLINKS,
-}
-
 /**
  * Finds the first picture of a preview in what the pictures look like.
  *
@@ -26,15 +17,11 @@ internal enum class PreviewStyle {
  *
  * So every cut is tried in turn: the better the shots before it look like the scene and like each
  * other, and the ones behind it like the rest of the preview, the likelier it is the right one.
- * Where a sign comes up with a shot, as the previews of some seasons have it, there is no doubt.
+ * Where a [PreviewSign] comes up with a shot there is no doubt.
  *
  * The figures were measured on the pictures around the previews of two reality show episodes.
  */
-internal class StartFinder(
-    looks: List<PictureLook>,
-    /** The signs that can come up with a preview. A new one is added when it is found. */
-    private val signs: MutableList<PreviewSign> = arrayListOf(PreviewSign.ORANGE),
-) {
+internal class StartFinder(looks: List<PictureLook>) {
     private val looks: List<PictureLook> = looks.sortedBy { it.timeMs }
     private val compared = HashMap<Long, ComparedLook>()
 
@@ -95,13 +82,12 @@ internal class StartFinder(
 
     /**
      * The first picture of a part that goes on until [untilMs] at least and can start in the pauses
-     * [starts], or null when the pictures do not tell. [style] is how the previews of this video are
-     * made, as far as it is known. [note] is told what was seen.
+     * [starts], or null when the pictures do not tell. [note] is told what was seen.
      */
-    fun find(starts: List<RecapSegment.Start>, untilMs: Long, style: PreviewStyle? = null, note: (String) -> Unit = {}): Long? {
+    fun find(starts: List<RecapSegment.Start>, untilMs: Long, note: (String) -> Unit = {}): Long? {
         val near = near(starts) ?: return null
         val cuts = cutsIn(near)
-        withSign(near, cuts.map { it.first }, style)?.let { first ->
+        PreviewSign.firstWithOne(near, cuts.map { it.first })?.let { first ->
             note("a sign comes up with the shot at ${near[first].timeMs}")
             return near[first].timeMs
         }
@@ -111,12 +97,11 @@ internal class StartFinder(
             shots,
             scene = apart(looks.filter { it.timeMs in firstMs - SCENE_MS until firstMs }),
             preview = apart(looks.filter { it.timeMs in near.last().timeMs + 1..untilMs }),
-            areBlinks = style == PreviewStyle.BLINKS,
         )
         val scores = shots.indices.map { first ->
             val pause = shots[first].pause
             if (pause == null || shots[first].cut == 0f) Float.NEGATIVE_INFINITY else {
-                pause.fit + alike.fitOf(first) - unusualLead((pause.firstWordMs - shots[first].startMs) / 1_000f, style)
+                pause.fit + alike.fitOf(first) - unusualLead((pause.firstWordMs - shots[first].startMs) / 1_000f)
             }
         }
         val best = scores.indices.maxBy { scores[it] }.takeIf { scores[it] > Float.NEGATIVE_INFINITY }
@@ -124,46 +109,12 @@ internal class StartFinder(
         return best?.let { shots[it].startMs }
     }
 
-    /** The first picture of the shot with which a sign comes up, or null when there is none. [cuts] are those of all shots. */
-    private fun withSign(near: List<PictureLook>, cuts: List<Int>, style: PreviewStyle?): Int? {
-        for (sign in signs) firstWith(sign, near, cuts)?.let { return it }
-        // Previews behind which the screen is black for long have none.
-        if (style != PreviewStyle.BLINKS) return null
-        for (first in cuts) {
-            val startMs = near[first].timeMs
-            val others = looks.filter { it.timeMs < startMs || it.timeMs > startMs + SIGN_IS_GONE_MS }
-            signs.add(PreviewSign.comingUp(near, first, cuts, others) ?: continue)
-            return first
-        }
-        return null
-    }
-
-    private fun firstWith(sign: PreviewSign, near: List<PictureLook>, cuts: List<Int>): Int? {
-        var from = -1
-        for ((i, look) in near.withIndex()) {
-            if (!sign.isIn(look)) from = -1 else if (from < 0) from = i
-            if (from < 0 || look.timeMs - near[from].timeMs < SIGN_STANDS_MS) continue
-            // It takes a moment to slide in.
-            val slidMs = near[from].timeMs - PreviewSign.SLIDES_IN_MS
-            return cuts.lastOrNull { it <= from && near[it].timeMs > slidMs - PreviewSign.SLIDES_IN_MS } ?: near.indexOfFirst { it.timeMs >= slidMs }
-        }
-        return null
-    }
-
     /** As a natural logarithm: how unlikely it is that a part starts [leadS] seconds before its first word. */
-    private fun unusualLead(leadS: Float, style: PreviewStyle?): Float = when {
-        leadS < 0f -> leadS * leadS / (2 * WORDS_OFF_S * WORDS_OFF_S)
-        style == PreviewStyle.BLINKS -> leadS / USUAL_LEAD_WITH_BLINKS_S
-        else -> leadS / USUAL_LEAD_S
-    }
+    private fun unusualLead(leadS: Float): Float =
+        if (leadS < 0f) leadS * leadS / (2 * WORDS_OFF_S * WORDS_OFF_S) else leadS / USUAL_LEAD_S
 
     /** How much the [shots] look like each other, like the [scene] before them and like the [preview] behind them. */
-    private inner class Alike(
-        private val shots: List<Shot>,
-        scene: List<PictureLook>,
-        preview: List<PictureLook>,
-        private val areBlinks: Boolean,
-    ) {
+    private inner class Alike(private val shots: List<Shot>, scene: List<PictureLook>, preview: List<PictureLook>) {
         /** What they are compared with, in order: the scene, then every shot, then the preview. */
         private val groups = listOf(scene) + shots.map { shot -> (apart(shot.pictures.drop(2)) + shot.shown).distinct() } + listOf(preview)
 
@@ -209,9 +160,9 @@ internal class StartFinder(
         /** As a natural logarithm: how much likelier such a shot is in the scene than in the preview. */
         private fun sceneRatherThanPreview(shot: Shot, scene: Likeness?, preview: Likeness?): Float {
             if (scene == null || preview == null) return 0f
-            var rather = scene.sum - preview.sum + LIKE_NEITHER
-            // Those previews begin with looks at many places, which are like nothing else in them either.
-            if (areBlinks) rather += UNLIKE_SCENE_WEIGHT * ((scene.sum - LIKE_SCENE).coerceIn(-MOST_UNLIKE, MOST_PER_SHOT) - rather)
+            // A preview can begin with looks at many places, which are like nothing else in it either.
+            val unlikeScene = (scene.sum - LIKE_SCENE).coerceIn(-MOST_UNLIKE, MOST_PER_SHOT)
+            val rather = ALONE_WEIGHT * unlikeScene + (1 - ALONE_WEIGHT) * (scene.sum - preview.sum + LIKE_NEITHER)
             // A few pictures between two shots can be an effect that looks like nothing else.
             val weight = min(1f, (shot.endMs - shot.startMs) / SHORT_SHOT_MS)
             return rather.coerceIn(-MOST_PER_SHOT, MOST_PER_SHOT) * weight
@@ -276,10 +227,9 @@ internal class StartFinder(
         const val SCENE_MS = 100_000L
 
         /** The first word of a preview comes this soon after its first picture, on average. */
-        private const val USUAL_LEAD_S = 1.8f
-        private const val USUAL_LEAD_WITH_BLINKS_S = 8f
+        private const val USUAL_LEAD_S = 4f
 
-        /** The first word can also be heard before the first picture. */
+        /** It can also be heard before that picture is seen. */
         private const val WORDS_OFF_S = 0.4f
 
         private const val ANGLE_WEIGHT = 4f
@@ -290,10 +240,10 @@ internal class StartFinder(
         private const val LIKE_NEITHER = -0.4f
         private const val MOST_PER_SHOT = 5f
 
-        /** Where scenes and previews of the seasons with blinks are equally likely, and what that is worth. */
+        /** Shots that are as much like the scene as this are in the scene or the preview, just as likely. */
         private const val LIKE_SCENE = 12.3f
         private const val MOST_UNLIKE = 2f
-        private const val UNLIKE_SCENE_WEIGHT = 0.4f
+        private const val ALONE_WEIGHT = 0.4f
         private const val SHORT_SHOT_MS = 500f
 
         /**
@@ -312,10 +262,6 @@ internal class StartFinder(
         private const val MAX_GAP_MS = 400L
         private const val WORDS_SLACK_MS = 300L
         private const val FIRST_WORD_SLACK_MS = 800L
-
-        /** How long a sign has to be seen, and when it is gone again. */
-        private const val SIGN_STANDS_MS = 500L
-        private const val SIGN_IS_GONE_MS = 5_500L
         private const val REFERENCE_EVERY_MS = 480L
         private const val FEWEST_REFERENCES = 3
 

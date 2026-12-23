@@ -7,21 +7,32 @@ import kotlin.random.Random
 internal class LookFilm {
     class Shot(val fromMs: Long, val untilMs: Long, val place: Int, val camera: Int)
 
-    /** A box with letters, from column 4 to 11 in rows 14 and 15, or as far as it has slid in. */
-    private class Box(val fromMs: Long, val untilMs: Long, val brightness: List<Int>, val blue: Int, val red: Int)
+    /** It opens from left to right, in the first [opensInMs]. */
+    private class Sign(
+        val fromMs: Long,
+        val untilMs: Long,
+        val opensInMs: Int,
+        val column: Int,
+        val brightness: List<Int>,
+        val blue: List<Int>,
+        val red: List<Int>,
+    )
 
     val shots = ArrayList<Shot>()
-    private val boxes = ArrayList<Box>()
+    private val signs = ArrayList<Sign>()
     private val random = Random(4)
 
-    /** A sign that comes up with the next shot. */
-    fun orangeSign() = sign(3_400, listOf(158, 164, 164, 169, 151, 167, 146, 139), blue = 77, red = 168)
-
-    fun greenSign(lengthMs: Long = 3_400) = sign(lengthMs, listOf(90, 95, 120, 130, 88, 125, 97, 92), blue = 105, red = 84)
-
-    private fun sign(lengthMs: Long, brightness: List<Int>, blue: Int, red: Int) {
+    /** A sign that comes up with the next shot, as in the previews of one season or the other. */
+    fun sign(isLater: Boolean = false, isPale: Boolean = false) {
         val fromMs = shots.lastOrNull()?.untilMs ?: 0L
-        boxes += Box(fromMs, fromMs + lengthMs, brightness, blue, red)
+        val pale = if (isPale) 20 else 0
+        signs += if (isLater) {
+            val brightness = listOf(100, 175, 182, 189, 193, 187, 203, 194, 185, 95)
+            Sign(fromMs, fromMs + 2_100, opensInMs = 650, column = 2, brightness, listOf(101, 98, 94, 81, 100).map { it + pale }, listOf(150, 151, 151, 152, 140))
+        } else {
+            val brightness = listOf(158, 164, 164, 169, 151, 167, 146, 139)
+            Sign(fromMs, fromMs + 3_400, opensInMs = 400, column = 4, brightness, listOf(79, 78, 78, 69).map { it + pale }, listOf(165, 166, 166, 176))
+        }
     }
 
     fun shot(untilMs: Long, place: Int, camera: Int) {
@@ -73,15 +84,15 @@ internal class LookFilm {
             fields[PictureLook.BRIGHTNESS_FIELDS + at] = blues[block].toByte()
             fields[PictureLook.BRIGHTNESS_FIELDS + PictureLook.COLOUR_FIELDS + at] = reds[block].toByte()
         }
-        for (box in boxes) if (timeMs in box.fromMs until box.untilMs) {
-            // It slides in from the left.
-            val columns = minOf(8, ((timeMs - box.fromMs) / 40).toInt())
-            for (row in 14..15) for (column in 0 until columns) {
-                fields[row * PictureLook.COLUMNS + 4 + column] = (box.brightness[column] + noise.nextInt(-1, 2)).toByte()
+        for (sign in signs) if (timeMs in sign.fromMs until sign.untilMs) {
+            val opened = (timeMs - sign.fromMs).toFloat() / sign.opensInMs
+            for (i in sign.brightness.indices) if (i < opened * sign.brightness.size) for (row in 14..15) {
+                fields[row * PictureLook.COLUMNS + sign.column + i] = (sign.brightness[i] + noise.nextInt(-2, 3)).toByte()
             }
-            for (column in 0 until columns / 2) {
-                fields[PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2 + 2 + column] = box.blue.toByte()
-                fields[PictureLook.BRIGHTNESS_FIELDS + PictureLook.COLOUR_FIELDS + 7 * PictureLook.COLUMNS / 2 + 2 + column] = box.red.toByte()
+            for (i in sign.blue.indices) if (i < opened * sign.blue.size) {
+                val at = PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2 + sign.column / 2 + i
+                fields[at] = sign.blue[i].toByte()
+                fields[at + PictureLook.COLOUR_FIELDS] = sign.red[i].toByte()
             }
         }
         return PictureLook(timeMs, fields)

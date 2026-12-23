@@ -36,8 +36,8 @@ internal class PartPlanner(
     private val starts = HashMap<RecapSegment.Talk, Long>()
     private val startsForNow = HashMap<RecapSegment.Talk, Long>()
 
-    /** How many looks there were to go by when the start of a part was last searched for, and what was known of the others. */
-    private val judgedWith = HashMap<RecapSegment.Talk, Pair<Int, PreviewStyle?>>()
+    /** How many looks there were to go by when the start of a part was last searched for. */
+    private val judgedWith = HashMap<RecapSegment.Talk, Int>()
     private val judgedTooEarly = HashSet<RecapSegment.Talk>()
     private val scenes = HashSet<RecapSegment.Talk>()
     private val ends = HashMap<RecapSegment.Talk, Long>()
@@ -66,12 +66,6 @@ internal class PartPlanner(
     /** How many of the previews that the words are sure of were seen to end in a black screen. */
     var seenToEndInBlack = 0
         private set
-
-    /** How the previews of this video are made, going by the ends seen so far. */
-    private var styleSoFar: PreviewStyle? = null
-
-    /** The signs with which its previews can begin. */
-    private val signs = arrayListOf(PreviewSign.ORANGE)
 
     /**
      * The parts to skip, in order. [previewEndingAt] looks for a preview in the words before a
@@ -109,8 +103,7 @@ internal class PartPlanner(
             val overlapping = left.filter { it.startMs < part.endMs && part.startMs < it.endMs }
             left.removeAll(overlapping)
             val first = overlapping.filter { it.isCertain && it.startMs < part.startMs }.minByOrNull { it.startMs } ?: part
-            styleSoFar = PreviewStyle.BLACK_BREAKS
-            planned.add(planned(first, now, black.untilMs, PreviewStyle.BLACK_BREAKS))
+            planned.add(planned(first, now, black.untilMs, endsInBlack = true))
         }
         // Not every release of a show has the black screens, so this one has to show it as well.
         val blackIsMissed = seenToEndInBlack >= if (previewsEndInBlack) 1 else ENOUGH_TO_EXPECT_BLACK
@@ -119,11 +112,10 @@ internal class PartPlanner(
             if (!part.isCertain) continue
             if (blackIsMissed && part.kind == RecapSegmentKind.PREVIEW && isScene(part, pictures)) continue
             if (part.kind == RecapSegmentKind.RECAP) {
-                planned.add(planned(part, now, endOfRecap(part, pictures), style = null))
+                planned.add(planned(part, now, endOfRecap(part, pictures), endsInBlack = false))
             } else {
                 val blinkEndMs = endInBlink(part, pictures)
-                if (blinkEndMs != null && styleSoFar == null) styleSoFar = PreviewStyle.BLINKS
-                planned.add(planned(part, now, blinkEndMs ?: part.endMs, if (blinkEndMs == null) null else PreviewStyle.BLINKS))
+                planned.add(planned(part, now, blinkEndMs ?: part.endMs, endsInBlack = blinkEndMs != null))
             }
         }
         planned.sortBy { it.startMs }
@@ -137,10 +129,9 @@ internal class PartPlanner(
     /** What is known at the moment of planning. */
     private class Now(val pictures: List<Picture>, val looks: PictureLooks?, val positionMs: Long)
 
-    /** [style] is how this part ends, or null when it is not known yet, or it does not end in black. */
-    private fun planned(part: RecapSegment, now: Now, endMs: Long, style: PreviewStyle?): PlannedPart {
-        val startMs = startOf(part, now, style)
-        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack = style != null)
+    private fun planned(part: RecapSegment, now: Now, endMs: Long, endsInBlack: Boolean): PlannedPart {
+        val startMs = startOf(part, now)
+        return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack)
     }
 
     /** True when nothing is said between the part and the black screen. */
@@ -214,12 +205,12 @@ internal class PartPlanner(
      * The first picture of a part. What the pictures look like tells it best. Until that is known,
      * or when it never is, their sizes have to do.
      */
-    private fun startOf(part: RecapSegment, now: Now, style: PreviewStyle?): Long {
+    private fun startOf(part: RecapSegment, now: Now): Long {
         val talk = part.talk ?: return part.startMs
         if (part.startMs == 0L) return 0L
         starts[talk]?.let { return it }
         val pauses = part.pauses?.takeIf { now.looks != null }
-        if (now.looks != null && pauses != null) startByLooks(talk, pauses, now.looks, now, style)?.let { return it }
+        if (now.looks != null && pauses != null) startByLooks(talk, pauses, now.looks, now)?.let { return it }
         startsForNow[talk]?.let { return it }
         val guessed = startBySizes(talk, now.pictures) ?: return part.startMs
         when {
@@ -232,32 +223,28 @@ internal class PartPlanner(
 
     /**
      * What it looks like is only judged once the rest of the preview has been looked at too, as
-     * that is what its start is compared with. When time is running out, what is there has to do. It
-     * is settled when it is known as well how the preview ends, as that tells what its start can be
-     * like.
+     * that is what its start is compared with. When time is running out, what is there has to do.
      */
     private fun startByLooks(
         talk: RecapSegment.Talk,
         pauses: List<RecapSegment.Start>,
         looks: PictureLooks,
         now: Now,
-        style: PreviewStyle?,
     ): Long? {
         val known = looks.between(pauses.minOf { it.beforeEndMs } - StartFinder.SCENE_MS, talk.lastWordMs + 1)
-        val madeLike = style ?: styleSoFar
-        // It takes some time, so not again and again with the same pictures.
-        val basis = known.size to madeLike
-        if (known.isEmpty() || judgedWith[talk] == basis) return null
-        val finder = StartFinder(known, signs)
-        val isAllSeen = known.last().timeMs >= lastToSee(talk, now.pictures) && finder.knowsAll(pauses)
+        if (known.isEmpty() || judgedWith[talk] == known.size) return null
+        val finder = StartFinder(known)
+        val isComplete = known.last().timeMs >= lastToSee(talk, now.pictures) && finder.knowsAll(pauses)
         val isLastMoment = now.positionMs > StartFinder.likelyFrom(pauses) - NOTICE_MS
-        if (!isAllSeen && (!isLastMoment || talk in judgedTooEarly)) return null
-        judgedWith[talk] = basis
-        val seen = finder.find(pauses, talk.lastWordMs, madeLike, note) ?: return null
+        if (!isComplete && (!isLastMoment || talk in judgedTooEarly)) return null
+        // It takes some time, so not again and again with the same pictures.
+        judgedWith[talk] = known.size
+        val seen = finder.find(pauses, talk.lastWordMs, note) ?: return null
         val startMs = lastWholeGroup(now.pictures, seen)
-        val isEndKnown = style != null || areLoaded(now.pictures, talk.lastWordMs, latestEnd(talk) + SOUND_AHEAD_MS)
-        if (isAllSeen && isEndKnown) starts[talk] = startMs else startsForNow[talk] = startMs
-        if (!isAllSeen) judgedTooEarly.add(talk)
+        if (isComplete) starts[talk] = startMs else {
+            startsForNow[talk] = startMs
+            judgedTooEarly.add(talk)
+        }
         return startMs
     }
 

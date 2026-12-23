@@ -13,8 +13,6 @@ internal class PictureLook(
     /** Brightness, then the two parts of the colour; every number from 0 to 255. */
     val fields: ByteArray,
 ) {
-    fun at(field: Int): Int = fields[field].toInt() and 0xFF
-
     companion object {
         const val COLUMNS = 32
         const val ROWS = 18

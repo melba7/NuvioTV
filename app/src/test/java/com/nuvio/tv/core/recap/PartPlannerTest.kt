@@ -167,59 +167,20 @@ class PartPlannerTest {
     }
 
     @Test
-    fun `a start is settled once it is known how the preview ends`() {
-        film.scene(until = 58_000)
-        val start = film.shot(until = 62_000)
-        film.scene(until = 91_000)
-        val seen = LookFilm()
-        seen.scene(untilMs = 58_000, place = 1)
-        seen.shot(untilMs = 62_000, place = 3, camera = 1)
-        seen.preview(untilMs = 92_300, place = 3)
-        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 90_000, nextMs = 104_000)
-        looks.add(seen, everythingIn = 53_000L..67_500L)
-
-        assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs in start - 170..start)
-        assertTrue(planner.seen.starts.isEmpty())
-        film.black(170)
-        film.scene(until = 110_000)
-        assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs in start - 170..start)
-        assertEquals(1, planner.seen.starts.size)
-    }
-
-    @Test
-    fun `how a preview ends tells how it can begin`() {
-        val part = preview(beforeEndMs = 57_000, firstWordMs = 73_300, lastWordMs = 90_000, nextMs = 104_000)
-        for ((blackMs, startMs) in listOf(170L to 58_000L, 2_045L to 73_000L)) {
-            val film = Film()
-            film.scene(until = 92_300)
-            film.black(blackMs)
-            film.scene(until = 130_000)
-            // Looks at many places, in which nobody talks.
-            val seen = LookFilm()
-            seen.scene(untilMs = 58_000, place = 1)
-            for (i in 0 until 5) seen.shot(untilMs = 61_000L + i * 3_000, place = 3 + i, camera = 1)
-            seen.preview(untilMs = 92_300, place = 2)
-            val looks = PictureLooks()
-            looks.add(seen, everythingIn = 50_000L..75_500L)
-
-            val planned = PartPlanner().plan(listOf(part), NOTHING, film.log, positionMs = 20_000, looks).single()
-
-            assertTrue(planned.endsInBlack)
-            assertEquals(startMs.toDouble(), planned.startMs.toDouble(), 170.0)
-        }
-    }
-
-    @Test
-    fun `starts that an earlier version found are only taken over where previews end in black screens`() {
+    fun `all but the starts that an earlier version saw is taken over`() {
         val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
         val talk = RecapSegment.Talk(57_000, 63_500, 90_000, 104_000)
-        fun decoded(vararg blacks: BlackScreen) = SeenEdges.decode(
-            SeenEdges(blacks.asList(), mapOf(talk to 62_000L), emptySet(), mapOf(talk to 93_000L)).encode(video).replace("edges-4", "edges-3"), video,
-        )!!
+        val seen = SeenEdges(listOf(BlackScreen(91_000, 93_000)), mapOf(talk to 62_000L), setOf(talk), mapOf(talk to 93_000L)).encode(video)
 
-        assertEquals(mapOf(talk to 62_000L), decoded(BlackScreen(91_000, 93_000)).starts)
-        assertTrue(decoded().starts.isEmpty())
-        assertEquals(mapOf(talk to 93_000L), decoded().ends)
+        assertEquals(mapOf(talk to 62_000L), SeenEdges.decode(seen, video)!!.starts)
+        for (earlier in 3..4) {
+            val decoded = SeenEdges.decode(seen.replace("recap-edges-5", "recap-edges-$earlier"), video)!!
+            assertTrue(decoded.starts.isEmpty())
+            assertEquals(93_000L, decoded.blacks.single().untilMs)
+            assertEquals(mapOf(talk to 93_000L), decoded.ends)
+            assertEquals(setOf(talk), decoded.scenes)
+        }
+        assertNull(SeenEdges.decode(seen.replace("recap-edges-5", "recap-edges-2"), video))
     }
 
     @Test
