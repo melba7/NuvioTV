@@ -66,6 +66,11 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     if (key == recapSkipKey) return
     stopRecapSkipDetection()
     recapSkipKey = key
+    if (picturesOf != url) {
+        // Until this video is opened, the pictures are those of the one that was played before it.
+        videoPictureLog = VideoPictureLog()
+        pictureWatch.forget()
+    }
 
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
@@ -193,7 +198,7 @@ internal class RecapParts(val showId: String) {
     /** Where to go once the video plays, after a wrong guess. */
     var goBackToMs: Long? = null
 
-    /** Until when the loading screen may stay in front of the video, see [isPictureToHide]. */
+    /** Until when the loading screen may stay in front of a running video, see [isPictureToHide]. */
     var coveredUntilMs = 0L
 
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
@@ -280,7 +285,8 @@ private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
     while (true) {
         var nextLookMs = LOOK_EVERY_MS
         goBack(parts)
-        if (parts.planned.isNotEmpty() && playerSettingsInitialized) {
+        // Before the first picture the position can still be that of the video played before.
+        if (parts.planned.isNotEmpty() && playerSettingsInitialized && hasRenderedFirstFrame) {
             val positionMs = currentPlaybackPositionMs() ?: 0L
             skipPartFoundFromSubtitles(positionMs)
             checkLastCut(positionMs)
@@ -367,7 +373,7 @@ private fun PlayerRuntimeController.goBack(parts: RecapParts) {
 /**
  * Asked when there is a picture to show after a start or a jump. True when playback leaves that place
  * at once: it has opened in a part to skip, or somewhere else than where the viewer left the episode.
- * The loading screen then stays in front of it, but never for longer than a moment.
+ * The loading screen then stays in front of it until the next picture, but not while playback goes on.
  */
 internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay: Boolean): Boolean {
     val parts = recapParts ?: return false
@@ -375,7 +381,7 @@ internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay:
     if (isFirst) parts.coveredUntilMs = nowMs + LONGEST_COVER_MS
     val positionMs = currentPlaybackPositionMs() ?: 0L
     val leavesAtOnce = isToPlay && nowMs < parts.coveredUntilMs && recapSkipEnabled && !isPartyControlLocked &&
-        (parts.goBackToMs != null || !isAboutToMove && isInPartToSkip(positionMs))
+        (isAboutToMove || isInPartToSkip(positionMs))
     if (!leavesAtOnce) {
         parts.coveredUntilMs = 0L
         return false
@@ -383,7 +389,9 @@ internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay:
     Log.d(RECAP_SKIP_TAG, "the picture at $positionMs ms stays hidden, playback goes on somewhere else")
     if (isFirst) scope.launch {
         delay(LONGEST_COVER_MS)
-        if (recapParts !== parts || !hasRenderedFirstFrame) return@launch
+        // On a slow link the other place can take longer to load than that.
+        while (parts.coveredUntilMs != 0L && _exoPlayer?.playbackState == Player.STATE_BUFFERING) delay(LOOK_EVERY_MS)
+        if (parts.coveredUntilMs == 0L || recapParts !== parts || !hasRenderedFirstFrame) return@launch
         parts.coveredUntilMs = 0L
         _uiState.update { it.copy(showLoadingOverlay = false, loadingMessage = null) }
     }
@@ -574,6 +582,7 @@ private val PlayerRuntimeController.mayHaveRecaps: Boolean
 internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: ExtractorsFactory): ExtractorsFactory {
     val log = VideoPictureLog()
     videoPictureLog = log
+    picturesOf = currentStreamUrl
     mediaSourceFactory.seamlessCuts = seamlessCuts.takeIf { mayHaveRecaps }
     return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log, pictureWatch) else delegate
 }

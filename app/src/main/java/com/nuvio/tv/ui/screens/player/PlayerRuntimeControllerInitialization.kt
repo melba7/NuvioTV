@@ -202,6 +202,8 @@ internal fun PlayerRuntimeController.initializePlayer(
     }
     mpvMediaLoadPrepared = false
     styledSubtitles.clear()
+    // Tells of another source of the same episode before it is opened. // Recap skip hook
+    if (playerSettingsInitialized) startRecapSkipDetection()
     val afrPreflightToken = afrPreflightGate.token()
 
     scope.launch {

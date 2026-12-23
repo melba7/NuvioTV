@@ -39,7 +39,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
                 season = season,
                 episode = episode,
                 video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers),
-                fileName = ready.behaviorHints?.filename,
+                fileName = ready.behaviorHints?.filename ?: streamFilenameFromUrl(url),
                 isPlaying = false,
                 playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
                 note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },

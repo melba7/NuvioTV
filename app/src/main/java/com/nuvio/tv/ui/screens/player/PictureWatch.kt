@@ -81,8 +81,13 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     override fun onNewVideo() {
         onJump()
         format = null
-        isPossible = false
         longestGroupMs = 0L
+        forget()
+    }
+
+    /** Told as soon as another video is going to be opened, long before there is anything of it. */
+    fun forget() {
+        isPossible = false
         looks = PictureLooks()
         synchronized(waiting) {
             waiting.clear()
