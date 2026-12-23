@@ -100,6 +100,99 @@ class HomeStartupReviewFixesTest {
         cancelViewModels()
     }
 
+    // region Combined Top 10 rows
+
+    private fun topTenAddon() = testAddon("addon1", emptyList()).copy(
+        catalogs = listOf("other" to "Other", "hulu" to "Hulu Top 10", "netflix" to "Netflix Top 10").flatMap { (id, name) ->
+            listOf(ContentType.MOVIE, ContentType.SERIES).map { type ->
+                CatalogDescriptor(type = type, id = id, name = name)
+            }
+        }
+    )
+
+    private fun topTenRepository(fails: Set<String> = emptySet()): CatalogRepository = mockk(relaxed = true) {
+        every {
+            getCatalog(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any<Boolean>())
+        } answers { chartAnswer(arg(3), arg(5), fails) }
+        every {
+            getCatalog(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } answers { chartAnswer(arg(3), arg(5), fails) }
+    }
+
+    private fun chartAnswer(id: String, type: String, fails: Set<String>): Flow<NetworkResult<CatalogRow>> {
+        if (id in fails) return flowOf(NetworkResult.Error("down"))
+        val contentType = ContentType.fromString(type)
+        val items = (1..2).map { testItem("${id}_${type}_$it").copy(type = contentType, rawType = type) }
+        return flowOf(
+            NetworkResult.Success(testRow("addon1", id, items).copy(type = contentType, rawType = type, hasMore = false))
+        )
+    }
+
+    private fun HomeViewModel.homeRowKeys() = _uiState.value.homeRows.map { row ->
+        when (row) {
+            is HomeRow.Catalog -> "${row.row.catalogId}:${row.row.apiType}"
+            is HomeRow.PlaceholderCatalog -> "${row.catalogId}:${row.apiType}"
+            is HomeRow.CollectionRow -> "collection"
+        }
+    }
+
+    @Test
+    fun `combined Top 10 rows come first, shows before movies, and every other row stays as it was`() = runHomeTest {
+        val store = mockk<com.nuvio.tv.core.topten.TopTenStore> {
+            coEvery { read(any()) } returns null
+            coEvery { readHistory(any(), any()) } returns emptyMap()
+            coEvery { writeHistory(any(), any(), any()) } returns Unit
+            coEvery { write(any(), any()) } returns Unit
+        }
+        val viewModel = newViewModel(catalogRepository = topTenRepository(), topTenStore = store)
+        val addon = topTenAddon()
+        viewModel.addonsCache = listOf(addon)
+        viewModel._uiState.update { it.copy(homeLayout = HomeLayout.MODERN, layoutPreferencesReady = true) }
+        launch { viewModel.loadAllCatalogsPipeline(listOf(addon), installedAddonsLoaded = true) }
+        advance(2_000)
+
+        assertEquals(
+            listOf("combined:series", "combined:movie") + addon.catalogs.map { "${it.id}:${it.apiType}" },
+            viewModel.homeRowKeys()
+        )
+        assertEquals(
+            listOf("netflix_series_1", "netflix_series_2", "hulu_series_1", "hulu_series_2"),
+            viewModel.readCatalogRow(TOP_TEN_SHOWS_KEY)?.items?.map { it.id }
+        )
+        io.mockk.coVerify(exactly = 1) { store.write(1, any()) }
+    }
+
+    @Test
+    fun `an incomplete combined Top 10 does not replace the saved one`() = runHomeTest {
+        val addon = topTenAddon()
+        val sources = findTopTenSources(listOf(addon), emptySet())
+        assertEquals(4, sources.size)
+        var saved: com.nuvio.tv.core.topten.StoredTopTen? = null
+        val store = mockk<com.nuvio.tv.core.topten.TopTenStore> {
+            coEvery { read(any()) } answers { saved }
+            coEvery { readHistory(any(), any()) } returns emptyMap()
+            coEvery { writeHistory(any(), any(), any()) } returns Unit
+            coEvery { write(any(), any()) } answers { saved = secondArg() }
+        }
+        val first = newViewModel(catalogRepository = topTenRepository(), topTenStore = store)
+        first.addonsCache = listOf(addon)
+        first.refreshTopTenRows()
+        advance(10)
+        // As saved long ago, so it is due for a refresh.
+        val old = checkNotNull(saved).copy(storedAtMs = 0L)
+        saved = old
+
+        val second = newViewModel(catalogRepository = topTenRepository(fails = setOf("netflix")), topTenStore = store)
+        second.addonsCache = listOf(addon)
+        second.refreshTopTenRows()
+        advance(10_000)
+
+        assertEquals(old, saved)
+        assertEquals("netflix_movie_1", second.readCatalogRow(TOP_TEN_MOVIES_KEY)?.items?.first()?.id)
+    }
+
+    // endregion
+
     // region Startup flush hold and throttled publishing
 
     @Test
@@ -1004,7 +1097,13 @@ class HomeStartupReviewFixesTest {
             every { profiles } returns MutableStateFlow(EpisodeShuffleProfile(profileId = 1))
         },
         watchedSeriesStateHolder: WatchedSeriesStateHolder? = null,
-        metaPreviewEnricher: MetaPreviewEnricher = mockk(relaxed = true)
+        metaPreviewEnricher: MetaPreviewEnricher = mockk(relaxed = true),
+        topTenStore: com.nuvio.tv.core.topten.TopTenStore = mockk {
+            coEvery { read(any()) } returns null
+            coEvery { readHistory(any(), any()) } returns emptyMap()
+            coEvery { writeHistory(any(), any(), any()) } returns Unit
+            coEvery { write(any(), any()) } returns Unit
+        }
     ): HomeViewModel {
         val resolvedWatchedSeriesHolder =
             watchedSeriesStateHolder ?: WatchedSeriesStateHolder(inMemoryStoreFactory(), profileManager)
@@ -1073,7 +1172,10 @@ class HomeStartupReviewFixesTest {
             calendarRepository = calendarRepository,
             trailerPlayerPool = mockk(relaxed = true),
             backgroundTrailerController = mockk(relaxed = true),
-            metaPreviewEnricher = metaPreviewEnricher
+            metaPreviewEnricher = metaPreviewEnricher,
+            topTenStore = topTenStore,
+            netflixViewsSource = mockk { coEvery { load() } returns null },
+            nielsenListsSource = mockk { coEvery { load() } returns null }
         )
         viewModel.startupGracePeriodActive = false
         viewModel.currentTmdbSettings = TmdbSettings(enabled = false)

@@ -1,0 +1,91 @@
+package com.nuvio.tv.core.topten
+
+import com.nuvio.tv.domain.model.ContentType
+import com.nuvio.tv.domain.model.MetaPreview
+import com.nuvio.tv.domain.model.PosterShape
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.time.LocalDate
+
+class NielsenListsTest {
+    private val ending = LocalDate.of(2026, 12, 6)
+    private val json = """{"weeks":[{"ending":"2026-12-06",
+        "originals":[{"title":"New Show","services":["netflix"],"minutes":1000}],
+        "library":[{"title":"Old Show","services":["hulu","netflix"],"minutes":1000}],
+        "movies":[{"title":"Film","services":["peacock"],"minutes":900},
+                  {"title":"Other Film","services":["netflix"],"minutes":900}]}]}"""
+
+    @Test
+    fun `a library show moves far towards its measured size, a new show only a little`() {
+        val lists = NielsenLists.parse(json, ending.plusWeeks(3))!!
+        val library = lists.adjust(show("Old Show"), 0.2)
+        val original = lists.adjust(show("New Show"), 0.2)
+        assertTrue("$library", library in 0.45..0.6)
+        assertTrue("$original", original in 0.25..0.3)
+        assertEquals(0.2, lists.adjust(show("Not Listed"), 0.2), 0.0)
+    }
+
+    @Test
+    fun `the numbers count for less as they get older, and then not at all`() {
+        val fresh = NielsenLists.parse(json, ending.plusWeeks(1))!!.adjust(show("Old Show"), 0.2)
+        val old = NielsenLists.parse(json, ending.plusWeeks(9))!!.adjust(show("Old Show"), 0.2)
+        assertTrue(fresh > old && old > 0.2)
+        assertNull(NielsenLists.parse(json, ending.plusDays(71)))
+    }
+
+    @Test
+    fun `a service counts more for the kind of title it is watched for`() {
+        val lists = NielsenLists.parse(json, ending.plusWeeks(3))!!
+        fun factor(id: String, kind: NielsenLists.Kind): Double {
+            val service = StreamingServiceSizes.all.single { it.id == id }
+            return lists.serviceFactor(service, TopTenRanking.weight(service), kind)
+        }
+        assertTrue(factor("peacock", NielsenLists.Kind.MOVIES) > 1)
+        assertTrue(factor("peacock", NielsenLists.Kind.SHOWS) < 1)
+        assertEquals(1.0, factor("netflix", NielsenLists.Kind.MOVIES), 0.001)
+        // Nielsen says nothing about it here.
+        assertEquals(1.0, factor("starz", NielsenLists.Kind.SHOWS), 0.0)
+    }
+
+    @Test
+    fun `short titles must match exactly, long ones may be part of a longer title`() {
+        val lists = NielsenLists.parse(
+            json.replace("Old Show", "The Rings of Power").replace("New Show", "The Body"), ending.plusWeeks(3)
+        )!!
+        assertTrue(lists.adjust(show("The Lord of the Rings: The Rings of Power"), 0.2) > 0.2)
+        assertEquals(0.2, lists.adjust(show("The Body in the Basement"), 0.2), 0.0)
+    }
+
+    @Test
+    fun `anything else than such a file is ignored`() {
+        listOf("", "<html>", "[]", "{}", """{"weeks":[{}]}""").forEach { assertNull(it, NielsenLists.parse(it, ending)) }
+    }
+
+    @Test
+    fun `the lists in the app are complete and name known services`() {
+        val file = listOf("src/main/assets", "app/src/main/assets").map { File(it, "top_ten_nielsen.json") }.first { it.exists() }
+        val weeks = com.google.gson.JsonParser.parseString(file.readText()).asJsonObject.getAsJsonArray("weeks")
+        val known = StreamingServiceSizes.all.map { it.id }.toSet()
+        weeks.map { it.asJsonObject }.forEach { week ->
+            listOf("originals", "library", "movies").forEach { list ->
+                val entries = week.getAsJsonArray(list).map { it.asJsonObject }
+                assertEquals(10, entries.size)
+                entries.forEach { entry ->
+                    assertTrue(entry["minutes"].asDouble > 0)
+                    assertTrue(entry.toString(), entry.getAsJsonArray("services").all { it.asString in known })
+                }
+            }
+        }
+        val newest = LocalDate.parse(weeks.first().asJsonObject["ending"].asString)
+        assertNotNull(NielsenLists.parse(file.readText(), newest.plusWeeks(3)))
+    }
+
+    private fun show(name: String) = MetaPreview(
+        id = name, type = ContentType.SERIES, name = name, poster = null, posterShape = PosterShape.POSTER,
+        background = null, logo = null, description = null, releaseInfo = null, imdbRating = null, genres = emptyList()
+    )
+}

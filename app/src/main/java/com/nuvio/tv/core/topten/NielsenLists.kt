@@ -1,0 +1,176 @@
+package com.nuvio.tv.core.topten
+
+import android.content.Context
+import android.util.Log
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.nuvio.tv.domain.model.MetaPreview
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.math.pow
+import kotlin.math.sqrt
+
+/**
+ * The last weeks of Nielsen's US streaming lists: how many minutes were watched, across services.
+ *
+ * They come out about three weeks late, so they only inform the ranking and never add a title.
+ * Checked against the daily lists and Nielsen's own numbers of two later weeks:
+ * - Library shows are watched about as much week after week. Old numbers say a lot about them.
+ * - New shows change quickly, so there the numbers count for little and fade within weeks.
+ * - Movies come and go within days. Old numbers made no difference, so they are not used.
+ */
+internal class NielsenLists private constructor(
+    private val shows: Map<String, Listing>,
+    private val minutesByService: Map<Kind, Map<String, Double>>
+) {
+    enum class Kind { SHOWS, MOVIES }
+
+    /** @property size next to a usual number one among new shows, which is 1. */
+    private class Listing(val size: Double, val share: Double)
+
+    /** Moves [score] towards what Nielsen measured for a show, less so the older that is. */
+    fun adjust(show: MetaPreview, score: Double): Double {
+        val listing = findTitle(shows, titleKey(show.name), MIN_PARTIAL_WORDS) ?: return score
+        return score.pow(1 - listing.share) * listing.size.pow(listing.share)
+    }
+
+    /**
+     * How much stronger or weaker a service is in shows or movies than its size suggests, 1 for no
+     * difference. It goes half of the way, which did better than none or all of it.
+     */
+    fun serviceFactor(service: StreamingServiceSize, weight: Double, kind: Kind): Double {
+        if (weight <= 0 || minutesByService.values.none { service.id in it }) return 1.0
+        val minutes = minutesByService[kind].orEmpty()
+        val largest = minutes[LARGEST_SERVICE] ?: return 1.0
+        // Being absent from ten titles is not the same as having no viewers.
+        val floor = largest * UNLISTED_SHARE
+        val measured = sqrt(((minutes[service.id] ?: 0.0) + floor) / (largest + floor))
+        return sqrt((measured / weight).coerceIn(MIN_FACTOR, MAX_FACTOR))
+    }
+
+    private class Week(
+        val ageDays: Long,
+        val originals: List<Entry>,
+        val library: List<Entry>,
+        val movies: List<Entry>
+    )
+
+    private class Entry(val title: String, val services: List<String>, val minutes: Double)
+
+    companion object {
+        private const val LARGEST_SERVICE = "netflix"
+        private const val MAX_AGE_DAYS = 70L
+        private const val MIN_PARTIAL_WORDS = 3
+        private const val UNLISTED_SHARE = 0.02
+        private const val MIN_FACTOR = 0.5
+        private const val MAX_FACTOR = 1.5
+
+        private const val LIBRARY_SHARE = 0.75
+        private const val LIBRARY_HALF_LIFE_DAYS = 56.0
+        private const val ORIGINAL_SHARE = 0.5
+        private const val ORIGINAL_HALF_LIFE_DAYS = 14.0
+
+        /** Null when the text is not such a file or holds no week that is recent enough. */
+        fun parse(json: String, today: LocalDate): NielsenLists? {
+            val weeks = runCatching {
+                JsonParser.parseString(json).asJsonObject.getAsJsonArray("weeks").map { it.asJsonObject.toWeek(today) }
+            }
+                .getOrNull()
+                .orEmpty()
+                .filter { it.ageDays in 0..MAX_AGE_DAYS }
+                .sortedBy { it.ageDays }
+            val usualNumberOne = weeks
+                .mapNotNull { week -> week.originals.maxOfOrNull { it.minutes } }
+                .sorted()
+                .let { it.getOrNull(it.size / 2) }
+                ?: return null
+
+            val shows = mutableMapOf<String, Listing>()
+            fun add(entries: List<Entry>, share: Double) = entries.forEach { entry ->
+                // The newest week comes first and wins.
+                shows.getOrPut(titleKey(entry.title)) { Listing(entry.minutes / usualNumberOne, share) }
+            }
+            weeks.forEach { week ->
+                add(week.originals, ORIGINAL_SHARE * 0.5.pow(week.ageDays / ORIGINAL_HALF_LIFE_DAYS))
+                add(week.library, LIBRARY_SHARE * 0.5.pow(week.ageDays / LIBRARY_HALF_LIFE_DAYS))
+            }
+            return NielsenLists(
+                shows,
+                mapOf(
+                    Kind.SHOWS to minutesByService(weeks.flatMap { it.originals + it.library }),
+                    Kind.MOVIES to minutesByService(weeks.flatMap { it.movies })
+                )
+            )
+        }
+
+        // Read by hand: the release build renames fields, which reading by reflection depends on.
+        private fun JsonObject.toWeek(today: LocalDate) = Week(
+            ageDays = ChronoUnit.DAYS.between(LocalDate.parse(this["ending"].asString), today),
+            originals = entries("originals"),
+            library = entries("library"),
+            movies = entries("movies")
+        )
+
+        private fun JsonObject.entries(list: String): List<Entry> =
+            getAsJsonArray(list).map { it.asJsonObject }.map { entry ->
+                Entry(
+                    title = entry["title"].asString,
+                    services = entry.getAsJsonArray("services").map { it.asString },
+                    minutes = entry["minutes"].asDouble
+                )
+            }.filter { it.minutes > 0 }
+
+        /** Nielsen does not split a title's minutes, so its services get equal parts. */
+        private fun minutesByService(entries: List<Entry>): Map<String, Double> {
+            val minutes = mutableMapOf<String, Double>()
+            entries.forEach { entry ->
+                entry.services.forEach { minutes.merge(it, entry.minutes / entry.services.size, Double::plus) }
+            }
+            return minutes
+        }
+    }
+}
+
+/**
+ * Reads the lists from this repository, where they are updated every week without a new release.
+ * The copy inside the app is the fallback.
+ */
+@Singleton
+class NielsenListsSource @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val client: OkHttpClient
+) {
+    internal suspend fun load(): NielsenLists? = withContext(Dispatchers.IO) {
+        val today = LocalDate.now()
+        attempt("repository") {
+            client.newCall(Request.Builder().url(URL).build()).execute().use { response ->
+                if (response.isSuccessful) NielsenLists.parse(response.body.string(), today) else null
+            }
+        } ?: attempt("app") {
+            NielsenLists.parse(context.assets.open(FILE).bufferedReader().use { it.readText() }, today)
+        }
+    }
+
+    private inline fun attempt(source: String, read: () -> NielsenLists?): NielsenLists? =
+        try {
+            read()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("NielsenLists", "Could not read Nielsen's lists from the $source", error)
+            null
+        }
+
+    private companion object {
+        const val FILE = "top_ten_nielsen.json"
+        const val URL = "https://raw.githubusercontent.com/melba7/NuvioTV/dev/app/src/main/assets/$FILE"
+    }
+}

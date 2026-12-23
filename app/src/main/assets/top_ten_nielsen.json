@@ -1,0 +1,200 @@
+{
+  "source": "https://www.nielsen.com/data-center/top-ten/ (streaming, minutes in millions, newest week first)",
+  "weeks": [
+    {
+      "ending": "2026-12-06",
+      "originals": [
+        {"title": "The Hunting Wives", "services": ["netflix"], "minutes": 1704},
+        {"title": "Trinity", "services": ["netflix"], "minutes": 767},
+        {"title": "The Rings of Power", "services": ["prime"], "minutes": 523},
+        {"title": "Percy Jackson and the Olympians", "services": ["disney", "hulu", "netflix"], "minutes": 479},
+        {"title": "Pride and Prejudice", "services": ["netflix"], "minutes": 473},
+        {"title": "Tulsa King", "services": ["paramount"], "minutes": 439},
+        {"title": "The Body", "services": ["netflix"], "minutes": 393},
+        {"title": "Ms. Rachel", "services": ["netflix"], "minutes": 367},
+        {"title": "The Great British Baking Show", "services": ["netflix"], "minutes": 302},
+        {"title": "Dig", "services": ["peacock"], "minutes": 279}
+      ],
+      "library": [
+        {"title": "The Big Bang Theory", "services": ["hbomax"], "minutes": 847},
+        {"title": "Grey's Anatomy", "services": ["hulu", "netflix"], "minutes": 792},
+        {"title": "From", "services": ["netflix"], "minutes": 757},
+        {"title": "Bob's Burgers", "services": ["hulu"], "minutes": 711},
+        {"title": "Bluey", "services": ["disney"], "minutes": 663},
+        {"title": "Will Trent", "services": ["disney", "hulu", "netflix"], "minutes": 660},
+        {"title": "Family Guy", "services": ["hulu"], "minutes": 651},
+        {"title": "South Park", "services": ["hbomax", "paramount"], "minutes": 628},
+        {"title": "The Neighborhood", "services": ["netflix", "paramount"], "minutes": 600},
+        {"title": "SpongeBob SquarePants", "services": ["paramount"], "minutes": 580}
+      ],
+      "movies": [
+        {"title": "The Man with the Bag", "services": ["prime"], "minutes": 1150},
+        {"title": "The Super Mario Galaxy Movie", "services": ["netflix", "peacock"], "minutes": 860},
+        {"title": "Dr. Seuss' The Grinch", "services": ["netflix"], "minutes": 630},
+        {"title": "Home Alone", "services": ["disney"], "minutes": 542},
+        {"title": "In a Holidaze", "services": ["netflix"], "minutes": 453},
+        {"title": "Elf", "services": ["hbomax"], "minutes": 396},
+        {"title": "Home Alone 2: Lost in New York", "services": ["disney"], "minutes": 347},
+        {"title": "The Peanuts Movie", "services": ["netflix"], "minutes": 311},
+        {"title": "How the Grinch Stole Christmas", "services": ["peacock"], "minutes": 295},
+        {"title": "The Mosquito Bowl", "services": ["netflix"], "minutes": 280}
+      ]
+    },
+    {
+      "ending": "2026-11-29",
+      "originals": [
+        {"title": "The Hunting Wives", "services": ["netflix"], "minutes": 1141},
+        {"title": "The Rings of Power", "services": ["prime"], "minutes": 831},
+        {"title": "Percy Jackson and the Olympians", "services": ["disney", "hulu", "netflix"], "minutes": 711},
+        {"title": "The Trials of Karen Read", "services": ["netflix"], "minutes": 639},
+        {"title": "The Body", "services": ["netflix"], "minutes": 609},
+        {"title": "The Great British Baking Show", "services": ["netflix"], "minutes": 514},
+        {"title": "Dig", "services": ["peacock"], "minutes": 495},
+        {"title": "Tulsa King", "services": ["paramount"], "minutes": 465},
+        {"title": "Blade Runner 2099", "services": ["prime"], "minutes": 403},
+        {"title": "Ms. Rachel", "services": ["netflix"], "minutes": 386}
+      ],
+      "library": [
+        {"title": "From", "services": ["netflix"], "minutes": 1167},
+        {"title": "The Big Bang Theory", "services": ["hbomax"], "minutes": 878},
+        {"title": "Bluey", "services": ["disney"], "minutes": 861},
+        {"title": "Bob's Burgers", "services": ["hulu"], "minutes": 846},
+        {"title": "Grey's Anatomy", "services": ["hulu", "netflix"], "minutes": 829},
+        {"title": "SpongeBob SquarePants", "services": ["paramount"], "minutes": 751},
+        {"title": "Will Trent", "services": ["disney", "hulu", "netflix"], "minutes": 642},
+        {"title": "The Neighborhood", "services": ["netflix", "paramount"], "minutes": 632},
+        {"title": "Family Guy", "services": ["hulu"], "minutes": 582},
+        {"title": "The First 48", "services": ["hulu", "netflix", "peacock"], "minutes": 572}
+      ],
+      "movies": [
+        {"title": "Steps", "services": ["netflix"], "minutes": 786},
+        {"title": "The Mosquito Bowl", "services": ["netflix"], "minutes": 607},
+        {"title": "Home Alone", "services": ["disney"], "minutes": 596},
+        {"title": "Dr. Seuss' The Grinch", "services": ["peacock"], "minutes": 595},
+        {"title": "Guarding Stars", "services": ["netflix"], "minutes": 497},
+        {"title": "Elf", "services": ["hbomax"], "minutes": 397},
+        {"title": "Clashing Through the Snow", "services": ["prime"], "minutes": 360},
+        {"title": "The Hunger Games: Catching Fire", "services": ["hulu", "disney", "peacock"], "minutes": 354},
+        {"title": "How the Grinch Stole Christmas", "services": ["peacock"], "minutes": 335},
+        {"title": "Home Alone 2: Lost in New York", "services": ["disney"], "minutes": 326}
+      ]
+    },
+    {
+      "ending": "2026-11-22",
+      "originals": [
+        {"title": "The Body", "services": ["netflix"], "minutes": 948},
+        {"title": "The Rings of Power", "services": ["prime"], "minutes": 807},
+        {"title": "Tulsa King", "services": ["paramount"], "minutes": 489},
+        {"title": "The Great British Baking Show", "services": ["netflix"], "minutes": 486},
+        {"title": "Ms. Rachel", "services": ["netflix"], "minutes": 445},
+        {"title": "Percy Jackson and the Olympians", "services": ["disney", "hulu", "netflix"], "minutes": 411},
+        {"title": "The Good Daughter", "services": ["peacock"], "minutes": 396},
+        {"title": "The Secret Lives of Mormon Wives", "services": ["hulu"], "minutes": 370},
+        {"title": "Black Doves", "services": ["netflix"], "minutes": 322},
+        {"title": "MobLand", "services": ["paramount"], "minutes": 316}
+      ],
+      "library": [
+        {"title": "From", "services": ["netflix"], "minutes": 1266},
+        {"title": "Grey's Anatomy", "services": ["hulu", "netflix"], "minutes": 814},
+        {"title": "The Big Bang Theory", "services": ["hbomax"], "minutes": 776},
+        {"title": "Bluey", "services": ["disney"], "minutes": 750},
+        {"title": "Bob's Burgers", "services": ["hulu"], "minutes": 629},
+        {"title": "SpongeBob SquarePants", "services": ["paramount"], "minutes": 594},
+        {"title": "NCIS", "services": ["netflix", "paramount"], "minutes": 574},
+        {"title": "The First 48", "services": ["hulu", "netflix", "peacock"], "minutes": 558},
+        {"title": "The Neighborhood", "services": ["netflix", "paramount"], "minutes": 556},
+        {"title": "Family Guy", "services": ["hulu"], "minutes": 555}
+      ],
+      "movies": [
+        {"title": "Guarding Stars", "services": ["netflix"], "minutes": 724},
+        {"title": "Steps", "services": ["netflix"], "minutes": 498},
+        {"title": "Heartland", "services": ["netflix"], "minutes": 412},
+        {"title": "Obsession", "services": ["netflix", "peacock"], "minutes": 401},
+        {"title": "Madden", "services": ["prime"], "minutes": 313},
+        {"title": "The End of Oak Street", "services": ["hbomax"], "minutes": 289},
+        {"title": "Dr. Seuss' The Grinch", "services": ["peacock"], "minutes": 280},
+        {"title": "PAW Patrol: The Movie", "services": ["paramount"], "minutes": 237},
+        {"title": "Home Alone", "services": ["disney"], "minutes": 235},
+        {"title": "Avengers: Endgame", "services": ["disney"], "minutes": 231}
+      ]
+    },
+    {
+      "ending": "2026-11-15",
+      "originals": [
+        {"title": "The Rings of Power", "services": ["prime"], "minutes": 866},
+        {"title": "VisionQuest", "services": ["disney"], "minutes": 696},
+        {"title": "Black Doves", "services": ["netflix"], "minutes": 580},
+        {"title": "Love Is Blind", "services": ["netflix"], "minutes": 534},
+        {"title": "Tulsa King", "services": ["paramount"], "minutes": 506},
+        {"title": "The Body", "services": ["netflix"], "minutes": 498},
+        {"title": "The Great British Baking Show", "services": ["netflix"], "minutes": 465},
+        {"title": "The Secret Lives of Mormon Wives", "services": ["hulu"], "minutes": 461},
+        {"title": "Ms. Rachel", "services": ["netflix"], "minutes": 442},
+        {"title": "The Good Daughter", "services": ["peacock"], "minutes": 398}
+      ],
+      "library": [
+        {"title": "From", "services": ["netflix"], "minutes": 1545},
+        {"title": "Grey's Anatomy", "services": ["hulu", "netflix"], "minutes": 937},
+        {"title": "The Big Bang Theory", "services": ["hbomax"], "minutes": 801},
+        {"title": "Bluey", "services": ["disney"], "minutes": 797},
+        {"title": "SpongeBob SquarePants", "services": ["paramount"], "minutes": 724},
+        {"title": "The Neighborhood", "services": ["netflix", "paramount"], "minutes": 584},
+        {"title": "Family Guy", "services": ["hulu"], "minutes": 578},
+        {"title": "Will Trent", "services": ["hulu", "netflix"], "minutes": 574},
+        {"title": "Bob's Burgers", "services": ["hulu"], "minutes": 573},
+        {"title": "The First 48", "services": ["hulu", "netflix", "peacock"], "minutes": 564}
+      ],
+      "movies": [
+        {"title": "The Gospel of Christmas", "services": ["netflix"], "minutes": 372},
+        {"title": "Reminders of Him", "services": ["peacock", "netflix"], "minutes": 337},
+        {"title": "Avengers: Endgame", "services": ["disney"], "minutes": 315},
+        {"title": "Heartland", "services": ["netflix"], "minutes": 314},
+        {"title": "The End of Oak Street", "services": ["hbomax"], "minutes": 299},
+        {"title": "Hunting Season", "services": ["prime"], "minutes": 274},
+        {"title": "Funny Money: The Dane Cook Story", "services": ["netflix"], "minutes": 249},
+        {"title": "A Dog's Perfect Christmas", "services": ["netflix"], "minutes": 246},
+        {"title": "Dr. Seuss' The Grinch", "services": ["peacock"], "minutes": 231},
+        {"title": "Never Surrender", "services": ["netflix"], "minutes": 229}
+      ]
+    },
+    {
+      "ending": "2026-11-08",
+      "originals": [
+        {"title": "Love Is Blind", "services": ["netflix"], "minutes": 691},
+        {"title": "Nobody Wants This", "services": ["netflix"], "minutes": 559},
+        {"title": "The Diplomat", "services": ["netflix"], "minutes": 545},
+        {"title": "Tulsa King", "services": ["paramount"], "minutes": 504},
+        {"title": "VisionQuest", "services": ["disney"], "minutes": 496},
+        {"title": "The Terminal List", "services": ["prime"], "minutes": 476},
+        {"title": "Taken: Natalee Holloway", "services": ["netflix"], "minutes": 474},
+        {"title": "The Great British Baking Show", "services": ["netflix"], "minutes": 453},
+        {"title": "Ms. Rachel", "services": ["netflix"], "minutes": 436},
+        {"title": "Lupin", "services": ["netflix"], "minutes": 316}
+      ],
+      "library": [
+        {"title": "From", "services": ["netflix"], "minutes": 1685},
+        {"title": "Grey's Anatomy", "services": ["hulu", "netflix"], "minutes": 857},
+        {"title": "The Big Bang Theory", "services": ["hbomax"], "minutes": 817},
+        {"title": "Bluey", "services": ["disney"], "minutes": 801},
+        {"title": "Bob's Burgers", "services": ["hulu"], "minutes": 707},
+        {"title": "SpongeBob SquarePants", "services": ["paramount"], "minutes": 661},
+        {"title": "NCIS", "services": ["hulu", "netflix", "paramount"], "minutes": 520},
+        {"title": "Family Guy", "services": ["hulu"], "minutes": 519},
+        {"title": "Law & Order: Special Victims Unit", "services": ["hulu", "netflix", "peacock"], "minutes": 513},
+        {"title": "The First 48", "services": ["hulu", "netflix", "peacock"], "minutes": 491}
+      ],
+      "movies": [
+        {"title": "The Day After Tomorrow", "services": ["netflix"], "minutes": 404},
+        {"title": "Minions & Monsters", "services": ["peacock"], "minutes": 280},
+        {"title": "A Dog's Perfect Christmas", "services": ["netflix"], "minutes": 264},
+        {"title": "The Croods", "services": ["netflix", "peacock"], "minutes": 212},
+        {"title": "Kidnapped in Her Own Home: The Martha Carelli Story", "services": ["netflix"], "minutes": 197},
+        {"title": "Dr. Seuss' The Grinch", "services": ["peacock"], "minutes": 184},
+        {"title": "Champions", "services": ["netflix"], "minutes": 180},
+        {"title": "King Arthur: Legend of the Sword", "services": ["netflix"], "minutes": 179},
+        {"title": "Home Alone", "services": ["disney"], "minutes": 177},
+        {"title": "Collision Course", "services": ["netflix"], "minutes": 162}
+      ]
+    }
+  ]
+}

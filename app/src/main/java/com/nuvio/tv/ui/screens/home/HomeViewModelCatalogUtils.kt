@@ -100,8 +100,9 @@ private fun HomeViewModel.reindexCatalogRow(
     }
 }
 
+// The combined Top 10 rows come from storage, so they do not show that the catalogs were loaded.
 internal fun HomeViewModel.hasAnyCatalogRows(): Boolean = synchronized(catalogStateLock) {
-    catalogsMap.isNotEmpty()
+    catalogsMap.keys.any { it !in TOP_TEN_KEYS }
 }
 
 internal fun HomeViewModel.hasRenderableCatalogRows(): Boolean = synchronized(catalogStateLock) {
@@ -232,6 +233,7 @@ internal fun HomeViewModel.rebuildCatalogOrder(addons: List<Addon>) {
     val defaultOrder = buildDefaultCatalogOrder(addons)
     val collectionKeys = collectionsCache.map { "collection_${it.id}" }
     val allAvailable = (defaultOrder + collectionKeys).toSet()
+    val topTenKeys = if (currentTopTenSources(addons).isNotEmpty()) TOP_TEN_KEYS else emptyList()
 
     if (followAddonsOrderEnabled) {
         // In follow addons order mode, addon catalogs always stay in manifest order.
@@ -286,12 +288,14 @@ internal fun HomeViewModel.rebuildCatalogOrder(addons: List<Addon>) {
 
             synchronized(catalogStateLock) {
                 catalogOrder.clear()
+                catalogOrder.addAll(topTenKeys)
                 catalogOrder.addAll(normalized)
             }
         } else {
             // No saved order - manifest order + collections at end
             synchronized(catalogStateLock) {
                 catalogOrder.clear()
+                catalogOrder.addAll(topTenKeys)
                 catalogOrder.addAll(defaultOrder + collectionKeys)
             }
         }
@@ -309,6 +313,7 @@ internal fun HomeViewModel.rebuildCatalogOrder(addons: List<Addon>) {
 
         synchronized(catalogStateLock) {
             catalogOrder.clear()
+            catalogOrder.addAll(topTenKeys)
             catalogOrder.addAll(mergedOrder)
         }
     }

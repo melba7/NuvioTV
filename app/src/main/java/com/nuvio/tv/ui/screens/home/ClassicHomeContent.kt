@@ -834,7 +834,8 @@ fun ClassicHomeContent(
                         showPosterLabels = uiState.posterLabelsEnabled,
                         showImdbRatings = uiState.homeImdbRatingsVisibility.showRatings,
                         showAddonName = uiState.catalogAddonNameEnabled,
-                        showCatalogTypeSuffix = uiState.catalogTypeSuffixEnabled,
+                        showCatalogTypeSuffix = uiState.catalogTypeSuffixEnabled &&
+                            catalogRow.addonId != TOP_TEN_ADDON_ID,
                         focusedPosterBackdropExpandEnabled = uiState.focusedPosterBackdropExpandEnabled,
                         focusedPosterBackdropExpandDelaySeconds = uiState.focusedPosterBackdropExpandDelaySeconds,
                         focusedPosterBackdropTrailerEnabled = uiState.focusedPosterBackdropTrailerEnabled,

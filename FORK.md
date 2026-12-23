@@ -8,6 +8,12 @@ supported by the Nuvio team.
 
 - In reality shows, the opening recap and the previews around ad breaks are found from the
   subtitles and skipped. The switch is in Settings > Playback, "Skip Recaps and Previews".
+- Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
+  merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
+  big each service is, by the weekly views Netflix publishes and by Nielsen's weekly lists. The app
+  reads those lists from `app/src/main/assets/top_ten_nielsen.json` on `dev`; they are updated every
+  week, without a release. The numbers in `StreamingServiceSizes.kt` and `NetflixViews.kt` are
+  reviewed every quarter.
 - Updates come from this repository's releases, and "Install updates automatically" is on from
   the start.
 

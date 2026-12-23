@@ -137,6 +137,9 @@
     <string name="error_stream_tried_issues">Tried stream addons: %1$s. Streams could not be loaded for id=%2$s (type=%3$s). Issues: %4$s.</string>
 
     <string name="continue_watching">Continue Watching</string>
+    <string name="home_top_ten_shows">Top 10 Shows</string>
+    <string name="home_top_ten_movies">Top 10 Movies</string>
+    <string name="home_top_ten_source">All services</string>
     <string name="cw_upcoming">Upcoming</string>
     <string name="cw_next_up">Next Up</string>
     <string name="cw_next_up_short">Next</string>

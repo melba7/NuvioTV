@@ -117,6 +117,9 @@ internal fun HomeViewModel.loadCustomCatalogTitlesPipeline() {
         layoutPreferenceDataStore.customCatalogTitles.collectLatest { titles ->
             if (titles == customCatalogTitles) return@collectLatest
             customCatalogTitles = titles
+            // A service's Top 10 can be known by the title the user gave it.
+            rebuildCatalogOrder(addonsCache)
+            refreshTopTenRows()
             scheduleUpdateCatalogRows()
         }
     }
@@ -258,6 +261,9 @@ internal suspend fun HomeViewModel.loadAllCatalogsPipeline(
         }
 
         rebuildCatalogOrder(addons)
+        restoreTopTenRows(addons)
+        if (generation != catalogLoadGeneration) return
+        refreshTopTenRows()
 
         // Hero has its own catalog sources (heroCatalogKeys) configured
         // independently in Layout Settings.  When the user has explicitly
@@ -824,11 +830,13 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
         )
         // When orderedRows is empty (all catalogs disabled), include any
         // hero-only loaded catalogs as fallback hero sources.
-        val allHeroFallbackRows = if (orderedRows.isNotEmpty()) {
-            orderedRows
+        // The combined Top 10 rows only repeat titles from other rows, so they are no source.
+        val heroFallbackOrderedRows = orderedRows.filter { it.addonId != TOP_TEN_ADDON_ID }
+        val allHeroFallbackRows = if (heroFallbackOrderedRows.isNotEmpty()) {
+            heroFallbackOrderedRows
         } else {
             val nonOrderedRows = catalogSnapshot.keys
-                .filter { it !in orderedKeySet }
+                .filter { it !in orderedKeySet && it !in TOP_TEN_KEYS }
                 .mapNotNull { catalogSnapshot[it] }
             if (hideUnreleased) {
                 val today = LocalDate.now()
@@ -895,6 +903,10 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
                 placeholderDescriptors.associateBy { it.catalogKey }
             }
             val addedCollectionIds = mutableSetOf<String>()
+            // First of all, above pinned collections too.
+            TOP_TEN_KEYS.filter { it in orderedKeys }.forEach { key ->
+                displayRowsByKey[key]?.takeIf { it.items.isNotEmpty() }?.let { add(HomeRow.Catalog(it)) }
+            }
             collectionsCache.forEach { collection ->
                 val key = "collection_${collection.id}"
             if (collection.pinToTop && key !in disabledHomeCatalogKeys && addedCollectionIds.add(collection.id)) {
@@ -902,7 +914,7 @@ internal suspend fun HomeViewModel.updateCatalogRowsPipeline() {
             }
         }
         for (key in orderedKeys) {
-            if (key in disabledHomeCatalogKeys) continue
+            if (key in disabledHomeCatalogKeys || key in TOP_TEN_KEYS) continue
             val collectionEntry = collectionsSnapshot[key]
             if (collectionEntry != null) {
                 if (!collectionEntry.pinToTop && addedCollectionIds.add(collectionEntry.id)) {
@@ -1361,6 +1373,7 @@ internal fun HomeViewModel.mergeRefreshedCatalogRow(
 
 
 internal fun HomeViewModel.refreshVisibleCatalogsPipeline(requestedByUser: Boolean = false, forceReplace: Boolean = false) {
+    refreshTopTenRows(force = requestedByUser || forceReplace)
     val loadedKeys = synchronized(catalogStateLock) { catalogsMap.keys.toSet() }
     if (loadedKeys.isEmpty()) return
 

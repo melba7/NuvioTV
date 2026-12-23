@@ -20,6 +20,8 @@ name: Build and release this fork
 on:
   push:
     branches: [dev]
+    # Updated every week and read by the app straight from dev, so it needs no new build.
+    paths-ignore: ['app/src/main/assets/top_ten_nielsen.json']
   workflow_dispatch:
 
 permissions:

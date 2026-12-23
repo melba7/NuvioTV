@@ -713,7 +713,11 @@ fun GridHomeContent(
                             "series" -> strTypeSeries
                             else -> gridItem.type.replaceFirstChar { it.uppercase() }
                         }
-                        val displayName = if (uiState.catalogTypeSuffixEnabled && typeLabel.isNotBlank()) {
+                        val displayName = if (
+                            uiState.catalogTypeSuffixEnabled &&
+                            typeLabel.isNotBlank() &&
+                            gridItem.addonId != TOP_TEN_ADDON_ID
+                        ) {
                             "${gridItem.catalogName.replaceFirstChar { it.uppercase() }} - $typeLabel"
                         } else {
                             gridItem.catalogName.replaceFirstChar { it.uppercase() }

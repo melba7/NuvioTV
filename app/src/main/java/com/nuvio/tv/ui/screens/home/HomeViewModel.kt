@@ -108,7 +108,12 @@ class HomeViewModel @Inject constructor(
         tmdbService,
         tmdbMetadataService,
         mdbListRepository
-    )
+    ),
+    internal val topTenStore: com.nuvio.tv.core.topten.TopTenStore = com.nuvio.tv.core.topten.TopTenStore(appContext),
+    internal val netflixViewsSource: com.nuvio.tv.core.topten.NetflixViewsSource =
+        com.nuvio.tv.core.topten.NetflixViewsSource(okhttp3.OkHttpClient()),
+    internal val nielsenListsSource: com.nuvio.tv.core.topten.NielsenListsSource =
+        com.nuvio.tv.core.topten.NielsenListsSource(appContext, okhttp3.OkHttpClient())
 ) : ViewModel() {
     companion object {
         internal const val TAG = "HomeViewModel"
@@ -261,6 +266,7 @@ class HomeViewModel @Inject constructor(
     internal var customCatalogTitles: Map<String, String> = emptyMap()
     internal var currentHeroCatalogKeys: List<String> = emptyList()
     internal var catalogUpdateJob: Job? = null
+    internal var topTenJob: Job? = null
     internal var hasRenderedFirstCatalog = false
     internal var firstCatalogRenderPending = false
     internal var catalogUpdateComputing = false
