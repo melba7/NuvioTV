@@ -7,8 +7,22 @@ import kotlin.random.Random
 internal class LookFilm {
     class Shot(val fromMs: Long, val untilMs: Long, val place: Int, val camera: Int)
 
+    /** A box with letters, from column 4 to 11 in rows 14 and 15, or as far as it has slid in. */
+    private class Box(val fromMs: Long, val untilMs: Long, val brightness: List<Int>, val blue: Int, val red: Int)
+
     val shots = ArrayList<Shot>()
+    private val boxes = ArrayList<Box>()
     private val random = Random(4)
+
+    /** A sign that comes up with the next shot. */
+    fun orangeSign() = sign(3_400, listOf(158, 164, 164, 169, 151, 167, 146, 139), blue = 77, red = 168)
+
+    fun greenSign(lengthMs: Long = 3_400) = sign(lengthMs, listOf(90, 95, 120, 130, 88, 125, 97, 92), blue = 105, red = 84)
+
+    private fun sign(lengthMs: Long, brightness: List<Int>, blue: Int, red: Int) {
+        val fromMs = shots.lastOrNull()?.untilMs ?: 0L
+        boxes += Box(fromMs, fromMs + lengthMs, brightness, blue, red)
+    }
 
     fun shot(untilMs: Long, place: Int, camera: Int) {
         shots += Shot(shots.lastOrNull()?.untilMs ?: 0L, untilMs, place, camera)
@@ -58,6 +72,17 @@ internal class LookFilm {
             val block = row / 2 * 8 + column / 2
             fields[PictureLook.BRIGHTNESS_FIELDS + at] = blues[block].toByte()
             fields[PictureLook.BRIGHTNESS_FIELDS + PictureLook.COLOUR_FIELDS + at] = reds[block].toByte()
+        }
+        for (box in boxes) if (timeMs in box.fromMs until box.untilMs) {
+            // It slides in from the left.
+            val columns = minOf(8, ((timeMs - box.fromMs) / 40).toInt())
+            for (row in 14..15) for (column in 0 until columns) {
+                fields[row * PictureLook.COLUMNS + 4 + column] = (box.brightness[column] + noise.nextInt(-1, 2)).toByte()
+            }
+            for (column in 0 until columns / 2) {
+                fields[PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2 + 2 + column] = box.blue.toByte()
+                fields[PictureLook.BRIGHTNESS_FIELDS + PictureLook.COLOUR_FIELDS + 7 * PictureLook.COLUMNS / 2 + 2 + column] = box.red.toByte()
+            }
         }
         return PictureLook(timeMs, fields)
     }

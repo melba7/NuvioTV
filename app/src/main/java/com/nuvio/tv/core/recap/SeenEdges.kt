@@ -30,7 +30,10 @@ internal class SeenEdges(
 
     companion object {
         /** Goes up whenever the pictures are read in another way than before. */
-        private const val HEADER = "recap-edges-3"
+        private const val HEADER = "recap-edges-4"
+
+        /** The one before was right about the starts of previews that end in a black screen, and only about those. */
+        private const val HEADER_BEFORE = "recap-edges-3"
         private const val BLACK = "black"
         private const val START = "start"
         private const val END = "end"
@@ -42,7 +45,7 @@ internal class SeenEdges(
          */
         fun decode(encoded: String, video: RecapVideoMark): SeenEdges? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
-            val head = rows.firstOrNull()?.takeIf { it.size == 3 && it[0] == HEADER } ?: return null
+            val head = rows.firstOrNull()?.takeIf { it.size == 3 && (it[0] == HEADER || it[0] == HEADER_BEFORE) } ?: return null
             if (!video.hasLength(head[1].toLongOrNull() ?: return null)) return null
             val blacks = ArrayList<BlackScreen>()
             val starts = HashMap<RecapSegment.Talk, Long>()
@@ -58,6 +61,7 @@ internal class SeenEdges(
                     else -> return null
                 }
             }
+            if (head[0] == HEADER_BEFORE && blacks.isEmpty()) starts.clear()
             return SeenEdges(blacks, starts, scenes, ends)
         }
 
