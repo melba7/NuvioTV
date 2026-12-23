@@ -220,7 +220,8 @@ jobs:
           :app:testFullReleaseUnitTest
           --tests 'com.nuvio.tv.updater.*'
           --tests 'com.nuvio.tv.core.recap.*'
-          --tests 'com.nuvio.tv.ui.screens.player.SubtitleSkipIntervalsTest'
+          --tests 'com.nuvio.tv.ui.screens.player.SubtitleSkip*'
+          --tests 'com.nuvio.tv.ui.screens.player.SkipIntroVisibilityRulesTest'
           :app:assembleFullRelease
           --stacktrace
 

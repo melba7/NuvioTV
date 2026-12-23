@@ -275,6 +275,9 @@ object RecapDetector {
             var strays = 0
             var k = i + 1
             while (k < n && lines[k].startMs - lines[last].endMs <= MAX_SEGMENT_GAP_MS) {
+                // A line said before within this very run: the real scene starts right after its
+                // own preview.
+                if (partner[k] in i..last) break
                 if (partner[k] >= 0) {
                     last = k
                     strays = 0
@@ -316,9 +319,11 @@ object RecapDetector {
             if (shape.partnerRegions == 1 && shape.partnerClearlyFuller) verdicts[index] = RecapSegmentKind.REPLAY
         }
 
+        val edges = RunEdges(lines, stream, judged, partner, vocabulary)
         val out = ArrayList<RecapSegment>()
-        for ((index, run) in runs.withIndex()) {
+        for ((index, core) in runs.withIndex()) {
             val kind = verdicts[index] ?: continue
+            val run = edges.widen(core)
             var copies = 0
             var judgedLines = 0
             for (q in run.first..run.last) {
@@ -339,6 +344,115 @@ object RecapDetector {
     }
 
     private class Run(val first: Int, val last: Int)
+
+    /**
+     * Finds the clips at either end of a run that a word for word comparison misses: a line that
+     * was cut or captioned a little differently, one too plain to count as evidence by itself, and
+     * speech the captions give no words for. They belong to the run when the scenes it was cut from
+     * have them too.
+     */
+    private class RunEdges(
+        private val lines: List<Line>,
+        private val stream: RecapWordStream,
+        private val judged: BooleanArray,
+        private val partner: IntArray,
+        private val vocabulary: RecapVocabulary,
+    ) {
+        fun widen(run: Run): Run {
+            val partners = (run.first..run.last).mapNotNull { q -> partner[q].takeIf { it >= 0 } }
+            val sources = partners.map { lines[it].startMs }
+            return Run(walk(run, run.first, -1, sources), overShortTail(run, walk(run, run.last, 1, sources)))
+        }
+
+        /**
+         * A preview ends with a pause. A few words that follow its last line at once and are
+         * followed by a long pause themselves are the end of the same clip, not a new scene.
+         */
+        private fun overShortTail(run: Run, edge: Int): Int {
+            var last = edge
+            var added = 0
+            for (k in edge + 1 until lines.size) {
+                val line = lines[k]
+                if (line.kind == LineKind.CREDIT) return last
+                if (!line.isSpoken) continue
+                val pauseMs = line.startMs - lines[last].endMs
+                if (pauseMs >= TAIL_LONG_PAUSE_MS) return last
+                added++
+                if (pauseMs > TAIL_SHORT_PAUSE_MS || added > MAX_TAIL_LINES || partner[k] in run.first..run.last ||
+                    line.endMs - lines[edge].endMs > MAX_TAIL_MS
+                ) return edge
+                last = k
+            }
+            return edge
+        }
+
+        private fun walk(run: Run, edge: Int, step: Int, sources: List<Long>): Int {
+            var last = edge
+            // How far the scene this clip was cut from is away, while the clip goes on.
+            var offsetMs: Long? = partner[edge].takeIf { it >= 0 }?.let { lines[it].startMs - lines[edge].startMs }
+            var strays = 0
+            var k = edge + step
+            while (k in lines.indices) {
+                val pauseMs = if (step > 0) lines[k].startMs - lines[last].endMs else lines[last].startMs - lines[k].endMs
+                if (pauseMs > MAX_EDGE_PAUSE_MS) break
+                val line = lines[k]
+                val source = when {
+                    line.kind == LineKind.CREDIT -> break
+                    line.kind == LineKind.SOUND -> { k += step; continue }
+                    else -> continuation(k, offsetMs) ?: if (line.kind == LineKind.SPEECH) looseMatch(k, sources) else null
+                }
+                if (source != null && source in run.first..run.last) break
+                if (source != null) {
+                    last = k
+                    strays = 0
+                    offsetMs = lines[source].startMs - line.startMs
+                } else if (line.kind == LineKind.SPEECH) {
+                    strays++
+                    if (strays > MAX_EDGE_STRAYS) break
+                }
+                k += step
+            }
+            return last
+        }
+
+        /** The line at the same distance as the clip so far, when it says the same. */
+        private fun continuation(k: Int, offsetMs: Long?): Int? {
+            if (offsetMs == null) return null
+            val target = lines[k].startMs + offsetMs
+            var best = -1
+            for (m in lines.indices) {
+                val apart = abs(lines[m].startMs - target)
+                if (apart > SAME_CLIP_SLACK_MS || lines[m].kind != lines[k].kind) continue
+                if (best < 0 || apart < abs(lines[best].startMs - target)) best = m
+            }
+            if (best < 0) return null
+            if (lines[k].kind == LineKind.UNHEARD_SPEECH) return best
+            val here = lines[k].words
+            val there = lines[best].words
+            val shared = here.count { it in there }
+            return best.takeIf { shared * 2 >= here.size }
+        }
+
+        private fun looseMatch(k: Int, sources: List<Long>): Int? {
+            val words = stream.lineWords[k]
+            val information = RecapMatcher.information(words, vocabulary)
+            if (words.size < 2 || information < PLAIN_EDGE_INFORMATION) return null
+            val at = lines[k].startMs
+            val nearby = RecapMatcher.find(words, stream, vocabulary) { p ->
+                val there = lines[stream.lineOfWord[p]].startMs
+                abs(there - at) >= MIN_REPEAT_DISTANCE_MS && sources.any { abs(it - there) <= SAME_SCENE_MS }
+            }
+            val needed = if (judged[k]) EDGE_HIT else EDGE_HIT_PLAIN
+            if (nearby != null && nearby.score >= needed) return stream.lineOfWord[nearby.position]
+            if (information < RICH_EDGE_INFORMATION) return null
+            val forward = sources.isNotEmpty() && sources.count { it > at } * 2 >= sources.size
+            val anywhere = RecapMatcher.find(words, stream, vocabulary) { p ->
+                val apart = lines[stream.lineOfWord[p]].startMs - at
+                if (forward) apart >= MIN_REPEAT_DISTANCE_MS else apart <= -MIN_REPEAT_DISTANCE_MS
+            }
+            return anywhere?.takeIf { it.score >= EDGE_HIT_ANYWHERE }?.let { stream.lineOfWord[it.position] }
+        }
+    }
 
     private enum class Comparison { EXCERPT_OF_PARTNER, SAME_AS_PARTNER, FULLER_THAN_PARTNER }
 
@@ -481,6 +595,20 @@ object RecapDetector {
     private const val MIN_SEGMENT_MS = 8_000L
 
     private const val JOIN_GAP_MS = 6_000L
+
+    private const val TAIL_SHORT_PAUSE_MS = 1_500L
+    private const val TAIL_LONG_PAUSE_MS = 5_000L
+    private const val MAX_TAIL_LINES = 3
+    private const val MAX_TAIL_MS = 8_000L
+    private const val MAX_EDGE_PAUSE_MS = 8_000L
+    private const val MAX_EDGE_STRAYS = 1
+    private const val SAME_CLIP_SLACK_MS = 1_200L
+    private const val SAME_SCENE_MS = 90_000L
+    private const val PLAIN_EDGE_INFORMATION = 0.9f
+    private const val RICH_EDGE_INFORMATION = 3.0f
+    private const val EDGE_HIT = 0.6f
+    private const val EDGE_HIT_PLAIN = 0.9f
+    private const val EDGE_HIT_ANYWHERE = 0.7f
 
     private const val LEAD_IN_MS = 1_000L
     private const val LEAD_OUT_MS = 1_500L

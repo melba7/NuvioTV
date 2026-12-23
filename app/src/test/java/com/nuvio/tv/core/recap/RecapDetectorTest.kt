@@ -133,6 +133,50 @@ class RecapDetectorTest {
     }
 
     @Test
+    fun `a preview is covered up to clips that are worded differently or have no words`() {
+        val script = RecapTestScript(31)
+        val sceneTwo = script.sentences(60)
+        val sceneThree = script.sentences(60)
+        val episode = RecapTestEpisode()
+        episode.sayAll(script.sentences(80))
+        episode.silence(6_000)
+        // The first clip is cut from a longer sentence, and a foreign line follows the last one.
+        val start = episode.say(sceneTwo[9].split(" ").dropLast(2).joinToString(" ") + " whatever", pauseAfterMs = 150)
+        episode.montage(sceneTwo.subList(10, 14) + sceneThree.subList(30, 32))
+        val end = episode.say("[speaking Spanish]")
+        episode.silence(7_000)
+        val next = episode.say(script.sentence())
+        episode.sayAll(script.sentences(40))
+        episode.sayAll(sceneTwo)
+        episode.sayAll(sceneThree.subList(0, 32))
+        episode.say("[speaking Spanish]")
+        episode.sayAll(sceneThree.subList(32, 60))
+
+        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+
+        assertEquals(RecapSegmentKind.PREVIEW, found.kind)
+        assertTrue("covers the first clip", found.startMs <= start.startMs)
+        assertTrue("covers the line without words", found.endMs >= end.endMs)
+        assertTrue("stops before the next scene", found.endMs <= next.startMs)
+    }
+
+    @Test
+    fun `a new scene that follows a preview without a pause is kept`() {
+        val script = RecapTestScript(32)
+        val scene = script.sentences(60)
+        val episode = RecapTestEpisode()
+        episode.sayAll(script.sentences(80))
+        episode.silence(4_000)
+        episode.montage(scene.subList(10, 16))
+        val next = episode.sayAll(script.sentences(60)).first()
+        episode.sayAll(scene)
+
+        val found = RecapDetector.detect(episode.text(), emptyList()).single()
+
+        assertTrue(found.endMs <= next.startMs)
+    }
+
+    @Test
     fun `everyday phrases that happen to repeat are not treated as previews`() {
         val script = RecapTestScript(7)
         val episode = RecapTestEpisode()

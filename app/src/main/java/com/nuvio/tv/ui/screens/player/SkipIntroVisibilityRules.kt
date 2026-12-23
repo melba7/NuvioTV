@@ -19,7 +19,11 @@ internal fun findActiveSkipInterval(
 internal fun nextActiveSkipInterval(
     intervals: List<SkipInterval>,
     positionMs: Long,
-): SkipInterval? = findActiveSkipInterval(intervals, positionMs)
+): SkipInterval? {
+    // Parts found from subtitles are skipped without a button, see SubtitleSkipGate.
+    val withButton = if (intervals.any { it.isFoundFromSubtitles }) intervals.filterNot { it.isFoundFromSubtitles } else intervals
+    return findActiveSkipInterval(withButton, positionMs)
+}
 
 internal fun SkipInterval.followingPostCreditsScene(
     intervals: List<SkipInterval>,

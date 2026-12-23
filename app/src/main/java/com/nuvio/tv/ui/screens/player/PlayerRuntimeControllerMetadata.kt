@@ -486,6 +486,8 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
     // skip button to appear instead of auto-skipping.
     if (!playerSettingsInitialized) return
 
+    if (skipPartFoundFromSubtitles(positionMs)) return
+
     val active = nextActiveSkipInterval(skipIntervals, positionMs)
     val currentActive = _uiState.value.activeSkipInterval
 
@@ -503,18 +505,13 @@ internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) 
         }
         val segmentType = AutoSkipSegmentType.fromSkipIntervalType(active.type)
         val activeKey = active.autoSkipKey()
-        val skipsByItself = if (active.isFoundFromSubtitles) {
-            recapSkipEnabled
-        } else {
-            segmentType != null && segmentType in autoSkipSegmentTypes
-        }
         if (
-            skipsByItself &&
+            segmentType != null &&
+            segmentType in autoSkipSegmentTypes &&
             activeKey !in autoSkippedIntervalKeys &&
             !isPartyControlLocked
         ) {
             autoSkippedIntervalKeys.add(activeKey)
-            if (active.isFoundFromSubtitles) logRecapSkip(active, positionMs)
             skipInterval(active)
         }
     } else if (currentActive != null) {

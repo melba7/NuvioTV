@@ -4,6 +4,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -35,7 +36,22 @@ class OkHttpByteRangeSource(
     private var resolvedUrl: String? = null
 
     override suspend fun read(start: Long, length: Int): ByteArray? {
-        if (closed || length <= 0 || start < 0) return null
+        if (length <= 0 || start < 0) return null
+        for (attempt in 0 until ATTEMPTS) {
+            // A busy server refuses for a moment; waiting a little is kinder than asking on.
+            if (attempt > 0) delay(RETRY_DELAY_MS shl (attempt - 1))
+            if (closed) return null
+            val bytes = readOnce(start, length)
+            if (bytes != null) {
+                failuresInARow.set(0)
+                return bytes
+            }
+        }
+        if (failuresInARow.incrementAndGet() >= MAX_FAILURES_IN_A_ROW) closed = true
+        return null
+    }
+
+    private suspend fun readOnce(start: Long, length: Int): ByteArray? {
         val direct = resolvedUrl
         if (direct != null) {
             readFrom(direct, start, length)?.let { return it }
@@ -64,7 +80,7 @@ class OkHttpByteRangeSource(
             closed = true
             return null
         }
-        val bytes = suspendCancellableCoroutine<ByteArray?> { continuation ->
+        return suspendCancellableCoroutine { continuation ->
             val call = client.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -89,12 +105,6 @@ class OkHttpByteRangeSource(
                 }
             })
         }
-        if (bytes == null) {
-            if (failuresInARow.incrementAndGet() >= MAX_FAILURES_IN_A_ROW) closed = true
-        } else {
-            failuresInARow.set(0)
-        }
-        return bytes
     }
 
     private fun readBody(response: Response, start: Long, length: Int): ByteArray? {
@@ -122,6 +132,8 @@ class OkHttpByteRangeSource(
     private companion object {
         const val DEFAULT_MAX_REQUESTS = 4_000
         const val MAX_FAILURES_IN_A_ROW = 6
+        const val ATTEMPTS = 3
+        const val RETRY_DELAY_MS = 500L
         const val CALL_TIMEOUT_SECONDS = 12L
         val SKIPPED_HEADERS = listOf("Range", "Accept-Encoding", "Content-Length", "Host")
     }

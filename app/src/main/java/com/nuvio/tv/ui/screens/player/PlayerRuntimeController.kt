@@ -598,6 +598,7 @@ class PlayerRuntimeController(
     internal var subtitleSkipIntervals: List<SkipInterval> = emptyList()
     internal var recapSkipJob: Job? = null
     internal var recapSkipKey: String? = null
+    internal val subtitleSkipGate = SubtitleSkipGate()
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()
     internal var skipChaptersComputedForDuration: Long = 0L
     internal var skipIntroEnabled: Boolean = true

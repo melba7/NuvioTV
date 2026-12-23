@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import android.os.SystemClock
 import android.util.Log
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.RecapSegment
@@ -66,6 +67,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
             }
         },
         durationMs = { _playbackTimeline.value.duration },
+        positionMs = { pendingResumeProgress?.position?.takeIf { it > 0L } ?: _playbackTimeline.value.currentPosition },
+        shownTrackNumber = { shownSubtitleTrackNumber() },
         note = { Log.d(RECAP_SKIP_TAG, it) },
     )
     recapSkipJob = scope.launch {
@@ -162,8 +165,38 @@ private fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
     return host != "localhost" && host != "127.0.0.1" && host != "::1" && host != "[::1]" && host != "0.0.0.0"
 }
 
-internal fun logRecapSkip(interval: SkipInterval, positionMs: Long) {
-    Log.d(RECAP_SKIP_TAG, "skipping ${interval.type} at ${clock(positionMs)} to ${clock((interval.endTime * 1000).toLong())}")
+/** Skips a part found from subtitles when playback has reached one. Returns true if it did. */
+internal fun PlayerRuntimeController.skipPartFoundFromSubtitles(positionMs: Long): Boolean {
+    val state = _uiState.value
+    // Until the episode is where the viewer left it, the position is not theirs yet.
+    val settled = hasRenderedFirstFrame && pendingResumeProgress == null &&
+        state.pendingSeekPosition == null && pendingPreviewSeekPosition == null
+    val part = subtitleSkipGate.partToSkip(
+        intervals = skipIntervals,
+        positionMs = positionMs,
+        nowMs = SystemClock.elapsedRealtime(),
+        isPlaying = state.isPlaying && settled && recapSkipEnabled && !isPartyControlLocked,
+        playbackSpeed = state.playbackSpeed,
+    ) ?: return false
+    Log.d(
+        RECAP_SKIP_TAG,
+        "skipping ${part.type} at ${clock(positionMs)} to ${clock((part.endTime * 1000).toLong())}, " +
+            "subtitles ${shownSubtitle()}, delay ${state.subtitleDelayMs} ms"
+    )
+    return skipInterval(part)
+}
+
+/** The Matroska number of the subtitle track inside the video that is on screen. */
+private fun PlayerRuntimeController.shownSubtitleTrackNumber(): Long? {
+    val state = _uiState.value
+    // libmpv counts tracks in its own way.
+    if (isUsingMpvEngine() || state.selectedAddonSubtitle != null) return null
+    return state.subtitleTracks.getOrNull(state.selectedSubtitleTrackIndex)?.trackId?.substringAfterLast(':')?.toLongOrNull()
+}
+
+private fun PlayerRuntimeController.shownSubtitle(): String = when {
+    _uiState.value.selectedAddonSubtitle != null -> "from an add-on"
+    else -> shownSubtitleTrackNumber()?.let { "track $it" } ?: "off or unknown"
 }
 
 private fun RecapSegment.forLog(): String = "$kind ${clock(startMs)}-${clock(endMs)}"
