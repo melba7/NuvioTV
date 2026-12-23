@@ -20,11 +20,15 @@ internal class LookFilm {
 
     val shots = ArrayList<Shot>()
     private val signs = ArrayList<Sign>()
+
+    /** Here something bright shines through a sign for a moment. */
+    private var flickerMs = Long.MIN_VALUE
     private val random = Random(4)
 
     /** A sign that comes up with the next shot, as in the previews of one season or the other. */
-    fun sign(isLater: Boolean = false, isPale: Boolean = false) {
+    fun sign(isLater: Boolean = false, isPale: Boolean = false, flickers: Boolean = false) {
         val fromMs = shots.lastOrNull()?.untilMs ?: 0L
+        if (flickers) flickerMs = fromMs + 800
         val pale = if (isPale) 20 else 0
         signs += if (isLater) {
             val brightness = listOf(100, 175, 182, 189, 193, 187, 203, 194, 185, 95)
@@ -87,7 +91,8 @@ internal class LookFilm {
         for (sign in signs) if (timeMs in sign.fromMs until sign.untilMs) {
             val opened = (timeMs - sign.fromMs).toFloat() / sign.opensInMs
             for (i in sign.brightness.indices) if (i < opened * sign.brightness.size) for (row in 14..15) {
-                fields[row * PictureLook.COLUMNS + sign.column + i] = (sign.brightness[i] + noise.nextInt(-2, 3)).toByte()
+                val brighter = if (timeMs in flickerMs..flickerMs + 100) 15 else 0
+                fields[row * PictureLook.COLUMNS + sign.column + i] = (sign.brightness[i] + brighter + noise.nextInt(-2, 3)).toByte()
             }
             for (i in sign.blue.indices) if (i < opened * sign.blue.size) {
                 val at = PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2 + sign.column / 2 + i

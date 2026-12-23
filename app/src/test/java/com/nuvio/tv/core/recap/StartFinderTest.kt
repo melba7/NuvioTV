@@ -79,6 +79,16 @@ class StartFinderTest {
     }
 
     @Test
+    fun `what shines through a sign for a moment does not matter`() {
+        film.scene(untilMs = 184_000, place = 1)
+        film.sign(isLater = true, flickers = true)
+        for (i in 0 until 6) film.shot(186_000L + i * 3_000, place = 3 + i, camera = 1)
+        film.preview(untilMs = 230_000, place = 2)
+
+        assertEquals(184_000L, start(pause(180_000, 203_300)))
+    }
+
+    @Test
     fun `a box in another colour is no sign`() {
         film.scene(untilMs = 196_000, place = 1)
         film.sign(isPale = true)

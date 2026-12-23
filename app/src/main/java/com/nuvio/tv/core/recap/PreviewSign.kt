@@ -38,8 +38,8 @@ internal class PreviewSign private constructor(
          * by 5 in each direction, and was the same in ten previews of two episodes.
          */
         val KNOWN = listOf(
-            PreviewSign(4, intArrayOf(158, 164, 164, 169, 151, 167, 146, 139), 2, intArrayOf(79, 78, 78, 69), intArrayOf(165, 166, 166, 176), openingMs = 350),
-            PreviewSign(3, intArrayOf(175, 182, 189, 193, 187, 203, 194, 185), 1, intArrayOf(101, 98, 94, 81), intArrayOf(150, 151, 151, 152), openingMs = 540),
+            PreviewSign(4, intArrayOf(158, 164, 164, 169, 151, 167, 146, 139), 2, intArrayOf(79, 78, 78, 69), intArrayOf(165, 166, 166, 176), openingMs = 300),
+            PreviewSign(3, intArrayOf(175, 182, 189, 193, 187, 203, 194, 185), 1, intArrayOf(101, 98, 94, 81), intArrayOf(150, 151, 151, 152), openingMs = 500),
         )
 
         /**
@@ -50,11 +50,16 @@ internal class PreviewSign private constructor(
 
         private fun firstWith(sign: PreviewSign, near: List<PictureLook>, cuts: List<Int>): Int? {
             var from = -1
+            var lastMs = 0L
             for ((i, look) in near.withIndex()) {
-                if (!sign.isIn(look)) from = -1 else if (from < 0) from = i
-                if (from < 0 || look.timeMs - near[from].timeMs < STANDS_MS) continue
-                val firstMs = near[from].timeMs - sign.openingMs
-                return cuts.filter { it <= from && abs(near[it].timeMs - firstMs) <= OPENING_OFF_MS }.minByOrNull { abs(near[it].timeMs - firstMs) }
+                if (!sign.isIn(look)) continue
+                // What is behind the box shines through a little, which can be too much in a picture or two.
+                if (from < 0 || look.timeMs - lastMs > FLICKERS_MS) from = i
+                lastMs = look.timeMs
+                val seenMs = near[from].timeMs
+                if (look.timeMs - seenMs < STANDS_MS) continue
+                val firstMs = seenMs - sign.openingMs
+                return cuts.filter { seenMs - near[it].timeMs in SHORTEST_OPENING_MS..LONGEST_OPENING_MS }.minByOrNull { abs(near[it].timeMs - firstMs) }
                     ?: near.indexOfFirst { it.timeMs >= firstMs }
             }
             return null
@@ -66,12 +71,15 @@ internal class PreviewSign private constructor(
 
         /**
          * How far the numbers of a picture can be from those of a sign, on average. The names of people
-         * stand in the same kind of box at the same place, but with other letters and often a shorter one.
+         * stand in the same kind of box at the same place, but with other letters, which makes the
+         * brightness differ by 20. Nothing else came closer than 10 in both.
          */
-        private const val MOST_BRIGHTNESS_OFF = 6
-        private const val MOST_COLOUR_OFF = 5
+        private const val MOST_BRIGHTNESS_OFF = 8
+        private const val MOST_COLOUR_OFF = 6
 
-        private const val OPENING_OFF_MS = 250L
+        private const val SHORTEST_OPENING_MS = 100L
+        private const val LONGEST_OPENING_MS = 900L
         private const val STANDS_MS = 500L
+        private const val FLICKERS_MS = 300L
     }
 }
