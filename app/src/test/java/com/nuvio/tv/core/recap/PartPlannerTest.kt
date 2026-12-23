@@ -319,13 +319,49 @@ class PartPlannerTest {
         assertEquals(shotsMs.drop(1), cuts.map { it.timeMs / 100 * 100 })
     }
 
-    private fun assertStartsAt(expectedMs: Long, sizes: String, beforeEndMs: Long, firstWordMs: Long) {
+    /** With the sizes of the pictures at the end of real recaps, and the times at which a new scene was seen to start. */
+    @Test
+    fun `finds where real recaps end`() {
+        assertEndsAt(8_675, REAL_END_1, lastWordMs = 3_160, nextMs = 11_060)
+        // Opened at the end that the words give, so that little is known of what comes before it.
+        assertEndsAt(1_168, REAL_END_2, lastWordMs = -4_136, nextMs = 15_564)
+        // Some cuts of this recap are clear as well, and the last words come long before its end. The
+        // last two rows are made up.
+        assertEndsAt(12_179, REAL_END_3, lastWordMs = -211, nextMs = 63_755, pictureUs = 33_367)
+    }
+
+    @Test
+    fun `a recap that shows no title card ends at its first clear cut`() {
+        film.shot(until = 100_000, share = 0.3)
+        val start = film.shot(until = 104_000)
+        film.shot(until = 106_000, share = 0.2)
+        film.shot(until = 107_500)
+        film.shot(until = 130_000, share = 0.1)
+        val recap = preview(beforeEndMs = 0, firstWordMs = 2_000, lastWordMs = 97_000, nextMs = 125_000).copy(kind = RecapSegmentKind.RECAP)
+
+        assertEquals(start, plan(listOf(recap), positionMs = 95_000).single().endMs)
+    }
+
+    private fun assertEndsAt(expectedMs: Long, sizes: String, lastWordMs: Long, nextMs: Long, pictureUs: Long = 41_708) {
+        val fromMs = 20_000L
+        val part = preview(0, 2_000, fromMs + lastWordMs, fromMs + nextMs).copy(kind = RecapSegmentKind.RECAP)
+        val pictures = realPictures(sizes, fromMs, pictureUs)
+        val endMs = PartPlanner().plan(listOf(part), NOTHING, pictures, positionMs = fromMs).single().endMs
+        assertTrue("ends at ${endMs - fromMs}, not $expectedMs", abs(endMs - fromMs - expectedMs) <= 1)
+    }
+
+    private fun realPictures(sizes: String, fromMs: Long, pictureUs: Long): VideoPictureLog {
         val real = VideoPictureLog()
         storedOrder(sizes.trim().split(Regex("\\s+"))).forEach { (index, size) ->
             val number = size.removePrefix("K")
             val bytes = if (number.endsWith("k")) number.dropLast(1).toInt() * 1_000 else number.toInt()
-            real.add(index * 1_001_000L / 24_000L, bytes, isKey = number != size)
+            real.add(fromMs + index * pictureUs / 1_000L, bytes, isKey = number != size)
         }
+        return real
+    }
+
+    private fun assertStartsAt(expectedMs: Long, sizes: String, beforeEndMs: Long, firstWordMs: Long) {
+        val real = realPictures(sizes, fromMs = 0, pictureUs = 41_708)
         val part = preview(beforeEndMs, firstWordMs, firstWordMs + 20_000, firstWordMs + 30_000)
         val startMs = PartPlanner().plan(listOf(part), NOTHING, real, positionMs = 0).single().startMs
         // The pictures that are stored together with the first one go as well.
@@ -419,6 +455,52 @@ class PartPlannerTest {
 
     private companion object {
         val NOTHING: (Long) -> RecapSegment? = { null }
+
+        const val REAL_END_1 = """
+            K162k 44k 40k 41k 82k 30k 48k 27k 61k 40k 37k 60k 38k 28k 61k 36k 42k 38k 62k 130k 29k 43k 25k 62k
+            39k 34k 64k 57k 41k 84k 77k 42k 90k 45k 43k 25k 125k 22k 20k 101k 27k 21k 90k 21k 84k 25k 86k 32k
+            K254k 23k 22k 106k 23k 21k 85k 21k 50k 25k 123k 17k 26k 14k 78k 16k 18k 13k 61k 9381 12k 10k 40k 9509
+            15k 9571 44k 14k 20k 14k 70k 23k 34k 27k 45k 115k 39k 83k 41k 42k 57k 47k 55k 93k 24k 24k 59k 54k
+            K197k 37k 43k 43k 102k 42k 37k 58k 20k 26k 18k 52k 20k 10k 39k 65k 68k 82k 75k 88k 92k 95k 105k 117k
+            103k 106k 104k 73k 44k 107k 38k 29k 16k 116k 11k 17k 15k 53k 14k 39k 27k 85k 47k 92k 54k 108k 44k 97k
+            K266k 32k 104k 36k 22k 20k 115k 10k 9917 75k 13k 14k 10k 68k 7497 23k 11k 51k 11k 17k 10k 55k 11k 16k
+            13k 49k 11k 33k 11k 57k 18k 18k 14k 56k 7220 20k 13k 43k 9701 23k 10k 47k 9251 18k 11k 54k 11k 38k
+            K279k 6990 12k 10k 43k 8105 17k 8883 43k 10k 16k 10k 57k 7821 20k 10k 382k 10k 30k 7584 126k 11k 16k 8508
+            133k 7967 15k 10k 93k 8993 35k 8815 81k 10k 26k 31k 139k 24k 21k 58k 24k 20k 57k 26k 20k 89k 18k 53k
+            K224k 24k 34k 24k 69k 30k 26k 53k 21k 119k 14k 10k 45k 11k 12k 77k 22k 20k 62k 22k 14k 64k 16k 15k
+            59k 15k 14k 61k 18k 25k 68k 16k 16k 62k 19k 67k 31k 34k 22k 87k 23k 21k 80k 21k 19k 70k 22k 41k
+        """
+
+        const val REAL_END_2 = """
+            K265k 7778 10k 41k 6379 11k 6820 28k 5319 10k 5250 25k 7131 5378 28k 7933 7249 29k 7344 7270 38k 9053 15k 8910
+            39k 34k 53k 13k 320k 11k 42k 11k 133k 17k 106k 20k 59k 13k 142k 15k 97k 25k 17k 119k 14k 54k 14k 130k
+            K482k 11k 20k 18k 122k 22k 16k 103k 13k 45k 12k 109k 12k 99k 14k 59k 11k 140k 12k 46k 21k 44k 48k 74k
+            78k 71k 15k 162k 17k 20k 78k 6982 4935 64k 4229 5244 39k 8659 77k 85k 85k 20k 194k 16k 14k 74k 10k 34k
+            K245k 8764 7364 44k 7513 11k 7803 58k 8884 22k 10k 44k 7733 14k 9108 240k 6296 110k 9327 114k 6081 14k 5895 81k
+            8484 5779 71k 6354 84k 7506 99k 6737 65k 6787 58k 9101 6491 76k 11k 7830 67k 7637 14k 7449 81k 10k 6998 98k
+        """
+
+        const val REAL_END_3 = """
+            K25k 1899 1580 3419 1775 9820 1566 4229 11k 36k 4766 4846 10k 861 22k 4313 4716 9005 926 17k 4231 4872 6762 1746
+            20k 4441 5054 6398 1533 20k 4630 4936 6188 1553 19k 5138 5995 8702 2463 21k 6143 7652 9575 1703 22k 5127 5865 5887
+            1132 21k 4716 4592 7100 2175 17k 3849 12k 47k 393 5737 9406 5825 31k 1765 5613 8825 4960 25k 1934 5932 10k 6103
+            29k 1408 7540 14k 8298 26k 4421 10k 13k 7345 28k 2951 9774 14k 7135 26k 3934 9977 12k 7862 24k 4645 10k 12k
+            7695 21k 5342 11k 13k 6413 27k 3216 9890 10k 5542 28k 3101 5630 6184 2911 17k 1527 4445 7226 168k 856 892 2219
+            766 20k 1293 1191 3896 1115 25k 750 770 2435 1073 76k 853 918 1703 747 31k 829 878 1805 792 29k 1095 1267
+            3555 2375 32k 2530 2695 6108 3002 34k 4740 5127 9156 4177 40k 3826 3892 8344 4590 32k 301 9346 15k 73k 13k 1518
+            43k 14k 45k 9527 2334 26k 8595 39k 14k 13k 1526 43k K113k 1332 1221 2832 1466 23k 1393 1233 5672 4266 43k 4719
+            2629 10k 3089 60k 2019 2223 15k 10k 54k 25k 1324 46k 23k 22k 7342 1360 2491 10k 5720 6700 8601 9527 8327 7132
+            21k 699 552 1322 831 12k 1963 2138 3278 2049 12k 526 2787 5038 10k 43k 3925 3396 4987 3902 16k 5409 5053 6831
+            3043 17k 1979 2063 3476 924 16k 1367 1298 2776 1210 11k 1607 1675 3091 1192 16k 1166 1070 3180 2868 16k 4599 4656
+            7327 2603 23k 2283 2279 3481 1691 17k 1697 1775 2853 1331 15k 1383 1366 2867 1325 15k 1792 1720 3216 1195 14k 1564
+            1521 3142 1593 14k 1666 1725 3236 1315 15k 1716 1663 3419 1708 15k 1921 1957 3425 1963 16k 2004 1968 3481 1506 16k
+            2123 2019 3446 1598 16k 1613 1644 3276 1519 16k 1791 1803 3493 1664 17k 2074 1954 3929 1990 16k 1909 1754 3683 1465
+            16k 1880 1925 3587 1589 15k 2041 2130 3797 1618 17k 1745 1849 3433 1699 16k 2098 2014 3862 1612 13k 867 2681 6327
+            K45k 2163 5727 1099 8233 175k 1123 649 1998 714 35k 1072 562 1433 555 25k 920 316 2326 788 99k 1527 607 2283
+            877 32k
+            21k 1450 1390 2210 980 24k 1220 1160 2380 1040 27k 1510 1290 2440 1120 22k 1380 1250 2190 1010 K132k 1640 1420 2530
+            1180 23k 1290 1310 2260 1090 25k 1470 1330 2350 1060 21k 1240 1190 2280 1130 24k 1360 1270 2400 1080 22k 1410 1230
+        """
 
         const val REAL_START_1 = """
             71k 29k 43k 29k 75k 29k 40k 28k 70k 29k 40k 29k 69k 27k 42k 28k 76k 33k 45k 33k 67k 34k 49k 38k

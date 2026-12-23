@@ -157,14 +157,31 @@ internal class PartPlanner(
         // What comes before the end that the words give is not loaded when the episode opens there.
         val known = loadedAround(pictures, part.endMs) ?: return part.endMs
         val lastKey = pictures.last { it.isKey && it.timeMs <= known.last || it.timeMs <= known.first }
-        val cut = HardCuts.find(
+        val fromMs = max(talk.lastWordMs + SHORTEST_TITLE_MS, known.first + HardCuts.NEEDS_BEFORE_MS)
+        val cuts = HardCuts.find(
             pictures,
-            fromMs = max(talk.lastWordMs + SHORTEST_TITLE_MS, known.first + HardCuts.NEEDS_BEFORE_MS),
+            fromMs = max(fromMs - SHORTEST_CARD_MS, known.first + HardCuts.NEEDS_BEFORE_MS),
             untilMs = min(untilMs, lastKey.timeMs - HardCuts.NEEDS_AFTER_MS),
-        ).firstOrNull { it.strength >= UNMISTAKABLE }
+        ).filter { it.strength >= CLEAR }
+        val possible = cuts.filter { it.timeMs >= fromMs && it.strength >= UNMISTAKABLE }
+        val cut = possible.firstOrNull { !isInsideRecap(it, cuts, pictures) }
         if (cut == null && known.last < untilMs + HardCuts.NEEDS_AFTER_MS) return part.endMs
-        return (cut?.timeMs ?: part.endMs).also { ends[talk] = it }
+        return ((cut ?: possible.firstOrNull())?.timeMs ?: part.endMs).also { ends[talk] = it }
     }
+
+    /**
+     * True for a cut that cannot be the end of the title card. There is none in the card, which stands
+     * for some seconds, and nothing takes less to store than the card does.
+     */
+    private fun isInsideRecap(cut: HardCuts.Cut, cuts: List<HardCuts.Cut>, pictures: List<Picture>): Boolean {
+        if (cuts.any { cut.timeMs - it.timeMs in 1 until SHORTEST_CARD_MS }) return true
+        val before = usualBytes(pictures, cut.timeMs - CARD_SEEN_MS until cut.timeMs)
+        val after = usualBytes(pictures, cut.timeMs + 1..cut.timeMs + CARD_SEEN_MS)
+        return after < before * CALMER
+    }
+
+    private fun usualBytes(pictures: List<Picture>, within: LongRange): Double =
+        pictures.filter { !it.isKey && it.timeMs in within }.map { it.bytes }.average().takeUnless { it.isNaN() } ?: 0.0
 
     /**
      * The first picture of a part. What the pictures look like tells it best. Until that is known,
@@ -269,6 +286,12 @@ internal class PartPlanner(
 
         /** Cuts between two moving shots are hardly ever this clear. */
         private const val UNMISTAKABLE = 3f
+
+        /** The title card behind the recap was up for 4.5 to 5.4 seconds. */
+        private const val SHORTEST_CARD_MS = 2_500L
+        private const val CARD_SEEN_MS = 1_000L
+        private const val CLEAR = 2f
+        private const val CALMER = 0.9
 
         /** Which pictures have to be known to see where the recap with this [talk] ends. */
         fun stretchToSeeEndOf(talk: RecapSegment.Talk): LongRange =
