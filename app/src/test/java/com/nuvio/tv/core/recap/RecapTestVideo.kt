@@ -5,7 +5,10 @@ import java.io.ByteArrayOutputStream
 /** Builds a Matroska file that holds nothing but text subtitle tracks, each line in its own cluster. */
 internal object RecapTestVideo {
     fun build(vararg tracks: List<RecapCue>): ByteArray {
-        val info = element(0x1549A966, element(0x2AD7B1, number(1_000_000)))
+        val info = element(
+            0x1549A966,
+            element(0x2AD7B1, number(1_000_000)) + element(0x4489, number(lengthMs(*tracks).toDouble().toRawBits()))
+        )
         val trackList = element(
             0x1654AE6B,
             tracks.indices.map { index ->
@@ -46,6 +49,9 @@ internal object RecapTestVideo {
         val body = info + trackList + cues(positions) + placed.map { it.cluster }.join()
         return element(0x1A45DFA3, element(0x4282, "matroska".toByteArray())) + element(0x18538067, body)
     }
+
+    /** The length the file gives for itself. */
+    fun lengthMs(vararg tracks: List<RecapCue>): Long = tracks.maxOf { it.last().endMs } + 30_000
 
     private fun List<ByteArray>.join(): ByteArray {
         val out = ByteArrayOutputStream()

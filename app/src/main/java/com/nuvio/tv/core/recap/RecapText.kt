@@ -19,6 +19,10 @@ internal object RecapText {
     private val COMBINING_MARKS = Regex("\\p{M}+")
     private val APOSTROPHES = Regex("['\u2019\u2018`]")
     private val NOT_WORD = Regex("[^a-z0-9]+")
+    private const val CLOSING_QUOTES = "\"'\u201D\u2019\u266A\u266B"
+
+    /** A time that ended up in the text by a mistake in the file. */
+    private val STRAY_TIME = Regex("\\b\\d{1,2}:\\d{2}:\\d{2}[.,]\\d{3}\\b")
     private val MUSIC = charArrayOf('\u266A', '\u266B', '\u266C', '\u2669')
 
     /**
@@ -27,7 +31,7 @@ internal object RecapText {
      */
     private const val LOST_NOTE = "\\?{2,}|#+|\u00B6+|\uFFFD+|\u00E2\u2122[\u00AA\u00AB]"
     private val LYRICS = Regex(
-        "^[\\s\\-]*(?:$LOST_NOTE)\\s|\\s(?:$LOST_NOTE)\\s*$",
+        "^[\\s\\-]*(?:$LOST_NOTE)\\s|\\s(?:$LOST_NOTE)\\s*$|^[\\s\\-]*\\*\\s.*\\s\\*\\s*$",
         RegexOption.MULTILINE,
     )
 
@@ -96,9 +100,18 @@ internal object RecapText {
         "[\\[(][^\\])]*\\b(speak|speaks|speaking|spoken|foreign|translat\\w*|conversation|in [a-z]+)\\b[^\\])]*[\\])]",
         RegexOption.IGNORE_CASE,
     )
+    private val SONG = Regex("\\b(music|musical|song|songs|sing|sings|singing|lyrics|chant\\w*|anthem|hum\\w*|melody|tune)\\b", RegexOption.IGNORE_CASE)
 
     /** True for a caption such as "[speaking Spanish]": people are talking but no words are given. */
-    fun marksUnheardSpeech(raw: String): Boolean = UNHEARD_SPEECH.containsMatchIn(raw)
+    fun marksUnheardSpeech(raw: String): Boolean =
+        // "[upbeat foreign music playing]" and "[singing in French]" are no talk.
+        UNHEARD_SPEECH.findAll(raw).any { !SONG.containsMatchIn(it.value) }
+
+    /** A subtitle that stops in the middle of a sentence, which goes on in the next one. */
+    fun isUnfinished(raw: String): Boolean {
+        val end = MARKUP.replace(raw, "").trimEnd { it.isWhitespace() || it in CLOSING_QUOTES }.lastOrNull() ?: return false
+        return end.isLetterOrDigit() || end == ','
+    }
 
     /** Words of a subtitle line in the form used for matching (see class comment). */
     fun words(raw: String): List<String> {
@@ -120,6 +133,7 @@ internal object RecapText {
         text = MARKUP.replace(text, "")
         // Song words repeat by design; they must never be taken for a scene shown twice.
         if (LYRICS.containsMatchIn(text)) return emptyList()
+        text = STRAY_TIME.replace(text, " ")
         text = BRACKETED.replace(text, " ")
         text = STRAY_CLOSING_BRACKET.replace(text, " ")
         text = STRAY_OPENING_BRACKET.replace(text, " ")

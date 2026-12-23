@@ -8,17 +8,24 @@ internal object VideoPictureReport {
     fun write(
         log: VideoPictureLog,
         keyPictures: List<MatroskaSubtitleTextReader.KeyPicture>,
-        parts: List<RecapSegment>,
+        found: List<RecapSegment>,
+        planned: List<PlannedPart>,
     ): String {
         val out = StringBuilder()
         val all = log.between(0L, Long.MAX_VALUE)
         writeIndex(out, keyPictures)
         writeQuietStretches(out, all)
-        for (part in parts) {
-            writePictures(out, "start of ${part.kind}", all, part.startMs - 14_000L, part.startMs + 7_000L)
-            writePictures(out, "end of ${part.kind}", all, part.endMs - 12_000L, part.endMs + 9_000L)
+        for (part in planned) writeEdges(out, "planned ${part.kind}", all, part.startMs, part.endMs)
+        for (part in found) {
+            if (planned.any { it.startMs < part.endMs && part.startMs < it.endMs }) continue
+            writeEdges(out, "not planned ${part.kind}", all, part.startMs, part.endMs)
         }
         return out.toString()
+    }
+
+    private fun writeEdges(out: StringBuilder, title: String, all: List<VideoPictureLog.Picture>, startMs: Long, endMs: Long) {
+        writePictures(out, "$title from ${clock(startMs)}", all, startMs - 14_000L, startMs + 7_000L)
+        writePictures(out, "$title until ${clock(endMs)}", all, endMs - 12_000L, endMs + 9_000L)
     }
 
     private fun writeIndex(out: StringBuilder, keys: List<MatroskaSubtitleTextReader.KeyPicture>) {

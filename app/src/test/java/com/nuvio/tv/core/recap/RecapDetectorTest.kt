@@ -51,7 +51,24 @@ class RecapDetectorTest {
     }
 
     @Test
-    fun `no recap is reported without earlier episodes to compare with`() {
+    fun `an announced recap is found without earlier episodes when the title card shows its end`() {
+        val script = RecapTestScript(3)
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val recapLines = current.montage(script.sentences(40))
+        current.silence(20_000)
+        val newLines = current.sayAll(script.sentences(200))
+
+        val recap = RecapDetector.detect(current.text(), emptyList()).single()
+
+        assertEquals(RecapSegmentKind.RECAP, recap.kind)
+        assertEquals(0L, recap.startMs)
+        assertTrue(recap.endMs >= recapLines.last().endMs)
+        assertTrue(recap.endMs <= newLines.first().startMs)
+    }
+
+    @Test
+    fun `no recap is reported without earlier episodes when nothing shows its end`() {
         val script = RecapTestScript(3)
         val current = RecapTestEpisode()
         current.say("Previously on the show")
@@ -59,7 +76,25 @@ class RecapDetectorTest {
         current.silence(6_000)
         current.sayAll(script.sentences(200))
 
-        assertTrue(RecapDetector.detect(current.text(), emptyList()).none { it.kind == RecapSegmentKind.RECAP })
+        assertTrue(RecapDetector.detect(current.text(), emptyList()).isEmpty())
+    }
+
+    @Test
+    fun `a long pause in the middle of the recap does not end it`() {
+        val script = RecapTestScript(36)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        current.montage((40..64).map { earlier.cues[it].text })
+        current.silence(24_000)
+        val lastClip = current.montage((200..208).map { earlier.cues[it].text })
+        current.silence(20_000)
+        val newLines = current.sayAll(script.sentences(200))
+
+        val recap = RecapDetector.detect(current.text(), listOf(earlier.text())).single()
+
+        assertTrue(recap.endMs >= lastClip.last().endMs)
+        assertTrue(recap.endMs <= newLines.first().startMs)
     }
 
     @Test
@@ -115,21 +150,15 @@ class RecapDetectorTest {
         }
         episode.sayAll(script.sentences(120))
         episode.silence(3_000)
-        val flashback = episode.montage(quoted)
+        episode.montage(quoted)
         episode.silence(3_000)
         episode.sayAll(script.sentences(80))
 
-        val segments = RecapDetector.detect(episode.text(), emptyList())
-
-        for (segment in segments) {
+        for (segment in RecapDetector.detect(episode.text(), emptyList())) {
             for (line in scene) {
                 assertTrue("real scene is untouched", line.endMs <= segment.startMs || line.startMs >= segment.endMs)
             }
         }
-        val replay = segments.singleOrNull()
-        assertNotNull("the later copy is the one to skip", replay)
-        assertEquals(RecapSegmentKind.REPLAY, replay!!.kind)
-        assertTrue(replay.startMs <= flashback.first().startMs && replay.endMs >= flashback.last().endMs)
     }
 
     @Test

@@ -2,32 +2,42 @@ package com.nuvio.tv.ui.screens.player
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.extractor.ExtractorsFactory
 import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
+import com.nuvio.tv.core.recap.PartPlanner
+import com.nuvio.tv.core.recap.PlannedPart
 import com.nuvio.tv.core.recap.PlaybackFirst
 import com.nuvio.tv.core.recap.RecapSegment
 import com.nuvio.tv.core.recap.RecapSegmentKind
 import com.nuvio.tv.core.recap.RecapShowFormat
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.core.recap.RecapVideoMark
+import com.nuvio.tv.core.recap.SeenEdges
 import com.nuvio.tv.core.recap.VideoPictureLog
 import com.nuvio.tv.core.recap.VideoPictureReport
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.data.repository.segmentCategory
 import com.nuvio.tv.ui.screens.player.autosync.EmbeddedSubtitleTimelineLoader
+import com.nuvio.tv.ui.screens.settings.MemoryBudget
 import java.net.URI
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Marks skip intervals that were found from subtitle text rather than a database or chapters. */
 internal const val RECAP_SKIP_PROVIDER = "subtitles"
 
 internal const val SKIP_TYPE_PREVIEW = "preview"
-internal const val SKIP_TYPE_REPLAY = "replay"
 
 internal val SkipInterval.isFoundFromSubtitles: Boolean
     get() = provider == RECAP_SKIP_PROVIDER
@@ -57,75 +67,259 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
 
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
-    var keyPictures = emptyList<MatroskaSubtitleTextReader.KeyPicture>()
-    var parts = emptyList<RecapSegment>()
-    val request = RecapSkipEngine.Request(
-        showId = showId,
-        season = season,
-        episode = episode,
-        video = if (readable) OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers) else null,
-        otherTrackTimelines = {
-            if (!readable) {
-                emptyList()
-            } else {
-                EmbeddedSubtitleTimelineLoader.load(url, headers)?.tracks
-                    ?.filter { it.cues.size >= MIN_TIMELINE_LINES }
-                    ?.map { track -> LongArray(track.cues.size) { track.cues[it].startTimeMs } }
-                    .orEmpty()
-            }
-        },
-        durationMs = { _playbackTimeline.value.duration },
-        positionMs = { pendingResumeProgress?.position?.takeIf { it > 0L } ?: _playbackTimeline.value.currentPosition },
-        shownTrackNumber = { shownSubtitleTrackNumber() },
-        playbackFirst = PlaybackFirst { hasVideoInStore() },
-        onKeyPictures = { keyPictures = it },
-        note = { Log.d(RECAP_SKIP_TAG, it) },
-    )
+    val episodeName = "S${season}E$episode"
+    val parts = RecapParts(showId)
+    recapParts = parts
+    seamlessCuts.isLooking = true
     recapSkipJob = scope.launch {
-        var foundText = false
-        launch { reportPictures(season, episode, { keyPictures }, { parts }) }
-        try {
-            recapSkipRepository.detect(request) { update ->
-                withContext(Dispatchers.Main.immediate) {
-                    if (recapSkipKey != key) return@withContext
-                    foundText = true
-                    Log.d(
-                        RECAP_SKIP_TAG,
-                        "segments=${update.segments.size} source=${update.source} " +
-                            "complete=${update.complete} earlier=${update.earlierEpisodes} " +
-                            update.segments.joinToString(" ") { it.forLog() }
-                    )
-                    parts = update.segments
-                    subtitleSkipIntervals = update.segments.map { it.toSkipInterval() }
-                    recomputeMergedSkipIntervals()
+        launch { withoutDisturbing { reportPictures(season, episode, parts) } }
+        launch { withoutDisturbing { planParts(showId, season, episode, parts) } }
+        launch { withoutDisturbing { followParts(parts) } }
+        withoutDisturbing {
+            for (attempt in 1..MAX_ATTEMPTS) {
+                val request = RecapSkipEngine.Request(
+                    showId = showId,
+                    season = season,
+                    episode = episode,
+                    video = if (readable) OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers) else null,
+                    fileName = currentFilename,
+                    otherTrackTimelines = {
+                        if (!readable) {
+                            emptyList()
+                        } else {
+                            EmbeddedSubtitleTimelineLoader.load(url, headers)?.tracks
+                                ?.filter { it.cues.size >= MIN_TIMELINE_LINES }
+                                ?.map { track -> LongArray(track.cues.size) { track.cues[it].startTimeMs } }
+                                .orEmpty()
+                        }
+                    },
+                    durationMs = { _playbackTimeline.value.duration },
+                    positionMs = { pendingResumeProgress?.position?.takeIf { it > 0L } ?: _playbackTimeline.value.currentPosition },
+                    isOnScreen = { hasRenderedFirstFrame },
+                    shownTrackNumber = { shownSubtitleTrackNumber() },
+                    playbackFirst = PlaybackFirst { hasVideoInStore() },
+                    onKeyPictures = { parts.keyPictures = it },
+                    note = { Log.d(RECAP_SKIP_TAG, it) },
+                )
+                val done = recapSkipRepository.detect(request) { update ->
+                    withContext(Dispatchers.Main.immediate) {
+                        if (recapSkipKey != key) return@withContext
+                        Log.d(
+                            RECAP_SKIP_TAG,
+                            "segments=${update.segments.size} source=${update.source} " +
+                                "complete=${update.complete} earlier=${update.earlierEpisodes} " +
+                                update.segments.joinToString(" ") { it.forLog() }
+                        )
+                        parts.found = update.segments
+                        parts.seenBefore = update.seenBefore
+                        parts.previewEndingAt = update.previewEndingAt
+                        parts.changed.trySend(Unit)
+                    }
                 }
+                if (done) {
+                    readNextEpisodeAhead(showId)
+                    break
+                }
+                Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
+                // A link can need a moment before it plays the episode and not a clip saying so.
+                delay(RETRY_AFTER_MS * attempt)
             }
-            if (!foundText) Log.d(RECAP_SKIP_TAG, "S${season}E$episode has no subtitles to go by")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            // Never let this feature disturb playback, not even when memory runs short.
-            Log.w(RECAP_SKIP_TAG, "Detection stopped: ${error.javaClass.simpleName}")
         }
     }
 }
 
+/** Runs a piece of this feature so that it can never stop playback, not even when memory runs short. */
+private suspend fun withoutDisturbing(block: suspend () -> Unit) {
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        Log.w(RECAP_SKIP_TAG, "Stopped: ${error.javaClass.simpleName}")
+    }
+}
+
+/** What is known about the parts to skip in the episode being played. Only used on the main thread. */
+internal class RecapParts(val showId: String) {
+    /** As the words have it. */
+    var found: List<RecapSegment> = emptyList()
+
+    /** What the pictures showed when this video was played before. */
+    var seenBefore: SeenEdges? = null
+
+    /** Looks for a preview before a black screen that none of the ones [found] ends in. */
+    var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
+
+    /** With the edges the pictures show, where those have been loaded. */
+    var planned: List<PlannedPart> = emptyList()
+    var keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()
+    var startedPastOne = false
+
+    /** Told when the words have more to say, so that it is acted on at once. */
+    val changed = Channel<Unit>(Channel.CONFLATED)
+}
+
+/**
+ * Works out the edges of the parts as their pictures are loaded, and has the player leave the parts
+ * out that it can.
+ */
+private suspend fun PlayerRuntimeController.planParts(showId: String, season: Int, episode: Int, parts: RecapParts) {
+    val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
+    var planner = PartPlanner(previewsEndInBlack)
+    var seenBefore: SeenEdges? = null
+    var keptCount = 0
+    var plannedWith: List<Any?> = emptyList()
+    while (true) {
+        withTimeoutOrNull(PLAN_EVERY_MS) { parts.changed.receive() }
+        val search = parts.previewEndingAt ?: continue
+        if (parts.seenBefore !== seenBefore) {
+            seenBefore = parts.seenBefore
+            planner = PartPlanner(previewsEndInBlack, seenBefore)
+            keptCount = planner.seenCount
+        }
+        val found = parts.found
+        val log = videoPictureLog
+        val basis = listOf(planner, found, search, log, log.size)
+        if (basis != plannedWith) {
+            plannedWith = basis
+            val positionMs = currentPlaybackPositionMs() ?: 0L
+            val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs) }
+            showPlan(parts, planned)
+            RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
+            val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(currentFilename))
+            if (planner.seenCount > keptCount && video.lengthMs > 0L) {
+                keptCount = planner.seenCount
+                recapSkipRepository.saveSeen(showId, season, episode, video, planner.seen)
+            }
+        }
+        seamlessCuts.expected = parts.planned.map { SeamlessCut(it.startMs * 1_000L, it.endMs * 1_000L) }
+        val cuts = if (canLeavePartsOut) parts.planned.mapNotNull { it.toCut() } else emptyList()
+        if (cuts != seamlessCuts.planned) seamlessCuts.planned = cuts
+    }
+}
+
+private fun PlayerRuntimeController.showPlan(parts: RecapParts, planned: List<PlannedPart>) {
+    if (planned == parts.planned) return
+    for (part in planned) if (part !in parts.planned) {
+        Log.d(
+            RECAP_SKIP_TAG,
+            "part: ${part.kind} ${clock(part.startMs)}-${clock(part.endMs)}, ${part.startMs}-${part.endMs} ms, " +
+                (if (part.endsInBlack) "black behind it" else "by its words") + if (part.canBeLeftOut) ", can be left out" else ""
+        )
+    }
+    parts.planned = planned
+    subtitleSkipIntervals = planned.map { it.toSkipInterval() }
+    recomputeMergedSkipIntervals()
+}
+
+private fun PlannedPart.toCut(): SeamlessCut? =
+    if (canBeLeftOut && startMs > 0L) SeamlessCut(startMs * 1_000L, endMs * 1_000L) else null
+
+/** Follows playback closely, and jumps over the parts that are not left out. */
+private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
+    while (true) {
+        var nextLookMs = LOOK_EVERY_MS
+        if (parts.planned.isNotEmpty() && playerSettingsInitialized) {
+            val positionMs = currentPlaybackPositionMs() ?: 0L
+            if (!startPastPart(parts, positionMs)) skipPartFoundFromSubtitles(positionMs)
+            checkLastCut(positionMs)
+            val untilPartMs = parts.planned.minOfOrNull { part ->
+                (part.startMs - positionMs).let { if (it > 0L) it else Long.MAX_VALUE }
+            } ?: Long.MAX_VALUE
+            // To be there when the next part starts, and not up to a quarter of a second later.
+            val speed = _uiState.value.playbackSpeed.coerceAtLeast(0.25f)
+            nextLookMs = if (seamlessCutCheck.wantsFrequentLooks(seamlessCuts.made.lastOrNull(), positionMs)) {
+                SHORTEST_LOOK_MS
+            } else {
+                (untilPartMs / speed).toLong().coerceIn(SHORTEST_LOOK_MS, LOOK_EVERY_MS)
+            }
+        }
+        delay(if (hasRenderedFirstFrame) nextLookMs else LOOK_WHILE_LOADING_MS)
+    }
+}
+
+/**
+ * True when parts can be left out of what the player has loaded. In tunneled playback the picture
+ * follows the sound inside the TV, out of the player's hands, and a party has to be told of a jump.
+ */
+private val PlayerRuntimeController.canLeavePartsOut: Boolean
+    get() = recapSkipEnabled && !isUsingMpvEngine() && !isPartySynced &&
+        seamlessCutCheck.worksHere && RecapSkipPreferences.canLeavePartsOut(context) &&
+        trackSelector?.parameters?.tunnelingEnabled != true
+
+/**
+ * Where to open an episode that is to start at [positionMs]: behind the part there, when that is
+ * known from before. At the beginning that is the recap, and the viewer can have stopped inside a
+ * preview.
+ */
+internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Long {
+    val parts = recapParts ?: return positionMs
+    if (!recapSkipEnabled || isPartySynced || (positionMs <= 0L && isAboutToMove)) return positionMs
+    val planned = parts.planned.ifEmpty {
+        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), parts.seenBefore)
+            .plan(parts.found, { null }, VideoPictureLog(), positionMs)
+    }
+    val part = planned.firstOrNull { it.isShownAt(positionMs) } ?: return positionMs
+    parts.startedPastOne = true
+    Log.d(RECAP_SKIP_TAG, "opening at ${part.endMs} ms, past the ${part.kind} there")
+    return part.endMs
+}
+
+/** The same for a part that is only found while the episode is still loading: it is not even started. */
+private fun PlayerRuntimeController.startPastPart(parts: RecapParts, positionMs: Long): Boolean {
+    if (parts.startedPastOne || hasRenderedFirstFrame || isUsingMpvEngine() || _exoPlayer == null ||
+        !recapSkipEnabled || isPartySynced || isAboutToMove
+    ) return false
+    val part = parts.planned.firstOrNull { it.isShownAt(positionMs) } ?: return false
+    parts.startedPastOne = true
+    Log.d(RECAP_SKIP_TAG, "starting at ${part.endMs} ms, past the ${part.kind} there")
+    seekPlaybackTo(part.endMs, SeekParameters.EXACT)
+    updatePlaybackTimeline(currentPosition = part.endMs)
+    return true
+}
+
+/** True while the player has yet to go to where the viewer left the episode. */
+private val PlayerRuntimeController.isAboutToMove: Boolean
+    get() = pendingResumeProgress != null || _uiState.value.pendingSeekPosition != null
+
+private fun PlannedPart.isShownAt(positionMs: Long): Boolean = positionMs in startMs until endMs - WORTH_SKIPPING_MS
+
+/** Sets playback going again in case the video decoder did not take a cut. */
+private fun PlayerRuntimeController.checkLastCut(positionMs: Long) {
+    val player = _exoPlayer ?: return
+    val counters = player.videoDecoderCounters?.also { it.ensureUpdated() }
+    val verdict = seamlessCutCheck.look(
+        made = seamlessCuts.made.lastOrNull(),
+        positionMs = positionMs,
+        picturesShown = counters?.renderedOutputBufferCount ?: 0,
+        nowMs = SystemClock.elapsedRealtime(),
+        isPlaying = player.isPlaying,
+    ) ?: return
+    RecapSkipPreferences.noteCut(context, wentOn = verdict.goesOn)
+    Log.d(
+        RECAP_SKIP_TAG,
+        "cut: ${if (verdict.goesOn) "playback goes on" else "playback hangs, jumping from now on"}, " +
+            "${verdict.pictures} pictures in ${verdict.progressMs} ms, at $positionMs ms, " +
+            "never still for more than ${verdict.longestStillMs} ms, ${counters?.droppedBufferCount ?: 0} dropped so far"
+    )
+    if (verdict.goesOn) return
+    seamlessCuts.planned = emptyList()
+    seekPlaybackTo(positionMs, SeekParameters.EXACT)
+}
+
 /** Keeps a file with the picture sizes around the parts found, to check their edges by. */
-private suspend fun PlayerRuntimeController.reportPictures(
-    season: Int,
-    episode: Int,
-    keyPictures: () -> List<MatroskaSubtitleTextReader.KeyPicture>,
-    parts: () -> List<RecapSegment>,
-) {
+private suspend fun PlayerRuntimeController.reportPictures(season: Int, episode: Int, parts: RecapParts) {
     var written = 0
     while (true) {
         delay(PICTURE_REPORT_EVERY_MS)
         val log = videoPictureLog
-        val found = parts()
-        if (found.isEmpty() || log.size == written) continue
+        val found = parts.found
+        val planned = parts.planned
+        if ((found.isEmpty() && planned.isEmpty()) || log.size == written) continue
         written = log.size
         withContext(Dispatchers.IO) {
-            recapSkipRepository.writePictureReport(season, episode, VideoPictureReport.write(log, keyPictures(), found))
+            val report = VideoPictureReport.write(log, parts.keyPictures, found, planned)
+            recapSkipRepository.writePictureReport(season, episode, report)
         }
     }
 }
@@ -134,6 +328,10 @@ internal fun PlayerRuntimeController.stopRecapSkipDetection() {
     recapSkipJob?.cancel()
     recapSkipJob = null
     recapSkipKey = null
+    recapParts = null
+    seamlessCuts.isLooking = false
+    seamlessCuts.expected = emptyList()
+    seamlessCuts.planned = emptyList()
     if (subtitleSkipIntervals.isNotEmpty()) {
         subtitleSkipIntervals = emptyList()
         recomputeMergedSkipIntervals()
@@ -182,7 +380,7 @@ private fun PlayerRuntimeController.recapSkipShowId(): String? {
     return null
 }
 
-private fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
+internal fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
     if (isTorrentStream || isServerStream) return false
     if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return false
     val path = url.substringBefore('?').lowercase()
@@ -201,15 +399,22 @@ private fun PlayerRuntimeController.isReadableInPieces(url: String): Boolean {
 internal fun PlayerRuntimeController.skipPartFoundFromSubtitles(positionMs: Long): Boolean {
     val state = _uiState.value
     // Until the episode is where the viewer left it, the position is not theirs yet.
-    val settled = hasRenderedFirstFrame && pendingResumeProgress == null &&
-        state.pendingSeekPosition == null && pendingPreviewSeekPosition == null
+    val settled = hasRenderedFirstFrame && !isAboutToMove && pendingPreviewSeekPosition == null
     val part = subtitleSkipGate.partToSkip(
         intervals = skipIntervals,
         positionMs = positionMs,
         nowMs = SystemClock.elapsedRealtime(),
         isPlaying = state.isPlaying && settled && recapSkipEnabled && !isPartyControlLocked,
         playbackSpeed = state.playbackSpeed,
+        isLeftOut = { part ->
+            seamlessCuts.made.any { it.startUs < part.endTime * 1_000_000 && it.endUs > part.startTime * 1_000_000 }
+        },
     ) ?: return false
+    if (seamlessCuts.made.any { positionMs * 1_000L in it.startUs until it.endUs }) {
+        Log.d(RECAP_SKIP_TAG, "cut: the clock did not go past it, jumping from now on")
+        RecapSkipPreferences.noteCut(context, wentOn = false)
+        seamlessCutCheck.giveUp()
+    }
     Log.d(
         RECAP_SKIP_TAG,
         "skipping ${part.type} at $positionMs to ${(part.endTime * 1000).toLong()} ms, " +
@@ -217,28 +422,51 @@ internal fun PlayerRuntimeController.skipPartFoundFromSubtitles(positionMs: Long
             "subtitles ${shownSubtitle()}, delay ${state.subtitleDelayMs} ms"
     )
     recapSkipAskedAtMs = SystemClock.elapsedRealtime()
+    scope.launch {
+        // A jump inside what has been loaded is over before a loading circle is of any use.
+        delay(SKIP_WITHOUT_CIRCLE_MS)
+        if (_exoPlayer?.playbackState == Player.STATE_BUFFERING) _uiState.update { it.copy(isBuffering = true) }
+    }
     return skipInterval(part)
 }
 
-/** Logs how long an automatic skip takes until the video goes on. */
-internal fun PlayerRuntimeController.noteAutomaticSkip(what: String) {
+/** True for the moment in which an automatic skip normally happens. */
+internal val PlayerRuntimeController.isAutomaticSkipUnderWay: Boolean
+    get() = recapSkipAskedAtMs != 0L && hasRenderedFirstFrame &&
+        SystemClock.elapsedRealtime() - recapSkipAskedAtMs < SKIP_WITHOUT_CIRCLE_MS
+
+/** Told when a picture is shown and when the player is ready. Logs how long an automatic skip takes. */
+internal fun PlayerRuntimeController.noteAutomaticSkip(what: String, isOver: Boolean) {
     val askedAtMs = recapSkipAskedAtMs
     if (askedAtMs == 0L) return
-    val tookMs = SystemClock.elapsedRealtime() - askedAtMs
-    if (tookMs > SKIP_LOG_LIMIT_MS) recapSkipAskedAtMs = 0L
-    else Log.d(RECAP_SKIP_TAG, "skip: $what after $tookMs ms")
+    Log.d(RECAP_SKIP_TAG, "skip: $what after ${SystemClock.elapsedRealtime() - askedAtMs} ms")
+    if (isOver) recapSkipAskedAtMs = 0L
 }
 
-/** Wraps the player's [delegate] so the sizes of the pictures it loads are noted. */
+/** Only episodes have recaps and previews; for anything else the player stays as it is. */
+private val PlayerRuntimeController.mayHaveRecaps: Boolean
+    get() = recapSkipEnabled && currentSeason != null && currentEpisode != null
+
+/**
+ * Wraps the player's [delegate] so the sizes of the pictures it loads are noted, and has the player
+ * leave out the parts that are found with their help.
+ */
 internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: ExtractorsFactory): ExtractorsFactory {
     val log = VideoPictureLog()
     videoPictureLog = log
-    if (!recapSkipEnabled || currentSeason == null || currentEpisode == null) return delegate
-    return VideoPictureExtractorsFactory(delegate, log)
+    mediaSourceFactory.seamlessCuts = seamlessCuts.takeIf { mayHaveRecaps }
+    return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log) else delegate
+}
+
+/** Has the player load a whole part in time when one comes up, where [control] would stop earlier. */
+internal fun PlayerRuntimeController.loadThroughParts(control: LoadControl): LoadControl {
+    if (!mayHaveRecaps) return control
+    val maxBytes = minOf(MAX_LOADED_MB, MemoryBudget.budgetMb).toLong() * 1024L * 1024L
+    return LoadThroughControl(control, maxBytes, seamlessCuts::neededUntilUs)
 }
 
 /** True when the player has loaded enough of what comes next to share the connection. */
-private fun PlayerRuntimeController.hasVideoInStore(): Boolean {
+internal fun PlayerRuntimeController.hasVideoInStore(): Boolean {
     if (!hasRenderedFirstFrame) return false
     val timeline = _playbackTimeline.value
     return timeline.bufferedPosition - timeline.currentPosition >= VIDEO_IN_STORE_MS ||
@@ -262,19 +490,28 @@ private fun RecapSegment.forLog(): String = "$kind ${clock(startMs)}-${clock(end
 
 private fun clock(ms: Long): String = "${ms / 60_000}:${(ms / 1_000 % 60).toString().padStart(2, '0')}"
 
-private fun RecapSegment.toSkipInterval(): SkipInterval = SkipInterval(
+private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
     startTime = startMs / 1000.0,
     endTime = endMs / 1000.0,
     type = when (kind) {
         RecapSegmentKind.RECAP -> "recap"
         RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
-        RecapSegmentKind.REPLAY -> SKIP_TYPE_REPLAY
     },
     provider = RECAP_SKIP_PROVIDER,
 )
 
-private const val RECAP_SKIP_TAG = "RecapSkip"
+internal const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40
 private const val VIDEO_IN_STORE_MS = 10_000L
-private const val SKIP_LOG_LIMIT_MS = 15_000L
 private const val PICTURE_REPORT_EVERY_MS = 15_000L
+private const val MAX_ATTEMPTS = 4
+private const val RETRY_AFTER_MS = 20_000L
+private const val PLAN_EVERY_MS = 500L
+private const val LOOK_EVERY_MS = 250L
+private const val LOOK_WHILE_LOADING_MS = 50L
+private const val SHORTEST_LOOK_MS = 15L
+private const val WORTH_SKIPPING_MS = 500L
+private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
+
+/** The stock player keeps up to 137 MB for a video with a high bit rate; no more than that. */
+private const val MAX_LOADED_MB = 130

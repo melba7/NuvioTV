@@ -597,8 +597,11 @@ class PlayerRuntimeController(
     /** Recaps and previews found from subtitle text for the stream being played. */
     internal var subtitleSkipIntervals: List<SkipInterval> = emptyList()
     internal var recapSkipJob: Job? = null
+    internal var recapParts: RecapParts? = null
     internal var recapSkipKey: String? = null
     internal val subtitleSkipGate = SubtitleSkipGate()
+    internal val seamlessCuts = SeamlessCuts { android.util.Log.d("RecapSkip", it) }
+    internal val seamlessCutCheck = SeamlessCutCheck()
     /** Sizes of the pictures of the stream being played, as far as it has been loaded. */
     internal var videoPictureLog = com.nuvio.tv.core.recap.VideoPictureLog()
     /** When the last automatic skip was asked for, until its first new picture is on screen. */

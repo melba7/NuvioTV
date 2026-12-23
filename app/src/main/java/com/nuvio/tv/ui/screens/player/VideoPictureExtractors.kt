@@ -58,7 +58,11 @@ private class VideoPictureExtractor(
     override fun rewrap(inner: Extractor): Extractor = VideoPictureExtractor(inner, log)
     override fun sniff(input: ExtractorInput): Boolean = delegate.sniff(input)
     override fun getSniffFailureDetails(): List<SniffFailure> = delegate.sniffFailureDetails
-    override fun init(output: ExtractorOutput) = delegate.init(VideoPictureExtractorOutput(output, log))
+    override fun init(output: ExtractorOutput) {
+        // Happens once for every stream that is opened, and not again when the viewer jumps.
+        log.clear()
+        delegate.init(VideoPictureExtractorOutput(output, log))
+    }
     override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int = delegate.read(input, seekPosition)
     override fun seek(position: Long, timeUs: Long) = delegate.seek(position, timeUs)
     override fun release() = delegate.release()

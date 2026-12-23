@@ -41,9 +41,26 @@ class SubtitleSkipGateTest {
     }
 
     @Test
-    fun `a jump into a preview skips after a moment`() {
-        assertNull(play(140_000, 145_000))
+    fun `a jump ahead into a preview skips after a moment`() {
+        assertNull(play(50_000, 55_000))
         assertEquals(111_500L, play(110_000, 140_000))
+    }
+
+    @Test
+    fun `going back into a preview shows it, this once`() {
+        assertEquals(100_000L, play(95_000, 140_000))
+        nowMs += 500
+        assertNull(play(130_000, 135_000))
+        assertNull(play(120_000, 140_000))
+        assertNull(play(70_000, 75_000))
+        assertEquals(100_000L, play(95_000, 140_000))
+    }
+
+    @Test
+    fun `going back to the very beginning of a part skips it again`() {
+        val opening = SkipInterval(0.0, 130.0, "recap", RECAP_SKIP_PROVIDER)
+        assertNull(play(200_000, 201_000, listOf(opening)))
+        assertEquals(1_500L, play(0, 129_000, listOf(opening)))
     }
 
     @Test
@@ -77,6 +94,24 @@ class SubtitleSkipGateTest {
             nowMs += 500
         }
         assertEquals(3, skips)
+    }
+
+    @Test
+    fun `a part that is left out of the video needs no jump`() {
+        assertNull(gate.partToSkip(listOf(preview), 99_900L, nowMs, true) { true })
+        nowMs += 200
+        assertNull(gate.partToSkip(listOf(preview), 100_100L, nowMs, true) { true })
+        nowMs += 200
+        assertNull(gate.partToSkip(listOf(preview), 130_050L, nowMs, true) { true })
+    }
+
+    @Test
+    fun `a part that is played after all is jumped over`() {
+        for (step in 0..9) {
+            assertNull(gate.partToSkip(listOf(preview), 100_000L + step * 100, nowMs, true) { true })
+            nowMs += 100
+        }
+        assertEquals(preview, gate.partToSkip(listOf(preview), 101_000L, nowMs, true) { true })
     }
 
     @Test

@@ -8,6 +8,8 @@ import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipReport
 import com.nuvio.tv.core.recap.RecapSubtitleDownloads
 import com.nuvio.tv.core.recap.RecapSubtitleStore
+import com.nuvio.tv.core.recap.RecapVideoMark
+import com.nuvio.tv.core.recap.SeenEdges
 import com.nuvio.tv.core.recap.SubtitleCueTextParser
 import com.nuvio.tv.data.remote.api.AddonApi
 import com.nuvio.tv.domain.repository.SubtitleRepository
@@ -45,7 +47,17 @@ class RecapSkipRepository @Inject constructor(
     private val recentFiles = LruCache<String, List<RecapCue>>(RECENT_FILES)
     private val recentMisses = LruCache<String, Long>(RECENT_MISSES)
 
-    suspend fun detect(request: RecapSkipEngine.Request, emit: suspend (RecapSkipEngine.Update) -> Unit) {
+    /** True when the words of an episode have been read before. */
+    suspend fun hasRead(showId: String, season: Int, episode: Int): Boolean =
+        withContext(Dispatchers.IO) { store.load(showId, season, episode)?.isCurrentFormat == true }
+
+    /** Keeps what the pictures of [video] have shown about the parts of an episode, for the next time. */
+    internal suspend fun saveSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark, seen: SeenEdges) {
+        withContext(Dispatchers.IO) { store.saveSeen(showId, season, episode, video, seen) }
+    }
+
+    /** Returns false when the words could not be read to the end, so it is worth trying again. */
+    suspend fun detect(request: RecapSkipEngine.Request, emit: suspend (RecapSkipEngine.Update) -> Unit): Boolean =
         // Reading and comparing subtitle text is real work; keep it off the thread that draws the screen.
         withContext(Dispatchers.Default) {
             engine.run(request) { update ->
@@ -53,7 +65,6 @@ class RecapSkipRepository @Inject constructor(
                 if (update.complete) writeReport(request, update)
             }
         }
-    }
 
     /**
      * Leaves what was found in the app's own folder on shared storage, where a computer connected

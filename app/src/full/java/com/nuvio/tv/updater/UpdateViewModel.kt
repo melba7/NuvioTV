@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "UpdateInstall"
+private const val CHECK_AGAIN_AFTER_MS = 60 * 60_000L
 
 data class UpdateUiState(
     val isChecking: Boolean = false,
@@ -89,6 +90,15 @@ class UpdateViewModel @Inject constructor(
             if (enabled && !BuildConfig.IS_DEBUG_BUILD) {
                 checkForUpdates(force = false, showNoUpdateFeedback = false)
             }
+        }
+    }
+
+    /** A TV app can stay open for days, so coming back to it looks for a new release as well. */
+    fun onAppShown() {
+        if (BuildConfig.IS_DEBUG_BUILD) return
+        viewModelScope.launch {
+            val sinceLastCheckMs = System.currentTimeMillis() - updatePreferences.lastCheckAtMs.first()
+            if (sinceLastCheckMs !in 0 until CHECK_AGAIN_AFTER_MS) UpdateJobService.scheduleCheckNow(context)
         }
     }
 

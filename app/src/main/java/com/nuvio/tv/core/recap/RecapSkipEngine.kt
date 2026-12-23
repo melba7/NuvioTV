@@ -2,9 +2,11 @@ package com.nuvio.tv.core.recap
 
 import java.util.TreeMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,11 +19,11 @@ fun interface RecapSubtitleDownloads {
 }
 
 /**
- * Works out which parts of the episode being played are recap, preview or replay.
+ * Works out which parts of the episode being played are recap or preview.
  *
- * An episode that was opened before is known already: its saved words are used again when their
- * times agree with the subtitle track in the video. Otherwise the words come from one of three
- * places, best first:
+ * An episode that was opened before is known already, and so are its parts: they are there before
+ * the first picture when it is the same video, and nothing has to be read from it. Otherwise the
+ * words come from one of three places, best first:
  *  1. a downloaded subtitle file whose lines were moved onto the timing of the subtitle track
  *     inside the video (cheap, and exactly in step with the picture);
  *  2. the subtitle track inside the video, read line by line (in step, but many small reads);
@@ -41,16 +43,22 @@ class RecapSkipEngine(
         val episode: Int,
         /** The video file, when it can be read in pieces; null for streams that cannot. */
         val video: ByteRangeSource?,
+        /** Name of the video file, if there is one. */
+        val fileName: String? = null,
         /** Line start times of the video's subtitle tracks when [video] is not a Matroska file. */
         val otherTrackTimelines: suspend () -> List<LongArray> = { emptyList() },
         /** Length of the video, or 0 when not known yet. */
         val durationMs: () -> Long = { 0L },
         /** Where the viewer is, so what comes next is read first. */
         val positionMs: () -> Long = { 0L },
+        /** True once the video is on screen, which is not to take longer because of this search. */
+        val isOnScreen: () -> Boolean = { true },
         /** Number of the subtitle track in the video that the viewer has on, if any. */
         val shownTrackNumber: () -> Long? = { null },
         /** Holds back reading the video file while the player needs the connection. */
         val playbackFirst: PlaybackFirst = PlaybackFirst { true },
+        /** False when the episode is only going to be played later, so that none of it is urgent. */
+        val isPlaying: Boolean = true,
         val options: RecapDetector.Options = RecapDetector.Options(),
         /** Given the video's key pictures once the file's index has been read. */
         val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
@@ -60,16 +68,21 @@ class RecapSkipEngine(
 
     enum class TextSource { SAVED, DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD }
 
-    class Update(
+    class Update internal constructor(
         val segments: List<RecapSegment>,
         val source: TextSource,
         /** False while the video's own subtitles are still being read. */
         val complete: Boolean,
         val earlierEpisodes: Int,
         val text: RecapEpisodeText,
+        /** What the pictures of this video showed when it was played before. */
+        internal val seenBefore: SeenEdges? = null,
+        /** The preview that ends where the screen goes black at a given time, if there is one. */
+        val previewEndingAt: (blackMs: Long) -> RecapSegment? = { null },
     )
 
-    suspend fun run(request: Request, emit: suspend (Update) -> Unit) = coroutineScope {
+    /** Returns false when the words could not be read to the end, so it is worth trying again. */
+    suspend fun run(request: Request, emit: suspend (Update) -> Unit): Boolean = coroutineScope {
         val earlier = TreeMap<Long, RecapEpisodeText>()
         val lock = Mutex()
         var current: RecapEpisodeText? = null
@@ -79,20 +92,23 @@ class RecapSkipEngine(
         var certainFromMs = 0L
         var certainUntilMs = 0L
         var previewsAhead: List<RecapSegment>? = null
+        // What the pictures showed before, once it is clear that they were those of this video.
+        var seenOfThis: SeenEdges? = null
 
         // Detection and delivery happen under one lock so results always arrive in order.
         suspend fun publish() {
+            if (!request.isPlaying) return
             lock.withLock {
                 val text = current ?: return
                 val others = earlier.values.toList()
                 // Comparing takes a TV a moment, so it waits until there is something to find.
                 val nothingCertain = previewsAhead == null && certainUntilMs <= certainFromMs
                 val openingRead = text.lines.firstOrNull()?.let { it.startMs < OPENING_READ_MS } == true
-                if (!complete && nothingCertain && (others.isEmpty() || !openingRead)) return
-                val options = if (complete) request.options else request.options.copy(findReplays = false)
-                val found = withContext(Dispatchers.Default) {
-                    RecapDetector.detect(text, others, options)
+                if (!complete && nothingCertain && !openingRead) return
+                val result = withContext(Dispatchers.Default) {
+                    RecapDetector.search(text, others, request.options)
                 }
+                val found = result.segments
                 // A preview shows scenes from further on. Until those have been read, some of its
                 // lines look new, and a skip would stop in the middle of it.
                 val segments = if (complete) {
@@ -105,13 +121,57 @@ class RecapSkipEngine(
                     if (certainUntilMs == Long.MAX_VALUE) previewsAhead = previews
                     found.filter { it.kind == RecapSegmentKind.RECAP } + previews
                 }
-                emit(Update(segments, source, complete, others.size, text))
+                val known = if (complete) 0L..Long.MAX_VALUE else certainFromMs..certainUntilMs
+                emit(
+                    Update(segments, source, complete, others.size, text, seenOfThis) {
+                        if (it in known) result.previewEndingAt(it) else null
+                    }
+                )
+                if (complete) keep(request, text, segments, others.size)
             }
         }
+
+        val startedAt = System.nanoTime()
+        fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
+
+        // The words of an episode that was opened before, and the parts that were found in them.
+        val saved = withContext(Dispatchers.IO) { store.load(request.showId, request.season, request.episode) }
+            ?.takeIf { it.isCurrentFormat }
+        val foundBefore = if (saved == null || !request.isPlaying) null else {
+            withContext(Dispatchers.IO) { store.loadFound(request.showId, request.season, request.episode, saved) }
+        }
+        val seenBefore = if (saved?.video == null || !request.isPlaying) null else {
+            withContext(Dispatchers.IO) { store.loadSeen(request.showId, request.season, request.episode, saved.video) }
+        }
+        suspend fun emitFoundBefore() {
+            if (saved != null && foundBefore != null) {
+                emit(Update(foundBefore.segments, TextSource.SAVED, false, foundBefore.earlierEpisodes, saved, seenBefore))
+            }
+        }
+        val hasSameName = saved?.video?.hasName(request.fileName) == true
+        if (foundBefore != null && hasSameName) {
+            request.note("parts known from before, after ${sinceStartMs()} ms")
+            emitFoundBefore()
+        }
+
+        val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
+        val opened = async(start = CoroutineStart.LAZY) {
+            // Reading at the same time as the player makes the video start later. That is worth it
+            // only for a recap at the beginning, which the viewer sees until its words are known.
+            if (!request.isPlaying) request.playbackFirst.await()
+            else if (request.positionMs() >= MIN_RESUME_MS) waitUntil(PICTURE_PATIENCE_MS, request.isOnScreen)
+            reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
+        }
+        if (saved == null) opened.start()
 
         withContext(Dispatchers.IO) {
             store.loadEarlier(request.showId, request.season, request.episode, MAX_EARLIER_EPISODES)
         }.forEach { earlier[episodeKey(it.season, it.episode)] = it.text }
+
+        val storedEarlier = earlier.values.toList()
+        val foundInSaved = if (saved != null && request.isPlaying) {
+            async(Dispatchers.Default) { RecapDetector.search(saved, storedEarlier, request.options) }
+        } else null
 
         // Top up missing earlier episodes of this season from downloads, nearest first.
         val topUp = launch {
@@ -134,14 +194,41 @@ class RecapSkipEngine(
             }
         }
 
-        val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
-        val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
-        val startedAt = System.nanoTime()
-        fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
-        val opened = async {
-            reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
+        /** The words saved when this episode was opened before are those of the video as well. */
+        suspend fun useSaved(text: RecapEpisodeText): Boolean {
+            // Nothing has to be read from the video.
+            opened.cancel()
+            request.note("own subtitles: saved earlier, ${text.lineCount} lines, after ${sinceStartMs()} ms")
+            val found = foundInSaved?.await()
+            lock.withLock {
+                current = text
+                source = TextSource.SAVED
+                complete = true
+                if (found != null) {
+                    emit(Update(found.segments, source, complete, storedEarlier.size, text, seenOfThis, found::previewEndingAt))
+                    keep(request, text, found.segments, storedEarlier.size)
+                }
+            }
+            topUp.join()
+            return true
         }
 
+        // 0. The words saved when this episode was opened before.
+        val savedOf = saved?.video?.takeIf { it.lengthMs > 0L }
+        if (saved != null && savedOf != null && request.isPlaying) {
+            // The player tells how long the video is as soon as it has opened it.
+            waitUntil(LENGTH_PATIENCE_MS) { savedOf.hasLength(request.durationMs()) || request.isOnScreen() }
+            waitUntil(LENGTH_SLACK_MS) { request.durationMs() > 0L }
+            if (savedOf.hasLength(request.durationMs())) {
+                if (!hasSameName) emitFoundBefore()
+                seenOfThis = seenBefore
+                return@coroutineScope useSaved(saved)
+            }
+            request.note("the saved words are of another video")
+            if (hasSameName && foundBefore != null) emit(Update(emptyList(), TextSource.SAVED, false, 0, saved))
+        }
+
+        val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
         val matroska = opened.await()
         if (matroska && reader != null) {
             request.note("index read after ${sinceStartMs()} ms, ${reader.keyPictures.size} key pictures")
@@ -156,21 +243,37 @@ class RecapSkipEngine(
                 reader.tracks.filter { it.lineCount >= MIN_FILE_LINES }.map { it.startsMs() }
             else -> quietly { request.otherTrackTimelines() }.orEmpty()
         }
+        val videoMark = RecapVideoMark(
+            lengthMs = reader?.lengthMs?.takeIf { it > 0L } ?: request.durationMs(),
+            nameHash = RecapVideoMark.hashOf(request.fileName),
+        )
 
-        // 0. The words saved when this episode was opened before.
-        val saved = withContext(Dispatchers.IO) { store.load(request.showId, request.season, request.episode) }
+        // The saved words also fit another video when its subtitle track has the same times.
         if (saved != null && timelines.any { hasSameTiming(saved, it) }) {
-            request.note("own subtitles: saved earlier, ${saved.lineCount} lines")
             download.cancel()
-            lock.withLock {
-                current = saved
-                source = TextSource.SAVED
-                complete = true
-            }
-            publish()
-            topUp.join()
-            return@coroutineScope
+            val text = saved.of(videoMark)
+            withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
+            return@coroutineScope useSaved(text)
         }
+        foundInSaved?.cancel()
+
+        // A recap at the very beginning plays before anything else is known, so its words are read
+        // at once, next to everything below.
+        val resumeAt = track?.let { resumePosition(request.positionMs(), it) } ?: 0L
+        val beginning = if (reader != null && track != null && trackReadable && resumeAt == 0L && request.isPlaying) {
+            async {
+                val lines = quietly { reader.readLines(track, 0L, FIRST_STRETCH_MS, PARALLEL_READS) }.orEmpty()
+                request.note("read the first ${lines.size} lines after ${sinceStartMs()} ms")
+                val isNews = lines.isNotEmpty() && lock.withLock {
+                    (current == null).also { if (it) current = RecapEpisodeText.from(lines) }
+                }
+                if (isNews) {
+                    source = TextSource.VIDEO_TRACK
+                    publish()
+                }
+                lines
+            }
+        } else null
 
         // When the video's own subtitles can be read, a slow download does not hold them up.
         val file = (if (trackReadable) withTimeoutOrNull(downloadPatienceMs) { download.await() } else download.await())
@@ -187,10 +290,17 @@ class RecapSkipEngine(
         request.note("own subtitles: $ownSubtitles, downloaded lines: ${file?.size ?: 0}")
 
         suspend fun finish(text: RecapEpisodeText) {
-            // A download still on its way is no longer needed.
+            // What is still on its way is no longer needed.
             download.cancel()
-            withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
+            beginning?.cancel()
+            withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text.of(videoMark)) }
             topUp.join()
+            if (request.isPlaying) return
+            // Compared now, so that the parts are known the moment the episode is opened.
+            val others = lock.withLock { earlier.values.toList() }
+            val found = withContext(Dispatchers.Default) { RecapDetector.search(text, others, request.options) }
+            keep(request, text, found.segments, others.size)
+            request.note("${found.segments.size} parts found")
         }
 
         /**
@@ -208,7 +318,7 @@ class RecapSkipEngine(
                 text = RecapEpisodeText.from(fitted.cues)
                 from = TextSource.DOWNLOAD_ON_VIDEO_TIMING
             } else {
-                if (!fitsVideoLength(cues, request.durationMs())) return false
+                if (!fitsVideoLength(cues, knownDurationMs(request))) return false
                 text = RecapEpisodeText.from(cues)
                 from = TextSource.DOWNLOAD
             }
@@ -223,24 +333,23 @@ class RecapSkipEngine(
         }
 
         // 1. The downloaded file, moved onto the timing of the video's own subtitle track.
-        if (file != null && timelines.isNotEmpty() && adoptDownload(file)) return@coroutineScope
+        if (file != null && timelines.isNotEmpty() && adoptDownload(file)) return@coroutineScope true
 
         // 2. The video's own subtitle track, read in stretches: from where the viewer is to the
         //    end, then the part before that.
         if (reader != null && track != null && trackReadable) {
             val lines = ArrayList<RecapCue>()
             val lastStart = track.startsMs().lastOrNull() ?: 0L
-            val resumeAt = (request.positionMs() - READ_BEFORE_POSITION_MS)
-                .takeIf { it in MIN_RESUME_MS..lastStart } ?: 0L
             certainFromMs = resumeAt
             val stretches = stretches(resumeAt, lastStart + 1) + stretches(0L, resumeAt)
             var failed = false
             for ((index, stretch) in stretches.withIndex()) {
                 val expected = track.startsMs().count { it in stretch }
-                val part = quietly {
-                    reader.readLines(track, stretch.first, stretch.last + 1, PARALLEL_READS) {
+                val part = if (index == 0 && beginning != null) beginning.await() else quietly {
+                    val parallel = if (request.isPlaying) PARALLEL_READS else PARALLEL_READS_AHEAD
+                    reader.readLines(track, stretch.first, stretch.last + 1, parallel) {
                         // The words around the viewer are wanted at once, the rest can wait its turn.
-                        if (index > 0) request.playbackFirst.await()
+                        if (index > 0 || !request.isPlaying) request.playbackFirst.await()
                     }
                 }.orEmpty()
                 request.note("read ${part.size} lines from ${stretch.first / 1000}s on, after ${sinceStartMs()} ms")
@@ -265,7 +374,7 @@ class RecapSkipEngine(
             )
             if (!failed && lines.size >= MIN_FILE_LINES) {
                 finish(RecapEpisodeText.from(lines))
-                return@coroutineScope
+                return@coroutineScope true
             }
         }
 
@@ -274,8 +383,31 @@ class RecapSkipEngine(
         val late = file ?: download.await()?.takeIf { it.size >= MIN_FILE_LINES }
         val untried = file == null || timelines.isEmpty()
         val haveText = lock.withLock { (current?.lineCount ?: 0) >= MIN_FILE_LINES }
-        if (late != null && untried && !haveText && adoptDownload(late)) return@coroutineScope
+        if (late != null && untried && !haveText && adoptDownload(late)) return@coroutineScope true
         topUp.join()
+        false
+    }
+
+    private suspend fun keep(request: Request, text: RecapEpisodeText, segments: List<RecapSegment>, earlierEpisodes: Int) {
+        withContext(Dispatchers.IO) {
+            store.saveFound(request.showId, request.season, request.episode, RecapFoundParts(segments, earlierEpisodes, text.lineCount))
+        }
+    }
+
+    private suspend fun waitUntil(atMostMs: Long, isSo: () -> Boolean) {
+        withTimeoutOrNull(atMostMs) { while (!isSo()) delay(LOOK_EVERY_MS) }
+    }
+
+    /** Where in the episode reading starts: a little before the viewer, or 0 for the beginning. */
+    private fun resumePosition(positionMs: Long, track: MatroskaSubtitleTextReader.Track): Long {
+        val lastStart = track.startsMs().lastOrNull() ?: return 0L
+        return (positionMs - READ_BEFORE_POSITION_MS).takeIf { it in MIN_RESUME_MS..lastStart } ?: 0L
+    }
+
+    /** The length of the video, once the player has found out. */
+    private suspend fun knownDurationMs(request: Request): Long {
+        waitUntil(LENGTH_PATIENCE_MS) { request.durationMs() > 0L }
+        return request.durationMs()
     }
 
     private fun stretches(fromMs: Long, untilMs: Long): List<LongRange> {
@@ -304,7 +436,7 @@ class RecapSkipEngine(
     private fun fitsVideoLength(file: List<RecapCue>, durationMs: Long): Boolean {
         if (durationMs <= 0L) return true
         val lastLine = file.last().endMs
-        return lastLine <= durationMs + LENGTH_SLACK_MS && lastLine >= durationMs * 6 / 10
+        return lastLine <= durationMs + FILE_LENGTH_SLACK_MS && lastLine >= durationMs * 6 / 10
     }
 
     private suspend fun <T> quietly(block: suspend () -> T): T? = try {
@@ -323,7 +455,13 @@ class RecapSkipEngine(
         const val MIN_FILE_LINES = 40
         const val OPEN_TIMEOUT_MS = 8_000L
         const val DOWNLOAD_PATIENCE_MS = 6_000L
-        const val FIRST_STRETCH_MS = 5 * 60_000L
+        const val LENGTH_PATIENCE_MS = 20_000L
+        const val LENGTH_SLACK_MS = 1_000L
+        const val PICTURE_PATIENCE_MS = 15_000L
+        const val LOOK_EVERY_MS = 25L
+
+        /** Enough to tell where a recap ends: reading on changed that in 1 of 173 episodes. */
+        const val FIRST_STRETCH_MS = 4 * 60_000L
         const val STRETCH_MS = 8 * 60_000L
 
         /** Most previews show scenes from the next 20 minutes. */
@@ -331,7 +469,8 @@ class RecapSkipEngine(
         const val READ_BEFORE_POSITION_MS = 60_000L
         const val MIN_RESUME_MS = 3 * 60_000L
         const val PARALLEL_READS = 8
-        const val LENGTH_SLACK_MS = 45_000L
+        const val PARALLEL_READS_AHEAD = 4
+        const val FILE_LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L
         const val OPENING_READ_MS = 150_000L
     }

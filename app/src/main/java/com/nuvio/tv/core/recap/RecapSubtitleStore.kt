@@ -42,6 +42,46 @@ class RecapSubtitleStore(
         return read(file)?.also { file.setLastModified(System.currentTimeMillis()) }
     }
 
+    /** Keeps what was found in the words of an episode, next to those words. */
+    @Synchronized
+    internal fun saveFound(showId: String, season: Int, episode: Int, found: RecapFoundParts) {
+        try {
+            showDirectory(showId).mkdirs()
+            foundFileFor(showId, season, episode).writeText(found.encode())
+        } catch (_: Exception) {
+            // It is worked out again the next time.
+        }
+    }
+
+    /** What was found in [text], the saved words of an episode, or null when that is not known. */
+    @Synchronized
+    internal fun loadFound(showId: String, season: Int, episode: Int, text: RecapEpisodeText): RecapFoundParts? = try {
+        foundFileFor(showId, season, episode).takeIf { it.exists() }
+            ?.let { RecapFoundParts.decode(it.readText()) }
+            ?.takeIf { it.lineCount == text.lineCount }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Keeps what the pictures of [video] have shown about the parts of an episode. */
+    @Synchronized
+    internal fun saveSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark, seen: SeenEdges) {
+        try {
+            showDirectory(showId).mkdirs()
+            seenFileFor(showId, season, episode).writeText(seen.encode(video))
+        } catch (_: Exception) {
+            // The pictures show it again the next time.
+        }
+    }
+
+    /** What the pictures of [video] have shown before, if it was played before. */
+    @Synchronized
+    internal fun loadSeen(showId: String, season: Int, episode: Int, video: RecapVideoMark): SeenEdges? = try {
+        seenFileFor(showId, season, episode).takeIf { it.exists() }?.let { SeenEdges.decode(it.readText(), video) }
+    } catch (_: Exception) {
+        null
+    }
+
     /** Episodes of the show that come before the given one, nearest first. */
     @Synchronized
     fun loadEarlier(showId: String, season: Int, episode: Int, limit: Int): List<Stored> {
@@ -61,9 +101,12 @@ class RecapSubtitleStore(
     }
 
     private fun prune() {
-        val all = directory.listFiles()?.flatMap { it.listFiles()?.toList().orEmpty() } ?: return
+        val all = directory.listFiles()?.flatMap { it.listFiles()?.toList().orEmpty() }?.filter { it.name.endsWith(SUFFIX) } ?: return
         if (all.size <= maxFiles) return
-        all.sortedBy { it.lastModified() }.take(all.size - maxFiles).forEach { it.delete() }
+        all.sortedBy { it.lastModified() }.take(all.size - maxFiles).forEach {
+            it.delete()
+            for (suffix in listOf(FOUND_SUFFIX, SEEN_SUFFIX)) File(it.parentFile, it.name.removeSuffix(SUFFIX) + suffix).delete()
+        }
     }
 
     private fun showDirectory(showId: String): File =
@@ -71,6 +114,12 @@ class RecapSubtitleStore(
 
     private fun fileFor(showId: String, season: Int, episode: Int): File =
         File(showDirectory(showId), "s${season}e$episode$SUFFIX")
+
+    private fun foundFileFor(showId: String, season: Int, episode: Int): File =
+        File(showDirectory(showId), "s${season}e$episode$FOUND_SUFFIX")
+
+    private fun seenFileFor(showId: String, season: Int, episode: Int): File =
+        File(showDirectory(showId), "s${season}e$episode$SEEN_SUFFIX")
 
     private fun parseName(name: String): Pair<Int, Int>? {
         val match = NAME.matchEntire(name) ?: return null
@@ -81,6 +130,8 @@ class RecapSubtitleStore(
         const val DEFAULT_MAX_FILES = 400
         const val MIN_LINES_TO_KEEP = 40
         const val SUFFIX = ".lines.gz"
+        const val FOUND_SUFFIX = ".parts"
+        const val SEEN_SUFFIX = ".edges"
         val NAME = Regex("s(\\d+)e(\\d+)\\.lines\\.gz")
     }
 }

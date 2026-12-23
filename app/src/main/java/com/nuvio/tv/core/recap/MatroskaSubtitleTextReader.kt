@@ -54,6 +54,9 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     /** The key pictures of the video, known from the index alone, in time order. */
     var keyPictures: List<KeyPicture> = emptyList()
         private set
+    /** How long the video is, or 0 when the file does not tell. */
+    var lengthMs = 0L
+        private set
     var requests = 0
         private set
 
@@ -106,9 +109,14 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         if (infoAt >= 0) {
             fetchElement(probe, infoAt, MAX_INFO_BYTES)?.let { info ->
                 val root = Ebml.element(info, 0) ?: return@let
+                var lengthTicks = 0.0
                 Ebml.children(info, root.dataStart, root.end.toInt()) { field ->
-                    if (field.id == ID_TIMESTAMP_SCALE) timestampScaleNs = Ebml.unsigned(info, field).coerceAtLeast(1)
+                    when (field.id) {
+                        ID_TIMESTAMP_SCALE -> timestampScaleNs = Ebml.unsigned(info, field).coerceAtLeast(1)
+                        ID_DURATION -> lengthTicks = Ebml.float(info, field)
+                    }
                 }
+                lengthMs = ticksToMs(lengthTicks.toLong())
             }
         }
         val tracksBytes = fetchElement(probe, tracksAt, MAX_TRACKS_BYTES) ?: return false
@@ -465,6 +473,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val ID_SEEK_POSITION = 0x53ACL
         private const val ID_INFO = 0x1549A966L
         private const val ID_TIMESTAMP_SCALE = 0x2AD7B1L
+        private const val ID_DURATION = 0x4489L
         private const val ID_TRACKS = 0x1654AE6BL
         private const val ID_TRACK_ENTRY = 0xAEL
         private const val ID_TRACK_NUMBER = 0xD7L
@@ -552,6 +561,13 @@ internal object Ebml {
         val end = minOf(element.end, bytes.size.toLong()).toInt()
         for (i in element.dataStart until end) value = (value shl 8) or (bytes[i].toLong() and 0xFF)
         return value
+    }
+
+    /** A number that is stored in 4 or 8 bytes. */
+    fun float(bytes: ByteArray, element: Element): Double = when (element.size) {
+        4L -> java.lang.Float.intBitsToFloat(unsigned(bytes, element).toInt()).toDouble()
+        8L -> java.lang.Double.longBitsToDouble(unsigned(bytes, element))
+        else -> 0.0
     }
 
     fun text(bytes: ByteArray, element: Element): String {

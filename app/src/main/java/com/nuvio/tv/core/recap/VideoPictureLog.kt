@@ -8,7 +8,14 @@ package com.nuvio.tv.core.recap
  * Written by the player's loading thread and read by the search for recaps and previews.
  */
 class VideoPictureLog {
-    class Picture(val timeMs: Long, val bytes: Int, /** Can be shown without the pictures before it. */ val isKey: Boolean)
+    class Picture(
+        val timeMs: Long,
+        val bytes: Int,
+        /** Can be shown without the pictures before it. */
+        val isKey: Boolean,
+        /** Its place in the file: pictures are not stored in the order they are shown. */
+        val order: Int,
+    )
 
     private var times = IntArray(INITIAL)
     private var sizes = IntArray(INITIAL)
@@ -33,13 +40,19 @@ class VideoPictureLog {
         count++
     }
 
+    /** Another video, or the same one from the beginning. */
+    @Synchronized
+    fun clear() {
+        count = 0
+    }
+
     /** The pictures shown inside [fromMs, untilMs) in the order they are shown, each one once. */
     fun between(fromMs: Long, untilMs: Long): List<Picture> {
         val found = ArrayList<Picture>()
         synchronized(this) {
             for (i in 0 until count) {
                 val time = times[i].toLong()
-                if (time in fromMs until untilMs) found.add(Picture(time, sizes[i] ushr 1, sizes[i] and 1 == 1))
+                if (time in fromMs until untilMs) found.add(Picture(time, sizes[i] ushr 1, sizes[i] and 1 == 1, order = i))
             }
         }
         found.sortBy { it.timeMs }

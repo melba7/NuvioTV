@@ -83,6 +83,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
     // Called on a loader thread with the url a progressive stream opened at after a redirect.
     @Volatile var onStreamRedirected: ((requestedUrl: String, resolvedUrl: String) -> Unit)? = null
 
+    /** Parts to leave out of what is played, for the media sources created from now on. */
+    @Volatile var seamlessCuts: SeamlessCuts? = null
+
     // Takes the caller's context because this factory only holds the application one, which ignores the in-app language.
     fun vodCacheStateLabel(context: Context): String = when {
         currentVodCacheActive ->
@@ -382,7 +385,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         // Sidecar subtitles are more reliable through DefaultMediaSourceFactory.
         if (subtitleConfigurations.isNotEmpty()) {
             return wrapAudioDelay(
-                mediaSource = defaultFactory.createMediaSource(mediaItem),
+                mediaSource = withCuts(defaultFactory.createMediaSource(mediaItem)),
                 audioDelayUsProvider = audioDelayUsProvider
             )
         }
@@ -399,8 +402,11 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
                 .createMediaSource(mediaItem)
             else -> defaultFactory.createMediaSource(mediaItem)
         }
-        return wrapAudioDelay(mediaSource = mediaSource, audioDelayUsProvider = audioDelayUsProvider)
+        return wrapAudioDelay(mediaSource = withCuts(mediaSource), audioDelayUsProvider = audioDelayUsProvider)
     }
+
+    private fun withCuts(mediaSource: MediaSource): MediaSource =
+        seamlessCuts?.let { CuttingMediaSource(mediaSource, it) } ?: mediaSource
 
     private fun createBdavExtractorsFactory(clipInfoSource: DataSource.Factory): ExtractorsFactory = object : ExtractorsFactory {
         override fun createExtractors(): Array<Extractor> = arrayOf(createBdavTsExtractor())

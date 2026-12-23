@@ -6,8 +6,9 @@ import com.nuvio.tv.data.repository.SkipInterval
  * Decides when a part found from subtitles is skipped. Everything in such a part is shown at
  * another place too, so it is skipped every time playback gets there, without a button.
  *
- * After a jump it waits a moment first: somebody stepping back through the episode passes over the
- * part in several presses, and must not be thrown forward again in between.
+ * Somebody who goes back into a part wants to see it, or is on the way to what is before it, and
+ * must not be thrown forward again: it is played this once. After any other jump it waits a moment,
+ * in case another one follows.
  */
 internal class SubtitleSkipGate {
     private var lastPositionMs = NOT_SEEN
@@ -16,25 +17,35 @@ internal class SubtitleSkipGate {
     private var triedStartTime = Double.NaN
     private var tries = 0
 
+    /** True from the moment the viewer goes back into a part until playback has left it. */
+    private var isWanted = false
+
     fun reset() {
         lastPositionMs = NOT_SEEN
         waitUntilMs = 0L
+        isWanted = false
         triedStartTime = Double.NaN
         tries = 0
     }
 
-    /** Called on every progress tick; returns the part to skip now, if any. */
+    /**
+     * Called again and again while playing; returns the part to jump over now, if any. A part that
+     * [isLeftOut] of the video needs no jump: playback goes past it by itself.
+     */
     fun partToSkip(
         intervals: List<SkipInterval>,
         positionMs: Long,
         nowMs: Long,
         isPlaying: Boolean,
         playbackSpeed: Float = 1f,
+        isLeftOut: (SkipInterval) -> Boolean = { false },
     ): SkipInterval? {
+        var wentBack = false
         if (lastPositionMs != NOT_SEEN) {
             val moved = positionMs - lastPositionMs
             val possible = ((nowMs - lastTimeMs).coerceAtLeast(0L) * playbackSpeed.coerceAtLeast(1f)).toLong()
-            if (moved < -JUMP_SLACK_MS || moved > possible + JUMP_SLACK_MS) waitUntilMs = nowMs + WAIT_AFTER_JUMP_MS
+            wentBack = moved < -JUMP_SLACK_MS
+            if (wentBack || moved > possible + JUMP_SLACK_MS) waitUntilMs = nowMs + WAIT_AFTER_JUMP_MS
         }
         lastPositionMs = positionMs
         lastTimeMs = nowMs
@@ -45,9 +56,14 @@ internal class SubtitleSkipGate {
         if (part == null) {
             tries = 0
             triedStartTime = Double.NaN
+            isWanted = false
             return null
         }
-        if (!isPlaying || nowMs < waitUntilMs) return null
+        // At its very beginning it is a new start, for example of the episode with its recap.
+        if (wentBack && positionMs > part.startTime * 1000 + BEGINNING_MS) isWanted = true
+        if (isWanted || !isPlaying || nowMs < waitUntilMs) return null
+        // The position is an estimate between two updates, and can run on into the part a little.
+        if (positionMs < part.startTime * 1000 + LEAVE_OUT_SLACK_MS && isLeftOut(part)) return null
         if (part.startTime != triedStartTime) {
             triedStartTime = part.startTime
             tries = 0
@@ -63,7 +79,9 @@ internal class SubtitleSkipGate {
         const val NOT_SEEN = -1L
         const val JUMP_SLACK_MS = 1_000L
         const val WAIT_AFTER_JUMP_MS = 1_500L
+        const val BEGINNING_MS = 1_500L
         const val WAIT_AFTER_SKIP_MS = 4_000L
+        const val LEAVE_OUT_SLACK_MS = 1_000L
         const val WORTH_SKIPPING_MS = 500L
         const val MAX_TRIES = 3
     }

@@ -1,0 +1,54 @@
+package com.nuvio.tv.core.recap
+
+/**
+ * What was found in the words of an episode. It is kept next to the words, so that the next time
+ * the episode is played its parts are known before the first picture.
+ */
+internal class RecapFoundParts(
+    val segments: List<RecapSegment>,
+    /** How many earlier episodes the opening was compared with. */
+    val earlierEpisodes: Int,
+    /** Number of lines in the words, which tells whether they are still the same ones. */
+    val lineCount: Int,
+) {
+    fun encode(): String {
+        val out = StringBuilder()
+        out.append(HEADER).append('\t').append(earlierEpisodes).append('\t').append(lineCount).append('\n')
+        for (segment in segments) {
+            val talk = segment.talk ?: continue
+            out.append(segment.kind.name)
+            for (time in longArrayOf(
+                segment.startMs, segment.endMs, talk.beforeEndMs, talk.firstWordMs, talk.lastWordMs, talk.nextMs,
+            )) out.append('\t').append(time)
+            out.append('\t').append(segment.matchedLines).append('\t').append(segment.judgedLines)
+                .append('\t').append(if (segment.isCertain) 1 else 0).append('\n')
+        }
+        return out.toString()
+    }
+
+    companion object {
+        /** Goes up whenever the search finds other parts in the same words than before. */
+        private const val HEADER = "recap-parts-1"
+
+        fun decode(encoded: String): RecapFoundParts? {
+            val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
+            val head = rows.firstOrNull() ?: return null
+            if (head.size != 3 || head[0] != HEADER) return null
+            val segments = rows.drop(1).map { row ->
+                val kind = RecapSegmentKind.entries.firstOrNull { it.name == row[0] } ?: return null
+                val numbers = row.drop(1).map { it.toLongOrNull() ?: return null }
+                if (numbers.size != 9) return null
+                RecapSegment(
+                    startMs = numbers[0],
+                    endMs = numbers[1],
+                    kind = kind,
+                    matchedLines = numbers[6].toInt(),
+                    judgedLines = numbers[7].toInt(),
+                    isCertain = numbers[8] == 1L,
+                    talk = RecapSegment.Talk(numbers[2], numbers[3], numbers[4], numbers[5]),
+                )
+            }
+            return RecapFoundParts(segments, head[1].toIntOrNull() ?: return null, head[2].toIntOrNull() ?: return null)
+        }
+    }
+}
