@@ -1423,7 +1423,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.ColdStartPrime -> {
                                     if (action.setPlayWhenReady) {
-                                        playWhenReady = true
+                                        // Not before it is known whether there is a recap. // Recap skip hook
+                                        if (isOpeningAwaited()) playUnlessPictureComes(this@apply) else playWhenReady = true
                                     }
                                     if (action.callPlay) {
                                         play()
@@ -1438,7 +1439,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                                     }
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.PostFirstFrameResume -> {
-                                    if (action.callPlay) {
+                                    if (action.callPlay && !isStartHeld) {
                                         play()
                                     }
                                 }
@@ -1579,7 +1580,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                             heldPercentResumeFrameRelease = revealFirstFrame
                         } else {
                             heldPercentResumeFrameRelease = null
-                            revealFirstFrame()
+                            if (isFirstFrame && !playWhenReady && !startPaused && !userPausedManually && isOpeningAwaited()) {
+                                startOnceOpeningIsKnown { if (_exoPlayer === this@apply) revealFirstFrame() }
+                            } else {
+                                revealFirstFrame()
+                            }
                         }
                         refreshStableProgressResetGate()
                         cancelFirstFrameWatchdog()

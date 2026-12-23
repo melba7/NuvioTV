@@ -134,6 +134,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     readNextEpisodeAhead(showId)
                     break
                 }
+                parts.isOpeningKnown = true
                 Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
                 // A link can need a moment before it plays the episode and not a clip saying so. If
                 // it did not even play that yet, it is worth another try as soon as it does.
@@ -160,7 +161,7 @@ private suspend fun PlayerRuntimeController.noteSlowOpening() {
 
 /** Has the pictures looked at for as long as parts are searched for in this episode. */
 private suspend fun PlayerRuntimeController.watchPictures(key: String) {
-    pictureWatch.mayDecode = { hasRenderedFirstFrame }
+    pictureWatch.mayDecode = { hasRenderedFirstFrame && !isStartHeld }
     pictureWatch.isWanted = true
     try {
         awaitCancellation()
@@ -200,6 +201,12 @@ internal class RecapParts(val showId: String) {
 
     /** Until when the loading screen may stay in front of a running video, see [isPictureToHide]. */
     var coveredUntilMs = 0L
+
+    /** True once the words have told whether the episode opens with a recap, or when there are none to tell. */
+    var isOpeningKnown = false
+
+    /** True while playback waits for that, see [startOnceOpeningIsKnown]. */
+    var holdsStart = false
 
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
@@ -250,6 +257,7 @@ private suspend fun PlayerRuntimeController.planParts(
             val positionMs = currentPlaybackPositionMs() ?: 0L
             val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks) }
             showPlan(parts, planned)
+            parts.isOpeningKnown = true
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
             val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
             if (planner.seenCount > keptCount && video.lengthMs > 0L) {
@@ -344,7 +352,7 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     return part.endMs
 }
 
-/** An episode was opened somewhere else than at [insteadOfMs], which is right if the video is that long. */
+/** An episode was opened somewhere else than at [insteadOfMs], which is right if the video is about that long. */
 internal class GuessedStart(val insteadOfMs: Long, val ifLengthIsMs: Long)
 
 /** Told how long the video is, once the player has opened it. */
@@ -352,7 +360,7 @@ internal fun PlayerRuntimeController.checkGuessedStart(lengthMs: Long) {
     val parts = recapParts ?: return
     val guess = parts.guessedStart ?: return
     parts.guessedStart = null
-    if (RecapVideoMark(guess.ifLengthIsMs, nameHash = 0).hasLength(lengthMs)) return
+    if (RecapVideoMark(guess.ifLengthIsMs, nameHash = 0).hasNearlyLength(lengthMs)) return
     Log.d(RECAP_SKIP_TAG, "this video is $lengthMs ms long, going back to ${guess.insteadOfMs} ms")
     parts.knownForLength = null
     // A clip that says why there is no video is over before that.
@@ -368,6 +376,55 @@ private fun PlayerRuntimeController.goBack(parts: RecapParts) {
     parts.goBackToMs = null
     seekPlaybackTo(positionMs, SeekParameters.EXACT)
     updatePlaybackTimeline(currentPosition = positionMs)
+}
+
+/**
+ * True when an episode has been opened near its beginning, and the words that tell whether there is a
+ * recap are still being read. That takes a second or two for an episode nothing was known about.
+ */
+internal fun PlayerRuntimeController.isOpeningAwaited(): Boolean {
+    val parts = recapParts ?: return false
+    // What is known from another file of the episode has been used to open this one.
+    return !parts.isOpeningKnown && parts.knownForLength == null && recapSkipEnabled && !isPartySynced &&
+        !isAboutToMove && (currentPlaybackPositionMs() ?: 0L) < RECAP_IS_OVER_MS
+}
+
+/** Some decoders give no picture as long as [player] does not play. This one is given a moment to do so. */
+internal fun PlayerRuntimeController.playUnlessPictureComes(player: Player) {
+    scope.launch {
+        delay(PICTURE_COMES_WITHIN_MS)
+        if (_exoPlayer === player && !hasRenderedFirstFrame && !userPausedManually) player.playWhenReady = true
+    }
+}
+
+/** True while the first picture is there, but playback has yet to begin. */
+internal val PlayerRuntimeController.isStartHeld: Boolean get() = recapParts?.holdsStart == true
+
+/**
+ * Calls [start], which begins playback and takes the loading screen away, once it is known whether the
+ * episode opens with a recap. The viewer then gets to see its first new scene and nothing before it.
+ */
+internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) {
+    val parts = recapParts ?: return start()
+    val sinceMs = SystemClock.elapsedRealtime()
+    parts.holdsStart = true
+    // Has [followParts] look often, so that it jumps as soon as playback begins.
+    parts.coveredUntilMs = sinceMs + LONGEST_HOLD_MS
+    scope.launch {
+        try {
+            withTimeoutOrNull(LONGEST_HOLD_MS) {
+                while (recapParts === parts && !parts.isOpeningKnown) delay(SHORTEST_LOOK_MS)
+            }
+        } finally {
+            parts.holdsStart = false
+        }
+        Log.d(
+            RECAP_SKIP_TAG,
+            "held the first picture for ${SystemClock.elapsedRealtime() - sinceMs} ms, " +
+                if (parts.isOpeningKnown) "the opening is known" else "the opening is not known yet"
+        )
+        start()
+    }
 }
 
 /**
@@ -643,6 +700,11 @@ private const val WORTH_SKIPPING_MS = 500L
 private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L
+private const val LONGEST_HOLD_MS = 3_500L
+private const val PICTURE_COMES_WITHIN_MS = 1_000L
+
+/** No recap has been seen to go on for longer than this. */
+private const val RECAP_IS_OVER_MS = 180_000L
 
 /** The stock player keeps up to 137 MB for a video with a high bit rate; no more than that. */
 private const val MAX_LOADED_MB = 130
