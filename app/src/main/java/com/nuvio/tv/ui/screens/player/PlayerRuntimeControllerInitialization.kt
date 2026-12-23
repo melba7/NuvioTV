@@ -1260,12 +1260,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                        if (isReleasingPlayer) return
-                        if (duration <= 0L) return
+                        if (isReleasingPlayer || duration <= 0L) return
                         updatePlaybackTimeline(duration = duration)
-                        if (pendingResumeProgress?.isPercentOnlyResume() == true) {
-                            tryApplyPendingResumeProgress(this@apply)
-                        }
+                        // A resume by percentage waits until the player is ready: some TVs never show
+                        // a picture when the place to start from changes before the first one is there.
                         checkGuessedStart(duration)
                     }
 
@@ -1558,14 +1556,16 @@ internal fun PlayerRuntimeController.initializePlayer(
                         val revealFirstFrame = {
                             // Start playback now that the first video frame is
                             // visible: audio and video begin in sync.
-                            if (!startPaused && !userPausedManually) {
+                            val isToPlay = !startPaused && !userPausedManually
+                            if (isToPlay) {
                                 playWhenReady = true
                                 play()
                             }
+                            val staysCovered = isPictureToHide(isFirstFrame, isToPlay)
                             _uiState.update {
                                 it.copy(
-                                    showLoadingOverlay = false,
-                                    loadingMessage = null,
+                                    showLoadingOverlay = staysCovered && it.showLoadingOverlay,
+                                    loadingMessage = if (staysCovered) it.loadingMessage else null,
                                     loadingProgress = if (it.loadingProgress != null) 1f else null,
                                     loadingIssueReportVisible = false,
                                     loadingIssueElapsedMs = 0L,

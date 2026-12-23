@@ -193,6 +193,9 @@ internal class RecapParts(val showId: String) {
     /** Where to go once the video plays, after a wrong guess. */
     var goBackToMs: Long? = null
 
+    /** Until when the loading screen may stay in front of the video, see [isPictureToHide]. */
+    var coveredUntilMs = 0L
+
     /** Looks for a preview before a black screen that none of the ones [found] ends in. */
     var previewEndingAt: ((blackMs: Long) -> RecapSegment?)? = null
 
@@ -292,7 +295,8 @@ private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
                 (untilPartMs / speed).toLong().coerceIn(SHORTEST_LOOK_MS, LOOK_EVERY_MS)
             }
         }
-        delay(if (hasRenderedFirstFrame) nextLookMs else LOOK_WHILE_LOADING_MS)
+        val isCovered = SystemClock.elapsedRealtime() < parts.coveredUntilMs
+        delay(if (isCovered) SHORTEST_LOOK_MS else if (hasRenderedFirstFrame) nextLookMs else LOOK_WHILE_LOADING_MS)
     }
 }
 
@@ -358,6 +362,36 @@ private fun PlayerRuntimeController.goBack(parts: RecapParts) {
     parts.goBackToMs = null
     seekPlaybackTo(positionMs, SeekParameters.EXACT)
     updatePlaybackTimeline(currentPosition = positionMs)
+}
+
+/**
+ * Asked when there is a picture to show after a start or a jump. True when playback leaves that place
+ * at once: it has opened in a part to skip, or somewhere else than where the viewer left the episode.
+ * The loading screen then stays in front of it, but never for longer than a moment.
+ */
+internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay: Boolean): Boolean {
+    val parts = recapParts ?: return false
+    val nowMs = SystemClock.elapsedRealtime()
+    if (isFirst) parts.coveredUntilMs = nowMs + LONGEST_COVER_MS
+    val positionMs = currentPlaybackPositionMs() ?: 0L
+    val leavesAtOnce = isToPlay && nowMs < parts.coveredUntilMs && recapSkipEnabled && !isPartyControlLocked &&
+        (parts.goBackToMs != null || !isAboutToMove && isInPartToSkip(positionMs))
+    if (!leavesAtOnce) {
+        parts.coveredUntilMs = 0L
+        return false
+    }
+    Log.d(RECAP_SKIP_TAG, "the picture at $positionMs ms stays hidden, playback goes on somewhere else")
+    if (isFirst) scope.launch {
+        delay(LONGEST_COVER_MS)
+        if (recapParts !== parts || !hasRenderedFirstFrame) return@launch
+        parts.coveredUntilMs = 0L
+        _uiState.update { it.copy(showLoadingOverlay = false, loadingMessage = null) }
+    }
+    return true
+}
+
+private fun PlayerRuntimeController.isInPartToSkip(positionMs: Long): Boolean = subtitleSkipIntervals.any {
+    positionMs >= it.startTime * 1000 && positionMs < it.endTime * 1000 - SubtitleSkipGate.WORTH_SKIPPING_MS
 }
 
 /** True while the player has yet to go to where the viewer left the episode. */
@@ -599,6 +633,7 @@ private const val SHORTEST_LOOK_MS = 15L
 private const val WORTH_SKIPPING_MS = 500L
 private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
+private const val LONGEST_COVER_MS = 4_000L
 
 /** The stock player keeps up to 137 MB for a video with a high bit rate; no more than that. */
 private const val MAX_LOADED_MB = 130
