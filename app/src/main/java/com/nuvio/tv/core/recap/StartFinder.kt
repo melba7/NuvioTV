@@ -44,16 +44,30 @@ internal class StartFinder(looks: List<PictureLook>) {
         val tint: Float,
     )
 
+    /** True when all the pictures are known with which the part can start. */
+    fun knowsAll(starts: List<RecapSegment.Start>): Boolean =
+        (near(starts) ?: return false).first().timeMs <= stretchToSee(starts).first + MAX_GAP_MS
+
     /**
-     * The shots in which the part can start, or null when not all the pictures there are known.
+     * The pictures with which the part can start, without a gap, or null when too few are known. The
+     * first ones can be missing, as they are never loaded when the viewer jumps to a place behind
+     * them, but not the ones shortly before a word that can be the first one of the part.
+     */
+    private fun near(starts: List<RecapSegment.Start>): List<PictureLook>? {
+        val stretch = stretchToSee(starts)
+        val near = looks.filter { it.timeMs in stretch }
+        if (near.size < 2 || near.last().timeMs < stretch.last - MAX_GAP_MS) return null
+        var first = near.lastIndex
+        while (first > 0 && near[first].timeMs - near[first - 1].timeMs <= MAX_GAP_MS) first--
+        return if (near[first].timeMs <= likelyFrom(starts) + MAX_GAP_MS) near.subList(first, near.size) else null
+    }
+
+    /**
+     * The shots in which the part can start, or null when not enough of the pictures there are known.
      * Whatever is shown up to [untilMs] belongs to the part.
      */
     fun shots(starts: List<RecapSegment.Start>, untilMs: Long): List<Shot>? {
-        val stretch = stretchToSee(starts)
-        val near = looks.filter { it.timeMs in stretch }
-        if (near.size < 2 || near.first().timeMs > stretch.first + MAX_GAP_MS || near.last().timeMs < stretch.last - MAX_GAP_MS) return null
-        for (i in 1 until near.size) if (near[i].timeMs - near[i - 1].timeMs > MAX_GAP_MS) return null
-
+        val near = near(starts) ?: return null
         val cuts = cutsIn(near)
         val edges = listOf(0) + cuts.map { it.first } + near.size
         val shots = ArrayList<Shot>()
@@ -62,10 +76,12 @@ internal class StartFinder(looks: List<PictureLook>) {
             val end = edges[i + 1]
             val startMs = near[first].timeMs
             val endMs = near[end - 1].timeMs
-            val pause = starts.firstOrNull { startMs in it.beforeEndMs - WORDS_SLACK_MS..it.firstWordMs + FIRST_WORD_SLACK_MS }
+            val pause = starts.filter { startMs in it.beforeEndMs - WORDS_SLACK_MS..it.firstWordMs + FIRST_WORD_SLACK_MS }
+                .minByOrNull { max(0L, startMs - it.firstWordMs) }
             // The scenes and places change, so the nearest pictures whose side is known say the most.
             val sceneUntilMs = pause?.beforeEndMs ?: starts.filter { it.beforeEndMs < startMs }.maxOfOrNull { it.beforeEndMs } ?: starts[0].beforeEndMs
-            val previewFromMs = pause?.firstWordMs ?: starts.filter { it.firstWordMs > startMs }.minOfOrNull { it.firstWordMs } ?: starts.last().firstWordMs
+            val firstWordMs = pause?.firstWordMs ?: starts.filter { it.firstWordMs > startMs }.minOfOrNull { it.firstWordMs } ?: starts.last().firstWordMs
+            val previewFromMs = firstWordMs + FIRST_WORD_SLACK_MS
             val shown = sortedSetOf(min(end - 1, first + 2), (first + end) / 2, max(first, end - 3)).map { near[it] }
             shots += Shot(
                 startMs, endMs, cut = cuts.firstOrNull { it.first == first }?.second ?: 0f, pause = pause,
@@ -89,8 +105,7 @@ internal class StartFinder(looks: List<PictureLook>) {
         for (shot in shots) {
             var score = Float.NaN
             if (shot.pause != null && shot.cut > 0f) {
-                val leadS = max(0L, shot.pause.firstWordMs - shot.startMs) / 1_000f
-                score = shot.pause.fit + sceneSoFar - leadS / USUAL_LEAD_S
+                score = shot.pause.fit + sceneSoFar - unusualLead((shot.pause.firstWordMs - shot.startMs) / 1_000f)
                 if (score > most) {
                     most = score
                     best = shot
@@ -102,6 +117,10 @@ internal class StartFinder(looks: List<PictureLook>) {
         return best?.startMs
     }
 
+    /** As a natural logarithm: how unlikely it is that a part starts [leadS] seconds before its first word. */
+    private fun unusualLead(leadS: Float): Float =
+        if (leadS < 0f) leadS * leadS / (2 * WORDS_OFF_S * WORDS_OFF_S) else leadS / USUAL_LEAD_S + max(0f, leadS - LONG_LEAD_S)
+
     /** As a natural logarithm: how much likelier such a shot is in the scene than in the preview. */
     private fun sceneRatherThanPreview(shot: Shot): Float {
         val scene = shot.scene ?: return 0f
@@ -109,7 +128,9 @@ internal class StartFinder(looks: List<PictureLook>) {
         val difference = ANGLE_WEIGHT * (scene.angle - preview.angle) +
             COLOURS_WEIGHT * (scene.colours - preview.colours) +
             TINT_WEIGHT * (scene.tint - preview.tint)
-        return (difference + LIKE_NEITHER).coerceIn(-MOST_PER_SHOT, MOST_PER_SHOT)
+        // A few pictures between two shots can be an effect that looks like nothing else.
+        val weight = min(1f, (shot.endMs - shot.startMs) / SHORT_SHOT_MS)
+        return (difference + LIKE_NEITHER).coerceIn(-MOST_PER_SHOT, MOST_PER_SHOT) * weight
     }
 
     private fun Shot.describe(score: Float): String {
@@ -181,17 +202,28 @@ internal class StartFinder(looks: List<PictureLook>) {
     }
 
     companion object {
-        /** Where all the pictures have to be known to find a start in one of the pauses [starts]. */
+        /** Where all the pictures should be known to find a start in one of the pauses [starts]. */
         fun stretchToSee(starts: List<RecapSegment.Start>): LongRange {
+            val firstMs = starts.minOf { max(it.beforeEndMs, it.firstWordMs - LONGEST_LEAD_MS) }
             val lastMs = starts.maxOf { it.firstWordMs }
-            return max(starts.minOf { it.beforeEndMs }, lastMs - LONGEST_PAUSE_MS) - AROUND_MS..lastMs + AROUND_MS
+            return max(firstMs, lastMs - LONGEST_STRETCH_MS) - AROUND_MS..lastMs + BEHIND_MS
         }
+
+        /** From when on the part is likely to start: long pauses are part of the scene, except for their end. */
+        fun likelyFrom(starts: List<RecapSegment.Start>): Long =
+            max(stretchToSee(starts).first, starts.minOf { max(it.beforeEndMs - AROUND_MS, it.firstWordMs - LIKELY_LEAD_MS) })
 
         /** How much of the scene before a pause it is compared with. */
         const val SCENE_MS = 100_000L
 
         /** The first word of a preview comes this soon after its first picture, on average. */
         private const val USUAL_LEAD_S = 1.8f
+
+        /** The longest lead of twenty was 7.7 seconds. */
+        private const val LONG_LEAD_S = 8f
+
+        /** Words that were not timed on this video can come this much too early. */
+        private const val WORDS_OFF_S = 0.3f
 
         private const val ANGLE_WEIGHT = 4f
         private const val COLOURS_WEIGHT = 10f
@@ -200,14 +232,24 @@ internal class StartFinder(looks: List<PictureLook>) {
         /** For a shot of something that is not seen anywhere else. Previews have more of those. */
         private const val LIKE_NEITHER = -0.4f
         private const val MOST_PER_SHOT = 5f
+        private const val SHORT_SHOT_MS = 500f
 
-        private const val LONGEST_PAUSE_MS = 30_000L
+        /**
+         * What is said in a preview does not always show in the words: some of it is only written on
+         * the screen. Looking at more than this would take too long on a TV.
+         */
+        private const val LONGEST_LEAD_MS = 16_000L
+        private const val LIKELY_LEAD_MS = 6_000L
+        private const val LONGEST_STRETCH_MS = 30_000L
         private const val AROUND_MS = 1_000L
+
+        /** The first pictures behind the first word are the ones that those before it look like. */
+        private const val BEHIND_MS = 2_000L
 
         /** Pictures that no other needs are not looked at; there can be a few of them in a row. */
         private const val MAX_GAP_MS = 400L
         private const val WORDS_SLACK_MS = 300L
-        private const val FIRST_WORD_SLACK_MS = 50L
+        private const val FIRST_WORD_SLACK_MS = 600L
         private const val REFERENCE_EVERY_MS = 480L
         private const val FEWEST_REFERENCES = 3
 

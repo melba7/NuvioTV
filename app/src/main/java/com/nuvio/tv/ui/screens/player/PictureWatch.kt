@@ -73,7 +73,9 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     private var format: Format? = null
     private var setUp = ByteArray(0)
     private var group: Group? = null
-    private var isClose = false
+
+    /** Up to where every picture of the [group] is wanted, or [NONE] when its first one is enough. */
+    private var closeUntilMs = NONE
     private var keyMs = NONE
     private var longestGroupMs = 0L
     private var use = PictureUse(isHevc = false)
@@ -118,15 +120,18 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             if (keyMs != NONE) longestGroupMs = maxOf(longestGroupMs, timeMs - keyMs)
             keyMs = timeMs
             val untilMs = timeMs + longestGroupMs.coerceIn(SHORTEST_GROUP_MS, LONGEST_GROUP_MS)
-            isClose = closely.any { it.first <= untilMs && it.last >= timeMs }
+            closeUntilMs = closely.filter { it.first <= untilMs && it.last >= timeMs }.maxOfOrNull { it.last } ?: NONE
             group = Group(format, setUp, looks)
-        } else if (!isClose || !use.isNeededByOthers(data, offset, length)) return
+        }
         val group = group ?: return
-        if (group.bytes + length > MAX_GROUP_BYTES) return
-        group.pictures.add(Stored(timeMs, data.copyOfRange(offset, offset + length)))
-        group.bytes += length
-        // The others of the group are not wanted, so there is nothing to wait for.
-        if (!isClose) handOver()
+        if (!isKey && !use.isNeededByOthers(data, offset, length)) return
+        val fits = group.bytes + length <= MAX_GROUP_BYTES
+        if (fits) {
+            group.pictures.add(Stored(timeMs, data.copyOfRange(offset, offset + length)))
+            group.bytes += length
+        }
+        // The rest is not wanted. Some pictures shown shortly before the end are stored behind later ones.
+        if (!fits || closeUntilMs == NONE || timeMs > closeUntilMs + REORDERED_MS) handOver()
     }
 
     private fun handOver() {
@@ -147,8 +152,15 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         }
     }
 
+    /**
+     * Single pictures take next to no time. Of the others the last ones say the most: the closer to its
+     * first word, the likelier a preview starts there.
+     */
     private fun next(): Group? = synchronized(waiting) {
-        waiting.removeFirstOrNull()?.also { waitingBytes -= it.bytes }
+        val group = waiting.firstOrNull { it.pictures.size == 1 } ?: waiting.lastOrNull() ?: return null
+        waiting.remove(group)
+        waitingBytes -= group.bytes
+        group
     }
 
     /** Ends by itself when there is nothing to do for a while. */
@@ -215,6 +227,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val MAX_HEIGHT = 1088
         const val SHORTEST_GROUP_MS = 2_500L
         const val LONGEST_GROUP_MS = 12_000L
+        const val REORDERED_MS = 1_000L
         const val MAX_GROUP_BYTES = 12 * 1024 * 1024
         const val MAX_WAITING_BYTES = 32 * 1024 * 1024
         const val LOOK_EVERY_MS = 100L

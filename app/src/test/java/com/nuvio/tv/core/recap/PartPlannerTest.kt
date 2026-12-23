@@ -88,7 +88,7 @@ class PartPlannerTest {
         // As long as not all of them have been looked at, the sizes have to do.
         looks.add(seen, everythingIn = 53_000L..60_000L)
         assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs > start + 1_000)
-        assertEquals(listOf(56_000L..64_500L), planner.stretchesToSee(listOf(part)))
+        assertEquals(listOf(56_000L..65_500L), planner.stretchesToSee(listOf(part)))
         looks.add(seen, everythingIn = 53_000L..67_500L)
         val startMs = plan(listOf(part), positionMs = 20_000).single().startMs
         assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
@@ -134,12 +134,49 @@ class PartPlannerTest {
         val all = seen.looks(everythingIn = 53_000L..67_500L)
         all.filter { it.timeMs < 74_000 }.forEach { looks.add(it) }
         assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs > start + 1_000)
-        val atLast = plan(listOf(part), positionMs = 49_000)
+        assertTrue(plan(listOf(part), positionMs = 49_000).single().startMs > start + 1_000)
+        val atLast = plan(listOf(part), positionMs = 50_000)
         assertTrue(atLast.single().startMs in start - 170..start)
         assertTrue(planner.seen.starts.isEmpty())
         all.filter { it.timeMs >= 74_000 }.forEach { looks.add(it) }
-        assertEquals(atLast, plan(listOf(part), positionMs = 50_000))
+        assertEquals(atLast, plan(listOf(part), positionMs = 51_000))
         assertEquals(1, planner.seen.starts.size)
+    }
+
+    @Test
+    fun `a start is settled although key pictures are far apart`() {
+        film.keyEvery = 240
+        film.scene(until = 58_000)
+        val start = film.shot(until = 62_000)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 58_000, place = 1)
+        seen.shot(untilMs = 62_000, place = 3, camera = 1)
+        seen.preview(untilMs = 92_300, place = 3)
+        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 79_000, nextMs = 104_000)
+
+        // Nothing but the pictures around the start and one of ten seconds later is looked at.
+        val all = seen.looks(everythingIn = 53_000L..65_600L).filter { it.timeMs <= 65_600 }
+        all.forEach { looks.add(it) }
+        assertTrue(plan(listOf(part), positionMs = 20_000).single().startMs > start + 1_000)
+        looks.add(seen.looks(everythingIn = 70_000L..70_100L).first { it.timeMs >= 70_070 })
+        val startMs = plan(listOf(part), positionMs = 20_000).single().startMs
+
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+        assertEquals(1, planner.seen.starts.size)
+    }
+
+    @Test
+    fun `a start that was once taken from deep inside the scene is looked for again`() {
+        film.scene(until = 130_000)
+        val part = preview(beforeEndMs = 45_000, firstWordMs = 63_500, lastWordMs = 79_000, nextMs = 104_000)
+        fun startWith(savedMs: Long): Long {
+            val seenBefore = SeenEdges(emptyList(), mapOf(part.talk!! to savedMs), emptySet())
+            return PartPlanner(seenBefore = seenBefore).plan(listOf(part), NOTHING, film.log, positionMs = 20_000).single().startMs
+        }
+
+        assertEquals(56_000, startWith(56_000))
+        assertTrue(startWith(47_200) > 57_000)
     }
 
     @Test
@@ -290,6 +327,61 @@ class PartPlannerTest {
         assertTrue(BlackScreens.find(film.log.between(0, 200_000)).isEmpty())
     }
 
+    /** With the sizes of the pictures at the end of a real preview, and the time at which the new scene was seen to start. */
+    @Test
+    fun `a blink of black is enough behind a preview that the words are sure of`() {
+        val fromMs = 20_000L
+        val pictures = realPictures(REAL_BLINK_1, fromMs, pictureUs = 33_367)
+        val part = preview(0, 12_000, fromMs - 416, fromMs + 25_600)
+
+        val planned = PartPlanner().plan(listOf(part), NOTHING, pictures, positionMs = fromMs).single()
+
+        assertEquals(fromMs + 11_711, planned.endMs)
+        assertTrue(planned.endsInBlack)
+        assertTrue(PartPlanner().plan(listOf(part.copy(isCertain = false)), NOTHING, pictures, positionMs = fromMs).isEmpty())
+        // Somebody talks before it, so it belongs to something else.
+        val ended = preview(0, 12_000, fromMs - 416, fromMs + 9_000)
+        assertEquals(ended.endMs, PartPlanner().plan(listOf(ended), NOTHING, pictures, positionMs = fromMs).single().endMs)
+    }
+
+    /** The pictures between a preview and the next scene, in five more places. */
+    @Test
+    fun `not all pictures of a blink are equally small, and the new scene can begin with small ones`() {
+        val fromMs = 20_000L
+        val part = preview(0, 12_000, fromMs - 416, fromMs + 25_600)
+        val sizes = REAL_BLINK_1.trim().split(Regex("\\s+"))
+        val at = sizes.windowed(3).indexOf(listOf("646", "92", "92"))
+        for ((black, scene) in listOf(
+            "625 107 98 1156" to "25k 41k 29k 40k 56k",
+            "650 99 99 820 107" to "93k",
+            "626 123 123" to "45k 13k 83k",
+            "627 119 119 123 122 136 124" to "7453 28k 7199 107k",
+            "628 99 99 789" to "6766 13k 7704 9449 13k 2492 18k 11k",
+        )) {
+            val row = (sizes.take(at) + black.split(" ") + scene.split(" ") + sizes.drop(at + 6)).joinToString(" ")
+            val pictures = realPictures(row, fromMs, pictureUs = 33_367)
+
+            val planned = PartPlanner().plan(listOf(part), NOTHING, pictures, positionMs = fromMs).single()
+
+            assertEquals(black, fromMs + (at + black.split(" ").size) * 33_367L / 1_000L, planned.endMs)
+        }
+    }
+
+    @Test
+    fun `a blink of black is known the next time`() {
+        film.scene(until = 95_000)
+        film.black(170)
+        val newScene = film.scene(until = 130_000)
+        val part = preview(beforeEndMs = 60_000, firstWordMs = 66_000, lastWordMs = 90_000, nextMs = 104_000)
+        assertEquals(newScene, plan(listOf(part)).single().endMs)
+        assertTrue(BlackScreens.find(film.log.between(0, 200_000)).isEmpty())
+
+        val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
+        val seenBefore = SeenEdges.decode(planner.seen.encode(video), video)
+
+        assertEquals(newScene, PartPlanner(seenBefore = seenBefore).plan(listOf(part), NOTHING, VideoPictureLog(), 0).single().endMs)
+    }
+
     @Test
     fun `a black screen counts once everything up to its end has been loaded`() {
         film.scene(until = 92_300)
@@ -401,6 +493,7 @@ class PartPlannerTest {
     /** Picture sizes as they are in a real episode: 24 pictures a second and a key picture every two seconds. */
     private class Film {
         val log = VideoPictureLog()
+        var keyEvery = 48
         private val random = Random(7)
         private var count = 0
 
@@ -420,7 +513,7 @@ class PartPlannerTest {
             val firstMs = nextMs
             while (nextMs < until) {
                 val bytes = when {
-                    count % 48 == 0 -> random.nextInt(150_000, 340_000)
+                    count % keyEvery == 0 -> random.nextInt(150_000, 340_000)
                     nextMs == firstMs -> random.nextInt(170_000, 230_000)
                     group.size == 3 -> random.nextInt(50_000, 90_000)
                     else -> random.nextInt(12_000, 45_000)
@@ -433,13 +526,13 @@ class PartPlannerTest {
         fun black(lengthMs: Long): Long {
             val firstMs = nextMs
             while (nextMs < firstMs + lengthMs) {
-                add(if (nextMs == firstMs) 3_812 else if (count % 48 == 0) 427 else random.nextInt(69, 86), isLast = nextMs == firstMs)
+                add(if (nextMs == firstMs) 3_812 else if (count % keyEvery == 0) 427 else random.nextInt(69, 86), isLast = nextMs == firstMs)
             }
             return firstMs
         }
 
         private fun add(bytes: Int, isLast: Boolean) {
-            val isKey = count % 48 == 0
+            val isKey = count % keyEvery == 0
             if (isKey) store()
             group.add(Triple(nextMs, bytes, isKey))
             count++
@@ -500,6 +593,28 @@ class PartPlannerTest {
             877 32k
             21k 1450 1390 2210 980 24k 1220 1160 2380 1040 27k 1510 1290 2440 1120 22k 1380 1250 2190 1010 K132k 1640 1420 2530
             1180 23k 1290 1310 2260 1090 25k 1470 1330 2350 1060 21k 1240 1190 2280 1130 24k 1360 1270 2400 1080 22k 1410 1230
+        """
+
+        const val REAL_BLINK_1 = """
+            16k 863 894 1291 486 6189 2128 39k 6901 7252 14k 5388 19k 6059 6968 14k 5239 18k 5269 5778 12k 5195 23k 4999
+            6034 9782 4482 20k 3637 5562 9143 3653 20k 3610 4591 8252 3887 20k 3967 4515 8345 3444 26k 3255 3829 15k 3410 52k
+            3233 3583 7445 3512 30k 5193 5173 9967 3948 29k 5650 6371 11k 5168 30k 7568 8487 15k 3817 39k 3678 5215 7911 2148
+            30k 2556 3000 6688 2341 31k 2653 2743 6654 2060 27k 1612 10k 3214 15k K58k 818 5025 1539 8423 60k 1044 1111 1875
+            1050 13k 1321 1485 2790 1291 27k 1776 2486 7078 2356 34k 1858 2041 3161 1374 20k 1936 2744 10k 3771 23k 3985 6108
+            11k 4023 29k 2800 3718 8633 3730 25k 3269 4920 9218 3329 21k 776 8946 17k 75k 2801 1466 11k 5520 22k 2254 961
+            7685 1488 22k 2795 1593 7752 5220 36k 3200 1764 5163 3233 35k 2658 1494 5162 2334 40k 2336 2051 5946 2450 37k 2118
+            1929 3979 1782 35k 2297 1654 5208 1764 40k 2018 1437 5149 4565 36k 2171 1930 3962 1541 38k 1367 825 2998 2175 35k
+            1558 1182 3181 1749 24k 1975 10k 802 15k 24k 7615 2056 12k 6221 14k 4734 3221 12k 4703 31k 3277 2676 6724 3334
+            34k 3205 2120 5610 1875 40k 1707 1579 3595 1710 20k 2236 1929 3615 2715 20k 2155 1746 4248 2926 23k 1673 1842 4680
+            2364 21k 2168 2063 3752 1993 22k 1737 1326 2960 1332 22k 1434 1028 4309 2011 17k 1904 1723 3371 1867 16k 2026 4430
+            14k 71k 7782 K91k 4208 4221 8023 4633 25k 7123 8282 10k 4190 30k 5581 7505 13k 5932 48k 6414 6877 11k 5816 45k
+            6045 6009 9983 5680 39k 6406 6659 9976 5114 38k 6431 6572 10k 6146 40k 6303 6492 10k 4957 39k 5744 6194 8763 3942
+            40k 4206 4293 8006 3943 36k 5195 5211 9546 5181 34k 5746 5996 10k 5220 39k 6098 6548 11k 4961 44k 4514 4449 7745
+            3163 35k 3484 3736 8454 3548 35k 381 4616 12k 646 92 92 542 137 81k 43k 48k 62k 43k 58k 23k 21k 19k
+            24k 99k 1858 1894 3053 1976 21k 1746 1910 4899 2903 15k 102k 183 1472 3325 2041 24k 799 1490 5029 3684 49k 871
+            1857 4669 4115 59k 735 3496 10k 7425 65k 951 6547 16k 13k 1719 1709 6521 2840 21k 6464 7694 1206 345 98k 432
+            430 644 385 43k 374 356 437 321 3980 211 727 255 1734 150k 732 741 1085 771 25k 660 755 2054 627 36k
+            768 872 2966 883 43k 874
         """
 
         const val REAL_START_1 = """

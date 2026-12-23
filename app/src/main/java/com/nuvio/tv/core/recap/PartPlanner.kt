@@ -38,13 +38,15 @@ internal class PartPlanner(
 
     /** How many looks there were to go by when the start of a part was last searched for. */
     private val judgedWith = HashMap<RecapSegment.Talk, Int>()
+    private val judgedTooEarly = HashSet<RecapSegment.Talk>()
     private val scenes = HashSet<RecapSegment.Talk>()
     private val ends = HashMap<RecapSegment.Talk, Long>()
 
     init {
         if (seenBefore != null) {
             seenBefore.blacks.forEach { blacks[it.fromMs] = it }
-            starts.putAll(seenBefore.starts)
+            // An earlier version of this app took pictures from far inside the scene for the first ones.
+            starts.putAll(seenBefore.starts.filter { (talk, startMs) -> talk.firstWordMs - startMs <= LONGEST_SEEN_LEAD_MS })
             scenes.addAll(seenBefore.scenes)
             ends.putAll(seenBefore.ends)
         }
@@ -110,8 +112,12 @@ internal class PartPlanner(
             // The words of some parts are not enough by themselves.
             if (!part.isCertain) continue
             if (blackIsMissed && part.kind == RecapSegmentKind.PREVIEW && isScene(part, pictures)) continue
-            val endMs = if (part.kind == RecapSegmentKind.RECAP) endOfRecap(part, pictures) else part.endMs
-            planned.add(planned(part, now, endMs, endsInBlack = false))
+            if (part.kind == RecapSegmentKind.RECAP) {
+                planned.add(planned(part, now, endOfRecap(part, pictures), endsInBlack = false))
+            } else {
+                val blinkEndMs = endInBlink(part, pictures)
+                planned.add(planned(part, now, blinkEndMs ?: part.endMs, endsInBlack = blinkEndMs != null))
+            }
         }
         planned.sortBy { it.startMs }
         val out = ArrayList<PlannedPart>(planned.size)
@@ -144,6 +150,19 @@ internal class PartPlanner(
         val isScene = areLoaded(pictures, talk.lastWordMs - WORDS_SLACK_MS, latestEnd(talk) + LONGEST_BLACK_MS)
         if (isScene) scenes.add(talk)
         return isScene
+    }
+
+    /**
+     * The first picture after a preview behind which the screen is black for less than a moment. It can
+     * be so between two shots of the preview as well, so the last time counts.
+     */
+    private fun endInBlink(part: RecapSegment, pictures: List<Picture>): Long? {
+        val talk = part.talk ?: return null
+        ends[talk]?.let { return it }
+        val untilMs = latestEnd(talk) + SOUND_AHEAD_MS
+        val blink = BlackScreens.findBlinks(pictures, talk.lastWordMs - WORDS_SLACK_MS, untilMs).lastOrNull() ?: return null
+        if (areLoaded(pictures, blink.untilMs, untilMs)) ends[talk] = blink.untilMs
+        return blink.untilMs
     }
 
     /**
@@ -214,15 +233,26 @@ internal class PartPlanner(
         now: Now,
     ): Long? {
         val known = looks.between(pauses.minOf { it.beforeEndMs } - StartFinder.SCENE_MS, talk.lastWordMs + 1)
-        val isComplete = known.isNotEmpty() && known.last().timeMs >= talk.lastWordMs - LONGEST_WITHOUT_KEY_MS
-        val isLastMoment = now.positionMs > StartFinder.stretchToSee(pauses).first - NOTICE_MS
-        if (!isComplete && (!isLastMoment || talk in startsForNow)) return null
+        if (known.isEmpty() || judgedWith[talk] == known.size) return null
+        val finder = StartFinder(known)
+        val isComplete = known.last().timeMs >= lastToSee(talk, now.pictures) && finder.knowsAll(pauses)
+        val isLastMoment = now.positionMs > StartFinder.likelyFrom(pauses) - NOTICE_MS
+        if (!isComplete && (!isLastMoment || talk in judgedTooEarly)) return null
         // It takes some time, so not again and again with the same pictures.
-        if (judgedWith.put(talk, known.size) == known.size) return null
-        val seen = StartFinder(known).find(pauses, talk.lastWordMs, note) ?: return null
+        judgedWith[talk] = known.size
+        val seen = finder.find(pauses, talk.lastWordMs, note) ?: return null
         val startMs = lastWholeGroup(now.pictures, seen)
-        if (isComplete) starts[talk] = startMs else startsForNow[talk] = startMs
+        if (isComplete) starts[talk] = startMs else {
+            startsForNow[talk] = startMs
+            judgedTooEarly.add(talk)
+        }
         return startMs
+    }
+
+    /** The last picture of a part that will be looked at, or never as long as not all of them are loaded. */
+    private fun lastToSee(talk: RecapSegment.Talk, pictures: List<Picture>): Long {
+        if (pictures.isEmpty() || pictures.last().timeMs < talk.lastWordMs) return Long.MAX_VALUE
+        return pictures.lastOrNull { it.isKey && it.timeMs <= talk.lastWordMs }?.timeMs ?: Long.MAX_VALUE
     }
 
     /**
@@ -312,14 +342,12 @@ internal class PartPlanner(
         /** The player reads the sound some six seconds before it is heard. */
         private const val NOTICE_MS = 8_000L
 
-        /** Key pictures are at most this far apart, as a rule. */
-        private const val LONGEST_WITHOUT_KEY_MS = 6_000L
-
         /** A scene goes on for at least this long after its last word. */
         private const val SCENE_GOES_ON_MS = 1_200L
 
         /** A preview shows pictures for at most this long before its first word. */
         private const val LONGEST_LEAD_MS = 5_500L
+        private const val LONGEST_SEEN_LEAD_MS = 12_000L
         private const val FIRST_WORD_SLACK_MS = 100L
         private const val NEARLY_AS_CLEAR = 0.7f
 
