@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.recap
 
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -8,27 +9,35 @@ import kotlin.math.min
  * first picture and then stands still for a second and a half or more, while the shots behind it
  * change. So it tells the start to the picture, however long it takes until somebody talks.
  *
- * It is a box in a strong colour at the bottom left, which goes by the season. In a [PictureLook]
- * it fills some fields of the 16th row of the brightness and of the 8th row of the colours.
+ * It is a box in a strong colour at the bottom left, which goes by the show and the season. In a
+ * [PictureLook] it fills some fields next to each other.
  */
-internal class PreviewSign private constructor(
+internal class PreviewSign(
+    /** One of the rows of the brightness, counted from 0. There are half as many of the colours. */
+    val row: Int,
     /** The first field of the brightness that shows nothing but the box, and the numbers from there on. */
-    private val column: Int,
-    private val brightness: IntArray,
+    val column: Int,
+    val brightness: IntArray,
     /** The same for the colours. */
-    private val colourColumn: Int,
-    private val blue: IntArray,
-    private val red: IntArray,
-    /** How long it takes from the first picture of the preview until the box is as it should be. */
-    private val openingMs: Long,
+    val colourColumn: Int,
+    val blue: IntArray,
+    val red: IntArray,
+    /** How long it can take from the first picture of the preview until the box is as it should be. */
+    val opensInMs: LongRange,
+    /** How long after the first picture it can still be there. */
+    val standsUntilMs: Long,
     /** How the brightness changes from [FADES_FROM_MS] on, in steps of [FADE_STEP_MS], when it does. */
     private val fading: List<IntArray> = emptyList(),
 ) {
+    private val brightnessAt = row * PictureLook.COLUMNS + column
+    private val blueAt = PictureLook.BRIGHTNESS_FIELDS + row / 2 * PictureLook.COLUMNS / 2 + colourColumn
+    private val redAt = blueAt + PictureLook.COLOUR_FIELDS
+
     fun isIn(look: PictureLook): Boolean =
-        hasColours(look) && off(look, BRIGHTNESS_AT + column, brightness) <= MOST_BRIGHTNESS_OFF * brightness.size
+        hasColours(look) && off(look, brightnessAt, brightness) <= MOST_BRIGHTNESS_OFF * brightness.size
 
     private fun hasColours(look: PictureLook): Boolean =
-        off(look, BLUE_AT + colourColumn, blue) + off(look, RED_AT + colourColumn, red) <= MOST_COLOUR_OFF * (blue.size + red.size)
+        off(look, blueAt, blue) + off(look, redAt, red) <= MOST_COLOUR_OFF * (blue.size + red.size)
 
     private fun off(look: PictureLook, at: Int, numbers: IntArray): Int {
         var off = 0
@@ -37,8 +46,8 @@ internal class PreviewSign private constructor(
     }
 
     /** When the preview can have begun that this picture is from, or null when the sign is not in it. */
-    private fun startSeenIn(look: PictureLook): LongRange? {
-        if (fading.isEmpty()) return if (isIn(look)) look.timeMs - STANDS_UNTIL_MS..look.timeMs - openingMs + SLACK_MS else null
+    fun startSeenIn(look: PictureLook): LongRange? {
+        if (fading.isEmpty()) return if (isIn(look)) look.timeMs - standsUntilMs..look.timeMs - opensInMs.first + SLACK_MS else null
         val startMs = look.timeMs - (ageIn(look) ?: return null)
         return startMs - TOLD_LATE_MS..startMs + TOLD_EARLY_MS
     }
@@ -53,7 +62,7 @@ internal class PreviewSign private constructor(
             val before = fading[step / STEPS_BETWEEN]
             val after = fading[min(step / STEPS_BETWEEN + 1, fading.size - 1)]
             for (i in now.indices) now[i] = before[i] + (after[i] - before[i]) * (step % STEPS_BETWEEN) / STEPS_BETWEEN
-            val off = off(look, BRIGHTNESS_AT + column, now)
+            val off = off(look, brightnessAt, now)
             if (off < least) {
                 least = off
                 best = step
@@ -62,16 +71,72 @@ internal class PreviewSign private constructor(
         return if (least <= MOST_FADED_OFF * brightness.size) FADES_FROM_MS + best * FADE_STEP_MS / STEPS_BETWEEN else null
     }
 
+    /**
+     * Which of the pictures [near] is the first of the shot that this sign comes up with, or null when it
+     * does not. [cuts] are the first pictures of all shots.
+     */
+    fun firstWith(near: List<PictureLook>, cuts: List<Int>): Int? {
+        val openingMs = (opensInMs.first + opensInMs.last) / 2
+        val possibleMs = max(SHORTEST_OPENING_MS, opensInMs.first - OPENING_OFF_MS)..opensInMs.last + OPENING_OFF_MS
+        var from = -1
+        var lastMs = 0L
+        for ((i, look) in near.withIndex()) {
+            if (!isIn(look)) continue
+            // What is behind the box shines through a little, which can be too much in a picture or two.
+            if (from < 0 || look.timeMs - lastMs > FLICKERS_MS) from = i
+            lastMs = look.timeMs
+            val seenMs = near[from].timeMs
+            if (look.timeMs - seenMs < STANDS_MS) continue
+            val firstMs = seenMs - openingMs
+            return cuts.filter { seenMs - near[it].timeMs in possibleMs }.minByOrNull { abs(near[it].timeMs - firstMs) }
+                ?: near.indexOfFirst { it.timeMs >= firstMs }
+        }
+        return null
+    }
+
+    /** Without the way it fades, which is only known of some that the app comes with. */
+    fun encode(): String =
+        listOf(listOf(row, column, colourColumn, opensInMs.first, opensInMs.last, standsUntilMs), brightness.toList(), blue.toList(), red.toList())
+            .joinToString(PARTS) { it.joinToString(NUMBERS) }
+
     companion object {
-        /**
-         * The ones that have been seen so far. The numbers of the first were the same in all seven
-         * previews of two episodes, give or take one. The second gets a little darker while it stands,
-         * and did so in the same way in fourteen previews of two episodes.
-         */
+        private const val PARTS = ";"
+        private const val NUMBERS = ","
+
+        /** Null when [encoded] is not from [encode]. */
+        fun decode(encoded: String): PreviewSign? {
+            val parts = encoded.split(PARTS).map { part -> part.split(NUMBERS).map { it.toIntOrNull() ?: return null } }
+            if (parts.size != 4 || parts[0].size != 6) return null
+            val (row, column, colourColumn) = parts[0]
+            val (opensFromMs, opensUntilMs, standsUntilMs) = parts[0].drop(3).map { it.toLong() }
+            val (brightness, blue, red) = parts.drop(1).map { it.toIntArray() }
+            val isInside = row in 0 until PictureLook.ROWS && column >= 0 && column + brightness.size <= PictureLook.COLUMNS &&
+                colourColumn >= 0 && colourColumn + blue.size <= PictureLook.COLUMNS / 2 && red.size == blue.size
+            return if (isInside) PreviewSign(row, column, brightness, colourColumn, blue, red, opensFromMs..opensUntilMs, standsUntilMs) else null
+        }
+
+        /** The ones that have been seen so far, so that nothing has to be learned to know them. */
         val KNOWN = listOf(
-            PreviewSign(4, intArrayOf(158, 164, 164, 169, 151, 167, 146, 139), 2, intArrayOf(79, 78, 78, 69), intArrayOf(165, 166, 166, 176), openingMs = 300),
+            // Orange. The numbers were the same in all seven previews of two episodes, give or take one.
             PreviewSign(
-                3, intArrayOf(175, 182, 189, 193, 187, 203, 194, 185), 1, intArrayOf(101, 98, 94, 81), intArrayOf(150, 151, 151, 152), openingMs = 500,
+                15, 4, intArrayOf(158, 164, 164, 169, 151, 167, 146, 139), 2, intArrayOf(79, 78, 78, 69), intArrayOf(165, 166, 166, 176),
+                opensInMs = 300L..300L, standsUntilMs = 3_500,
+            ),
+            // Red. It can come up half a second behind the first picture.
+            PreviewSign(
+                15, 3, intArrayOf(98, 127, 143, 125, 124, 104, 133, 114, 97), 2, intArrayOf(120, 116, 110, 106), intArrayOf(189, 190, 198, 220),
+                opensInMs = 450L..1_000L, standsUntilMs = 4_000,
+            ),
+            // Blue. It gets darker very slowly.
+            PreviewSign(
+                15, 3, intArrayOf(105, 130, 171, 145, 119, 171, 122), 2, intArrayOf(139, 155, 157), intArrayOf(114, 100, 95),
+                opensInMs = 550L..600L, standsUntilMs = 3_500,
+            ),
+            // Orange to yellow. It gets a little darker while it stands, and did so in the same way in fourteen
+            // previews of two episodes.
+            PreviewSign(
+                15, 3, intArrayOf(175, 182, 189, 193, 187, 203, 194, 185), 1, intArrayOf(101, 98, 94, 81), intArrayOf(150, 151, 151, 152),
+                opensInMs = 500L..500L, standsUntilMs = 2_100,
                 fading = listOf(
                     intArrayOf(179, 188, 195, 201, 197, 208, 197, 186),
                     intArrayOf(179, 187, 195, 201, 197, 208, 197, 186),
@@ -88,36 +153,6 @@ internal class PreviewSign private constructor(
                 ),
             ),
         )
-
-        /**
-         * Which of the pictures [near] is the first of a shot that a sign comes up with, or null when none
-         * is. [cuts] are the first pictures of all shots.
-         */
-        fun firstWithOne(near: List<PictureLook>, cuts: List<Int>): Int? = KNOWN.firstNotNullOfOrNull { sign -> firstWith(sign, near, cuts) }
-
-        /** When the preview can have begun that this picture is from, or null when there is no sign in it. */
-        fun startSeenIn(look: PictureLook): LongRange? = KNOWN.firstNotNullOfOrNull { it.startSeenIn(look) }
-
-        private fun firstWith(sign: PreviewSign, near: List<PictureLook>, cuts: List<Int>): Int? {
-            var from = -1
-            var lastMs = 0L
-            for ((i, look) in near.withIndex()) {
-                if (!sign.isIn(look)) continue
-                // What is behind the box shines through a little, which can be too much in a picture or two.
-                if (from < 0 || look.timeMs - lastMs > FLICKERS_MS) from = i
-                lastMs = look.timeMs
-                val seenMs = near[from].timeMs
-                if (look.timeMs - seenMs < STANDS_MS) continue
-                val firstMs = seenMs - sign.openingMs
-                return cuts.filter { seenMs - near[it].timeMs in SHORTEST_OPENING_MS..LONGEST_OPENING_MS }.minByOrNull { abs(near[it].timeMs - firstMs) }
-                    ?: near.indexOfFirst { it.timeMs >= firstMs }
-            }
-            return null
-        }
-
-        private const val BRIGHTNESS_AT = 15 * PictureLook.COLUMNS
-        private const val BLUE_AT = PictureLook.BRIGHTNESS_FIELDS + 7 * PictureLook.COLUMNS / 2
-        private const val RED_AT = BLUE_AT + PictureLook.COLOUR_FIELDS
 
         /**
          * How far the numbers of a picture can be from those of a sign, on average. The names of people
@@ -137,12 +172,11 @@ internal class PreviewSign private constructor(
         const val TOLD_LATE_MS = 200L
         const val TOLD_EARLY_MS = 300L
 
-        /** One that does not fade was last seen 3.4 seconds after the first picture. */
-        private const val STANDS_UNTIL_MS = 3_500L
         private const val SLACK_MS = 50L
 
+        /** Not all of the first pictures with the sign are looked at. */
+        private const val OPENING_OFF_MS = 400L
         private const val SHORTEST_OPENING_MS = 100L
-        private const val LONGEST_OPENING_MS = 900L
         private const val STANDS_MS = 500L
         private const val FLICKERS_MS = 300L
     }

@@ -88,11 +88,8 @@ object RecapDetector {
 
     private fun preview(lines: List<Line>, found: PreviewFinder.Found): RecapSegment {
         val talk = talkAround(lines, found.first, found.last)
-        // The scene before it ends with a moment without talk, and so does the preview begin.
-        val pauseMs = talk.firstWordMs - talk.beforeEndMs
-        val startMs = max(talk.beforeEndMs + min(SCENE_TAIL_MS, pauseMs * 7 / 10), talk.firstWordMs - PREVIEW_LEAD_MS)
         return RecapSegment(
-            startMs = min(startMs, talk.firstWordMs),
+            startMs = RecapSegment.Start(talk.beforeEndMs, talk.firstWordMs, 0f).usualMs,
             endMs = end(talk, PREVIEW_TAIL_MS),
             kind = RecapSegmentKind.PREVIEW,
             matchedLines = found.matched,
@@ -134,7 +131,5 @@ object RecapDetector {
     private const val PREVIEW_TAIL_MS = 6_000L
     private const val OPENING_TAIL_MS = 5_000L
 
-    private const val PREVIEW_LEAD_MS = 4_000L
-    private const val SCENE_TAIL_MS = 1_500L
     private const val LEAD_IN_MS = 1_000L
 }

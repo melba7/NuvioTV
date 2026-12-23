@@ -109,6 +109,19 @@ class StartFinderTest {
     }
 
     @Test
+    fun `an effect that a preview begins with goes as well`() {
+        for (hasSign in listOf(false, true)) {
+            val film = LookFilm()
+            film.scene(untilMs = 200_000, place = 1)
+            if (hasSign) film.sign()
+            film.shot(200_050, place = 4, camera = 2)
+            film.preview(untilMs = 230_000, place = 2)
+
+            assertEquals(200_000L, film.start(pause(198_000, 200_700)))
+        }
+    }
+
+    @Test
     fun `without all the pictures there is no answer`() {
         film.scene(untilMs = 200_000, place = 1)
         film.preview(untilMs = 230_000, place = 2)
@@ -152,9 +165,9 @@ class StartFinderTest {
     private fun LookFilm.start(vararg pauses: RecapSegment.Start): Long? {
         val stretch = StartFinder.stretchToSee(pauses.toList())
         val found = StartFinder(looks(everythingIn = stretch)).find(pauses.toList(), END_MS) ?: return null
-        // To the picture.
+        // To the picture, right behind the one before it.
         val shot = shots.minBy { abs(it.fromMs - found) }.fromMs
-        assertTrue("$found is not at a cut", found - shot in 0..42)
+        assertTrue("$found is not at a cut", shot - found in 0..42)
         return shot
     }
 

@@ -1,5 +1,8 @@
 package com.nuvio.tv.core.recap
 
+import kotlin.math.max
+import kotlin.math.min
+
 /** One subtitle line with its on-screen time, as read from a subtitle file or track. */
 data class RecapCue(
     val startMs: Long,
@@ -45,7 +48,16 @@ data class RecapSegment(
         val firstWordMs: Long,
         /** How well that fits the words, as a natural logarithm. */
         val fit: Float,
-    )
+    ) {
+        /** Where most start: the scene before it ends with a moment without talk, and so does the preview begin. */
+        internal val usualMs: Long
+            get() = min(firstWordMs, max(beforeEndMs + min(SCENE_TAIL_MS, (firstWordMs - beforeEndMs) * 7 / 10), firstWordMs - LEAD_MS))
+
+        private companion object {
+            const val SCENE_TAIL_MS = 1_500L
+            const val LEAD_MS = 4_000L
+        }
+    }
 
     data class Talk(
         /** End of the last words before the segment, or 0. */

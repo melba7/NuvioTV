@@ -23,6 +23,14 @@ internal object HardCuts {
         val keysMarkCuts = keysMarkCuts(pictures)
         val near = pictures.indices.filter { pictures[it].timeMs in fromMs - BESIDE_MS..untilMs + BESIDE_MS }
         for (i in near) strengths[i] = strengthAt(pictures, i, keysMarkCuts)
+        // The ones behind a key picture at a cut are large next to the shot before it, but that is over.
+        for (key in near) if (pictures[key].isKey && strengths[key] > 0f) {
+            for (i in key + 1 until pictures.size) {
+                if (pictures[i].timeMs - pictures[key].timeMs > BESIDE_MS || pictures[i].isKey) break
+                strengths[key] = max(strengths[key], strengths[i])
+                strengths[i] = 0f
+            }
+        }
         return near.filter { i ->
             pictures[i].timeMs in fromMs..untilMs && strengths[i] >= MIN_STRENGTH &&
                 // Only the clearest of several close together: a shot is not that short.

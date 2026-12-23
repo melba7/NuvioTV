@@ -13,6 +13,7 @@ import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.PartPlanner
 import com.nuvio.tv.core.recap.PlannedPart
 import com.nuvio.tv.core.recap.PlaybackFirst
+import com.nuvio.tv.core.recap.PreviewSigns
 import com.nuvio.tv.core.recap.RecapSegment
 import com.nuvio.tv.core.recap.RecapSegmentKind
 import com.nuvio.tv.core.recap.RecapShowFormat
@@ -236,7 +237,9 @@ private suspend fun PlayerRuntimeController.planParts(
 ) {
     val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
     val note = { text: String -> Log.d(RECAP_SKIP_TAG, text).let {} }
-    var planner = PartPlanner(previewsEndInBlack, note = note)
+    val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), note)
+    var keptSigns = signs.learned
+    var planner = PartPlanner(previewsEndInBlack, signs = signs, note = note)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
@@ -247,7 +250,7 @@ private suspend fun PlayerRuntimeController.planParts(
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore, note)
+            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, note)
             keptCount = planner.seenCount
         }
         val found = parts.found
@@ -265,6 +268,10 @@ private suspend fun PlayerRuntimeController.planParts(
             showPlan(parts, planned)
             parts.isOpeningKnown = true
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
+            if (signs.learned != keptSigns) {
+                keptSigns = signs.learned
+                RecapSkipPreferences.rememberSigns(context, showId, keptSigns)
+            }
             val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
             if (planner.seenCount > keptCount && video.lengthMs > 0L) {
                 keptCount = planner.seenCount

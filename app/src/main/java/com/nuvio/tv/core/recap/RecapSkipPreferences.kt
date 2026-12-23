@@ -20,6 +20,9 @@ object RecapSkipPreferences {
     private const val KEY_SHOWS_WITH_BLACK = "shows_with_black"
     private const val ENOUGH_BLACK_SCREENS = 3
 
+    private const val KEY_SIGNS_OF = "signs_"
+    private const val SIGNS = "|"
+
     private const val KEY_HANGING_CUTS = "hanging_cuts"
     private const val MAX_HANGING_CUTS = 2
 
@@ -60,6 +63,16 @@ object RecapSkipPreferences {
     fun noteEndsInBlack(context: Context, showId: String, count: Int) {
         if (count < ENOUGH_BLACK_SCREENS) return
         showIdsWithBlack = remember(context, KEY_SHOWS_WITH_BLACK, showsWithBlack(context), showId)
+    }
+
+    /** The signs that previews of [showId] were seen to begin with, see [PreviewSigns]. */
+    internal fun signsOf(context: Context, showId: String): List<PreviewSign> =
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getString(KEY_SIGNS_OF + showId, null)?.split(SIGNS)?.mapNotNull { PreviewSign.decode(it) }.orEmpty()
+
+    internal fun rememberSigns(context: Context, showId: String, signs: List<PreviewSign>) {
+        context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit().putString(KEY_SIGNS_OF + showId, signs.joinToString(SIGNS) { it.encode() }).apply()
     }
 
     private fun remember(context: Context, key: String, known: Set<String>, showId: String): Set<String> {

@@ -400,6 +400,84 @@ class PartPlannerTest {
         }
     }
 
+    @Test
+    fun `a start that is known from before is kept until the sign is sure`() {
+        val start = signedPreview()
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+        fun planner(knownMs: Long) = PartPlanner(seenBefore = SeenEdges(emptyList(), mapOf(part.talk!! to knownMs), emptySet()))
+
+        // A picture late, as it can have been without the sign.
+        var planner = planner(start + 42)
+        assertEquals(start + 42, startMs(planner, part))
+        val around = planner.stretchesToSee(listOf(part)).single()
+        looks.add(signedLooks, everythingIn = around)
+        val sure = startMs(planner, part)
+        assertTrue("starts at $sure, not $start", sure in start - 170..start)
+        assertTrue(planner.stretchesToSee(listOf(part)).isEmpty())
+
+        // It was in the wrong place.
+        planner = planner(start - 9_000)
+        assertTrue(startMs(planner, part) in start - 170..start)
+    }
+
+    private fun startMs(planner: PartPlanner, part: RecapSegment) =
+        planner.plan(listOf(part), NOTHING, film.log, positionMs = 20_000, looks).single().startMs
+
+    @Test
+    fun `where a known start is all pictures are looked at once more, as a sign can show there`() {
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+        planner = PartPlanner(seenBefore = SeenEdges(emptyList(), mapOf(part.talk!! to 61_000L), emptySet()))
+
+        val around = planner.stretchesToSee(listOf(part)).single()
+
+        assertTrue("$around", 60_500 in around && 62_500 in around && around.last - around.first < 4_000)
+    }
+
+    @Test
+    fun `the sign of a show is learned from two previews and tells where the third starts`() {
+        val seen = LookFilm()
+        val signs = PreviewSigns()
+        val planner = PartPlanner(signs = signs)
+        val starts = ArrayList<Long>()
+        val parts = ArrayList<RecapSegment>()
+        for (i in 0..2) {
+            val fromMs = 200_000L * i
+            film.scene(until = fromMs + 98_000)
+            seen.scene(untilMs = film.nextMs, place = 1)
+            starts += film.shot(until = fromMs + 102_000)
+            seen.newSign()
+            // The last one begins with the place where the scene was.
+            seen.shot(untilMs = film.nextMs, place = if (i == 2) 1 else 10 + i, camera = 1)
+            film.scene(until = fromMs + 130_000)
+            seen.preview(untilMs = film.nextMs, place = 10 + i)
+            film.black(2_045)
+            seen.shot(untilMs = film.nextMs, place = 20, camera = 1)
+            parts += preview(fromMs + 97_000, fromMs + 103_500, fromMs + 128_000, fromMs + 140_000)
+        }
+        film.scene(until = 600_000)
+        seen.scene(untilMs = film.nextMs, place = 1)
+        fun startMs(i: Int) = planner.plan(listOf(parts[i]), NOTHING, film.log, positionMs = starts[i] - 40_000, looks).last().startMs
+
+        looks.add(seen, everythingIn = 0L..0L)
+        for (i in 0..1) {
+            assertTrue(signs.learned.isEmpty())
+            looks.add(seen, everythingIn = planner.stretchesToSee(listOf(parts[i])).single())
+            assertTrue("starts at ${startMs(i)}, not ${starts[i]}", startMs(i) in starts[i] - 170..starts[i])
+        }
+        assertEquals(1, signs.learned.size)
+        // Without the sign it is not found.
+        val all = looksOf(seen, everythingIn = StartFinder.stretchToSee(parts[2].pauses!!))
+        val without = PartPlanner().plan(listOf(parts[2]), NOTHING, film.log, positionMs = starts[2] - 40_000, all).last().startMs
+        assertTrue("starts at $without", without > starts[2] + 1_000)
+        startMs(2)
+        val around = planner.stretchesToSee(listOf(parts[2])).single()
+        assertTrue("$around", around.last - around.first < 7_000)
+        looks.add(seen, everythingIn = around)
+        assertTrue("starts at ${startMs(2)}, not ${starts[2]}", startMs(2) in starts[2] - 170..starts[2])
+    }
+
+    private fun looksOf(seen: LookFilm, everythingIn: LongRange) = PictureLooks().apply { add(seen, everythingIn) }
+
     /** A preview of half a minute, of which only a picture every two seconds has been looked at. Returns its start. */
     private fun signedPreview(): Long {
         film.scene(until = 58_000)
@@ -408,13 +486,14 @@ class PartPlannerTest {
         film.scene(until = 92_300)
         film.black(2_045)
         film.scene(until = 130_000)
-        val seen = LookFilm()
-        seen.scene(untilMs = start, place = 1)
-        seen.sign(isLater = true)
-        seen.preview(untilMs = 92_300, place = 2)
-        looks.add(seen, everythingIn = 0L..0L)
+        signedLooks.scene(untilMs = start, place = 1)
+        signedLooks.sign(isLater = true)
+        signedLooks.preview(untilMs = 92_300, place = 2)
+        looks.add(signedLooks, everythingIn = 0L..0L)
         return start
     }
+
+    private val signedLooks = LookFilm()
 
     @Test
     fun `a preview that was found in part is made whole`() {
@@ -524,6 +603,73 @@ class PartPlannerTest {
         val cuts = HardCuts.find(log.between(0, 60_000), 2_000, 44_000).filter { it.strength >= 2f }
 
         assertEquals(shotsMs.drop(1), cuts.map { it.timeMs / 100 * 100 })
+    }
+
+    /** With the sizes of the pictures at the start of a real preview, which begins with a key picture. */
+    @Test
+    fun `a preview starts with the key picture at its cut and not with the large one behind that`() {
+        val log = VideoPictureLog()
+        val before = "21k 6125 9770 6429 15k 9110"
+        val behind = "K307k 7099 12k 7073 90k 6523 12k 6408 88k 7000 12k 6900"
+        // More such cuts, a few seconds apart, and an ordinary key picture ten seconds after the last one.
+        val shots = listOf(72, 102, 66, 90, 84, 78, 252, 66).joinToString(" ") { shot -> behind + " $before".repeat((shot - 12) / 6) }
+        for ((index, size) in storedOrder(shots.split(" "))) {
+            val number = size.removePrefix("K")
+            val bytes = if (number.endsWith("k")) number.dropLast(1).toInt() * 1_000 else number.toInt()
+            log.add(index * 1_001L / 24, bytes, isKey = number != size)
+        }
+        val keys = log.between(0, 60_000).filter { it.isKey }.map { it.timeMs }
+        assertEquals(8, keys.size)
+
+        for (key in keys.subList(1, 7)) {
+            val cuts = HardCuts.find(log.between(0, 60_000), key - 250, key + 250)
+            assertEquals(key, cuts.maxBy { it.strength }.timeMs)
+            assertTrue("${cuts.map { it.strength }}", cuts.single().strength >= 2f)
+        }
+        val part = preview(beforeEndMs = keys[2] - 2_000, firstWordMs = keys[2] + 1_100, lastWordMs = keys[2] + 20_000, nextMs = keys[2] + 30_000)
+        val startMs = PartPlanner().plan(listOf(part), NOTHING, log, positionMs = 0).single().startMs
+        assertTrue("starts at $startMs, not ${keys[2]}", startMs in keys[2] - 170..keys[2])
+    }
+
+    @Test
+    fun `as long as the pictures have not told where a preview starts no scene is at risk`() {
+        film.scene(until = 75_500)
+        val start = film.shot(until = 79_000)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = start, place = 1)
+        seen.preview(untilMs = 105_000, place = 3)
+        // The words fit a bit better when it starts well before that.
+        val starts = listOf(RecapSegment.Start(38_000, 40_000, 12f), RecapSegment.Start(74_000, 77_500, 10f))
+        val part = preview(beforeEndMs = 38_000, firstWordMs = 40_000, lastWordMs = 104_000, nextMs = 120_000).copy(starts = starts)
+
+        looks.add(seen, everythingIn = 0L..0L)
+        assertTrue(plan(listOf(part), positionMs = 0).single().startMs >= 74_000)
+        looks.add(seen, everythingIn = StartFinder.stretchToSee(starts))
+        val startMs = plan(listOf(part), positionMs = 0).single().startMs
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+
+        // Without anybody who looks at the pictures, the words are all there is to go by.
+        assertTrue(PartPlanner().plan(listOf(part), NOTHING, film.log, positionMs = 0).single().startMs < 40_000)
+    }
+
+    @Test
+    fun `the pictures tell the start of a preview in which only one thing is said`() {
+        film.scene(until = 58_000)
+        val start = film.shot(until = 62_000)
+        film.shot(until = 65_600)
+        film.scene(until = 130_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 58_000, place = 1)
+        seen.shot(untilMs = 62_000, place = 3, camera = 1)
+        seen.preview(untilMs = 92_300, place = 3)
+        val part = preview(beforeEndMs = 57_000, firstWordMs = 63_500, lastWordMs = 64_600, nextMs = 104_000)
+
+        looks.add(seen, everythingIn = StartFinder.stretchToSee(part.pauses!!))
+
+        val startMs = plan(listOf(part), positionMs = 20_000).single().startMs
+        assertTrue("starts at $startMs, not $start", startMs in start - 170..start)
+        assertEquals(1, planner.seen.starts.size)
     }
 
     /** With the sizes of the pictures at the end of real recaps, and the times at which a new scene was seen to start. */

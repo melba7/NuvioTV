@@ -11,7 +11,11 @@ import kotlin.math.min
  * among the few pictures that are looked at everywhere. Once all of those around the start have been
  * looked at as well, it is sure to the picture.
  */
-internal class SignedStarts(known: Map<Long, Boolean> = emptyMap(), private val note: (String) -> Unit = {}) {
+internal class SignedStarts(
+    known: Map<Long, Boolean>,
+    private val signs: PreviewSigns,
+    private val note: (String) -> Unit = {},
+) {
     private class Start(
         val timeMs: Long,
         /** When it can have been, by the pictures with the sign. */
@@ -42,7 +46,10 @@ internal class SignedStarts(known: Map<Long, Boolean> = emptyMap(), private val 
     /** Where all pictures have to be looked at to be sure of the start at [timeMs], or null when it is. */
     fun stretchToSee(timeMs: Long): LongRange? = starts.firstOrNull { it.timeMs == timeMs && !it.isSure }?.let { stretchAround(it.within) }
 
-    private fun stretchAround(within: LongRange): LongRange = within.first - SCENE_MS..within.last + SIGN_MS
+    /** True when it is not sure that a preview starts at [timeMs], and it can as well be the start at [otherMs]. */
+    fun canBe(timeMs: Long, otherMs: Long): Boolean = starts.any { start ->
+        start.timeMs == timeMs && !start.isSure && otherMs in start.within.first - CUT_LATE_MS..start.within.last + CUT_LATE_MS
+    }
 
     /** Goes through what the pictures look like, as far as that is known. [pictures] have the sizes of all of them. */
     fun lookIn(looks: List<PictureLook>, pictures: List<Picture>) {
@@ -52,7 +59,7 @@ internal class SignedStarts(known: Map<Long, Boolean> = emptyMap(), private val 
             val stretch = stretchAround(within)
             val around = looks.filter { it.timeMs in stretch }
             if (before != null && before.seen == around.size) continue
-            val sureMs = if (isWhole(around, stretch)) StartFinder(around).startWithSign() else null
+            val sureMs = if (isWhole(around, stretch)) StartFinder(around, signs).startWithSign() else null
             val timeMs = sureMs?.let { pictures.lastWholeGroup(it) } ?: likelyStart(within, pictures) ?: continue
             if (before?.timeMs != timeMs || sureMs != null) {
                 note("a sign tells of a preview from $timeMs on, " + if (sureMs != null) "with the shot at $sureMs" else "seen in ${around.size} pictures")
@@ -68,7 +75,7 @@ internal class SignedStarts(known: Map<Long, Boolean> = emptyMap(), private val 
         val out = ArrayList<LongRange>()
         var signMs = 0L
         for (look in looks) {
-            val within = PreviewSign.startSeenIn(look) ?: continue
+            val within = signs.startSeenIn(look) ?: continue
             val last = out.lastOrNull()
             if (last == null || look.timeMs - signMs > LONGEST_SIGN_MS) out.add(within) else {
                 val both = max(last.first, within.first)..min(last.last, within.last)
@@ -92,13 +99,16 @@ internal class SignedStarts(known: Map<Long, Boolean> = emptyMap(), private val 
         return pictures.lastWholeGroup(cut?.timeMs ?: ((within.first + within.last) / 2))
     }
 
-    private companion object {
+    companion object {
+        /** Where all pictures have to be looked at to find the sign of a preview that starts [within] these times. */
+        fun stretchAround(within: LongRange): LongRange = within.first - SCENE_MS..within.last + SIGN_MS
+
         /** The sizes show a cut up to this long after the first picture behind it. */
-        const val CUT_LATE_MS = 150L
+        private const val CUT_LATE_MS = 150L
 
         /** How much has to be seen of the scene before the start, and of the sign behind it. */
-        const val SCENE_MS = 900L
-        const val SIGN_MS = 1_300L
-        const val LONGEST_SIGN_MS = 3_500L
+        private const val SCENE_MS = 900L
+        private const val SIGN_MS = 1_700L
+        private const val LONGEST_SIGN_MS = 4_000L
     }
 }

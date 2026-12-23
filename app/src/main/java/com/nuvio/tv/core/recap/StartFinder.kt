@@ -21,7 +21,7 @@ import kotlin.math.sqrt
  *
  * The figures were measured on the pictures around the previews of two reality show episodes.
  */
-internal class StartFinder(looks: List<PictureLook>) {
+internal class StartFinder(looks: List<PictureLook>, private val signs: PreviewSigns = PreviewSigns()) {
     private val looks: List<PictureLook> = looks.sortedBy { it.timeMs }
     private val compared = HashMap<Long, ComparedLook>()
 
@@ -80,15 +80,29 @@ internal class StartFinder(looks: List<PictureLook>) {
         }
     }
 
-    /** The first picture of the shot that a sign comes up with, when there is a sign and all pictures are known. */
+    /**
+     * Right behind the last picture before the shot that a sign comes up with, when there is a sign and all
+     * pictures are known.
+     */
     fun startWithSign(): Long? = startWithSign(looks, cutsIn(looks))
 
     private fun startWithSign(near: List<PictureLook>, cuts: List<Pair<Int, Float>>): Long? =
-        PreviewSign.firstWithOne(near, cuts.map { it.first })?.let { near[it].timeMs }
+        signs.firstWithOne(near, cuts.map { it.first })?.let { startAt(it, near, cuts) }
 
     /**
-     * The first picture of a part that goes on until [untilMs] at least and can start in the pauses
-     * [starts], or null when the pictures do not tell. [note] is told what was seen.
+     * Where to cut when a part begins with the shot whose first picture is number [i]. Nobody misses the
+     * last moment of a scene, but a single picture of a preview is seen as a flash. So the pictures between
+     * the two that have not been looked at go as well, and so does an effect that the part begins with,
+     * which looks like a shot of its own.
+     */
+    private fun startAt(i: Int, near: List<PictureLook>, cuts: List<Pair<Int, Float>>): Long {
+        val first = cuts.firstOrNull { near[i].timeMs - near[it.first].timeMs in 0..LONGEST_EFFECT_MS }?.first ?: i
+        return if (first == 0) near[0].timeMs else near[first - 1].timeMs + 1
+    }
+
+    /**
+     * Right behind the last picture before a part that goes on until [untilMs] at least and can start in the
+     * pauses [starts], or null when the pictures do not tell. [note] is told what was seen.
      */
     fun find(starts: List<RecapSegment.Start>, untilMs: Long, note: (String) -> Unit = {}): Long? {
         val near = near(starts) ?: return null
@@ -112,7 +126,7 @@ internal class StartFinder(looks: List<PictureLook>) {
         }
         val best = scores.indices.maxBy { scores[it] }.takeIf { scores[it] > Float.NEGATIVE_INFINITY }
         for ((i, shot) in shots.withIndex()) note(alike.describe(i, best ?: shots.size, scores[i]) + if (i == best) ", the first one" else "")
-        return best?.let { shots[it].startMs }
+        return best?.let { startAt(near.indexOf(shots[it].pictures.first()), near, cuts) }
     }
 
     /** As a natural logarithm: how unlikely it is that a part starts [leadS] seconds before its first word. */
@@ -263,6 +277,9 @@ internal class StartFinder(looks: List<PictureLook>) {
 
         /** The first pictures behind the first word are the ones that those before it look like. */
         private const val BEHIND_MS = 2_000L
+
+        /** The one that was seen was over after a single picture. */
+        private const val LONGEST_EFFECT_MS = 300L
 
         /** Pictures that no other needs are not looked at; there can be a few of them in a row. */
         const val MAX_GAP_MS = 400L

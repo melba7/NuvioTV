@@ -29,6 +29,8 @@ internal class PartPlanner(
     private val previewsEndInBlack: Boolean = false,
     /** What the pictures showed when this video was played before. */
     seenBefore: SeenEdges? = null,
+    /** Those that its previews can begin with. More are learned while planning. */
+    private val signs: PreviewSigns = PreviewSigns(),
     private val note: (String) -> Unit = {},
 ) {
     // What the pictures have settled. It stays when those pictures are long gone.
@@ -43,7 +45,7 @@ internal class PartPlanner(
     private val ends = HashMap<RecapSegment.Talk, Long>()
 
     /** Previews that begin with a sign, whether the words know of them or not. */
-    private val signed = SignedStarts(seenBefore?.signed.orEmpty(), note)
+    private val signed = SignedStarts(seenBefore?.signed.orEmpty(), signs, note)
 
     init {
         if (seenBefore != null) {
@@ -60,9 +62,16 @@ internal class PartPlanner(
 
     /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
     fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
-        parts.filter { it.talk !in starts }.mapNotNull { part ->
+        parts.mapNotNull { part ->
             val signMs = signIn(part)
-            if (signMs != null) signed.stretchToSee(signMs) else part.pauses?.let { StartFinder.stretchToSee(it) }
+            val knownMs = starts[part.talk]
+            when {
+                signMs != null -> signed.stretchToSee(signMs)
+                knownMs == null -> part.pauses?.let { StartFinder.stretchToSee(it) }
+                // A sign that is known by now makes sure of what was found without one.
+                part.talk !in judgedWith -> SignedStarts.stretchAround(knownMs..knownMs)
+                else -> null
+            }
         }
 
     /**
@@ -161,7 +170,10 @@ internal class PartPlanner(
     private class Now(val pictures: List<Picture>, val looks: PictureLooks?, val positionMs: Long)
 
     private fun planned(part: RecapSegment, now: Now, endMs: Long, endsInBlack: Boolean): PlannedPart {
-        val startMs = signIn(part) ?: startOf(part, now)
+        val signMs = signIn(part)
+        // One picture with a sign tells less than all those that were looked at before.
+        val knownMs = starts[part.talk]?.takeIf { signMs == null || signed.canBe(signMs, it) }
+        val startMs = knownMs ?: signMs ?: startOf(part, now)
         return PlannedPart(part.kind, startMs, endMs, hasKeyPictureBefore(endMs, startMs, now.pictures), endsInBlack)
     }
 
@@ -255,7 +267,10 @@ internal class PartPlanner(
         val pauses = part.pauses?.takeIf { now.looks != null }
         if (now.looks != null && pauses != null) startByLooks(talk, pauses, now.looks, now)?.let { return it }
         startsForNow[talk]?.let { return it }
-        val guessed = startBySizes(talk, now.pictures) ?: return part.startMs
+        // Until they have been looked at it is the last of the possible ones: better to see a moment of
+        // the preview than to lose the scene before it.
+        val pause = pauses?.maxByOrNull { it.firstWordMs } ?: RecapSegment.Start(talk.beforeEndMs, talk.firstWordMs, 0f)
+        val guessed = startBySizes(pause, now.pictures) ?: return if (pause.firstWordMs > talk.firstWordMs) pause.usualMs else part.startMs
         when {
             pauses == null -> starts[talk] = guessed
             // The player reads what comes there by now.
@@ -274,9 +289,11 @@ internal class PartPlanner(
         looks: PictureLooks,
         now: Now,
     ): Long? {
-        val known = looks.between(pauses.minOf { it.beforeEndMs } - StartFinder.SCENE_MS, talk.lastWordMs + 1)
+        // In some previews hardly anything is said, so what has to be seen can go on after the last word.
+        val untilMs = max(talk.lastWordMs, StartFinder.stretchToSee(pauses).last)
+        val known = looks.between(pauses.minOf { it.beforeEndMs } - StartFinder.SCENE_MS, untilMs + 1)
         if (known.isEmpty() || judgedWith[talk] == known.size) return null
-        val finder = StartFinder(known)
+        val finder = StartFinder(known, signs)
         val isComplete = known.last().timeMs >= lastToSee(talk, now.pictures) && finder.knowsAll(pauses)
         val isLastMoment = now.positionMs > StartFinder.likelyFrom(pauses) - NOTICE_MS
         if (!isComplete && (!isLastMoment || talk in judgedTooEarly)) return null
@@ -284,7 +301,10 @@ internal class PartPlanner(
         judgedWith[talk] = known.size
         val seen = finder.find(pauses, talk.lastWordMs, note) ?: return null
         val startMs = now.pictures.lastWholeGroup(seen)
-        if (isComplete) starts[talk] = startMs else {
+        if (isComplete) {
+            starts[talk] = startMs
+            signs.learnFrom(known, seen)
+        } else {
             startsForNow[talk] = startMs
             judgedTooEarly.add(talk)
         }
@@ -301,10 +321,10 @@ internal class PartPlanner(
      * It is the last clear cut before the first word: a part is cut so tightly that somebody talks
      * within a second or two, while a scene often ends with a few looks in which nothing is said.
      */
-    private fun startBySizes(talk: RecapSegment.Talk, pictures: List<Picture>): Long? {
-        val pauseMs = talk.firstWordMs - talk.beforeEndMs
-        val fromMs = max(talk.beforeEndMs + min(SCENE_GOES_ON_MS, pauseMs / 2), talk.firstWordMs - LONGEST_LEAD_MS)
-        val untilMs = talk.firstWordMs + FIRST_WORD_SLACK_MS
+    private fun startBySizes(pause: RecapSegment.Start, pictures: List<Picture>): Long? {
+        val pauseMs = pause.firstWordMs - pause.beforeEndMs
+        val fromMs = max(pause.beforeEndMs + min(SCENE_GOES_ON_MS, pauseMs / 2), pause.firstWordMs - LONGEST_LEAD_MS)
+        val untilMs = pause.firstWordMs + FIRST_WORD_SLACK_MS
         if (!pictures.areLoaded(fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return null
         val cuts = HardCuts.find(pictures, fromMs, untilMs)
         val clearest = cuts.maxOfOrNull { it.strength } ?: return null

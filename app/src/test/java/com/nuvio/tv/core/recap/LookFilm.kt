@@ -56,6 +56,17 @@ internal class LookFilm {
         }
     }
 
+    /**
+     * A sign that nobody knows yet and that comes up with the next shot, [lateMs] behind it. [letters] are what is
+     * written on it: the same for all previews, and others for the name of a person.
+     */
+    fun newSign(letters: Int = 0, lateMs: Long = 0, standsMs: Long = 3_000) {
+        val fromMs = (shots.lastOrNull()?.untilMs ?: 0L) + lateMs
+        val written = Random(letters)
+        val brightness = mapOf(0 to List(9) { 80 + written.nextInt(90) })
+        signs += Sign(fromMs, fromMs + standsMs, opensInMs = 400, column = 4, brightness, listOf(90, 92, 94, 96), listOf(80, 78, 76, 74))
+    }
+
     fun shot(untilMs: Long, place: Int, camera: Int) {
         shots += Shot(shots.lastOrNull()?.untilMs ?: 0L, untilMs, place, camera)
     }
