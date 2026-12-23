@@ -10,7 +10,8 @@ supported by the Nuvio team.
   subtitles and skipped. The switch is in Settings > Playback, "Skip Recaps and Previews".
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
-  big each service is, by the weekly views Netflix publishes and by Nielsen's weekly lists.
+  big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists
+  and by how much each title's Wikipedia page is read in the US.
   Children's shows are left out. Nielsen's lists are read from
   `app/src/main/assets/top_ten_nielsen.json` on `dev`; they are updated every week, without a
   release. The numbers in `StreamingServiceSizes.kt` and `NetflixViews.kt` are reviewed every

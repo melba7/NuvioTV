@@ -97,6 +97,7 @@ internal object TopTenRanking {
      * counting most, which evens out one-day spikes. Movies rise and fall too fast for that: with
      * it their order came out worse, so they are ranked by today alone.
      * @param showLimit how many shows to return; more than ten when some are to be left out later.
+     * @param readers how much each title is read about today, a small correction on top of the rest.
      */
     fun combine(
         charts: List<ServiceChart>,
@@ -105,7 +106,8 @@ internal object TopTenRanking {
         history: Map<LocalDate, Map<String, Double>> = emptyMap(),
         today: LocalDate = LocalDate.now(),
         services: List<StreamingServiceSize> = StreamingServiceSizes.all,
-        showLimit: Int = LIST_SIZE
+        showLimit: Int = LIST_SIZE,
+        readers: WikipediaReaders? = null
     ): CombinedTopTen {
         val scored = score(charts, netflixViews, nielsen, services)
         val earlier = history.mapNotNull { (date, scores) ->
@@ -118,8 +120,10 @@ internal object TopTenRanking {
             val average = (title.score + overDays) / total
             val ownDays = history.mapNotNull { (date, scores) -> scores[title.identity]?.let { date to it } }.toMap()
             title.copy(score = nielsen?.adjust(title.item, average, title.score, ownDays) ?: average)
+                .corrected(readers)
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
+            .map { it.corrected(readers) }
         return CombinedTopTen(shows = shows.best(showLimit), movies = movies.best())
     }
 
@@ -135,6 +139,9 @@ internal object TopTenRanking {
     private data class ScoredTitle(val item: MetaPreview, val identity: String, val score: Double) {
         val isShow get() = isSeriesLikeType(item.apiType)
     }
+
+    private fun ScoredTitle.corrected(readers: WikipediaReaders?): ScoredTitle =
+        if (readers == null) this else copy(score = score * readers.factor(item))
 
     private fun List<ScoredTitle>.best(limit: Int = LIST_SIZE): List<MetaPreview> =
         sortedByDescending { it.score }.take(limit).map { it.item }

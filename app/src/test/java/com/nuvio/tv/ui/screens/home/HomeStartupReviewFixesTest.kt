@@ -1208,7 +1208,8 @@ class HomeStartupReviewFixesTest {
             metaPreviewEnricher = metaPreviewEnricher,
             topTenStore = topTenStore,
             netflixViewsSource = mockk { coEvery { load() } returns null },
-            nielsenListsSource = mockk { coEvery { load() } returns null }
+            nielsenListsSource = mockk { coEvery { load() } returns null },
+            wikipediaReadersSource = mockk { coEvery { load() } returns null }
         )
         viewModel.startupGracePeriodActive = false
         viewModel.currentTmdbSettings = TmdbSettings(enabled = false)
