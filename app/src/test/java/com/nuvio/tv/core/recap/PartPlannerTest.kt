@@ -44,15 +44,16 @@ class PartPlannerTest {
     /** With the sizes of the pictures at real previews, and the times at which they were seen to start. */
     @Test
     fun `finds where real previews start`() {
-        assertStartsAt(4_755, REAL_START_1, beforeEndMs = 0, firstWordMs = 9_400)
         assertStartsAt(7_216, REAL_START_2, beforeEndMs = 600, firstWordMs = 9_600)
+        // The scene before this one ends with a shot of its own, from 4.25 s on.
+        assertStartsAt(7_174, REAL_START_3, beforeEndMs = 2_600, firstWordMs = 7_400)
         assertStartsAt(6_340, REAL_START_4, beforeEndMs = 2_500, firstWordMs = 7_400)
     }
 
     @Test
-    fun `starts with the last shot of the scene when its cut is as clear as that of the preview`() {
-        // The last shot of the scene starts at 4.25 s, and the preview at 7.17 s.
-        assertStartsAt(4_254, REAL_START_3, beforeEndMs = 2_600, firstWordMs = 7_400)
+    fun `starts with the second shot of a preview when nobody talks in its first one`() {
+        // The sizes do not tell that from a scene that ends in silence. It starts at 4.76 s.
+        assertStartsAt(8_008, REAL_START_1, beforeEndMs = 0, firstWordMs = 9_400)
     }
 
     @Test

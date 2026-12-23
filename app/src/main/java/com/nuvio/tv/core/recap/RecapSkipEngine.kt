@@ -1,10 +1,12 @@
 package com.nuvio.tv.core.recap
 
 import java.util.TreeMap
+import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -35,6 +37,8 @@ class RecapSkipEngine(
     private val store: RecapSubtitleStore,
     /** How long the video's own subtitles wait for the download before going ahead without it. */
     private val downloadPatienceMs: Long = DOWNLOAD_PATIENCE_MS,
+    /** How long the video's index may take, once the video is on screen. */
+    private val openPatienceMs: Long = OPEN_PATIENCE_MS,
     private val downloads: RecapSubtitleDownloads,
 ) {
     class Request(
@@ -95,9 +99,20 @@ class RecapSkipEngine(
         // What the pictures showed before, once it is clear that they were those of this video.
         var seenOfThis: SeenEdges? = null
 
+        val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
+
+        /** A server in trouble can send the player and this search to different videos. */
+        suspend fun isOfAnotherVideo(): Boolean {
+            val lengthMs = reader?.lengthMs ?: 0L
+            if (lengthMs <= 0L || !request.isPlaying) return false
+            // The player finds out how long its video is before it shows anything of it.
+            waitUntil(LENGTH_PATIENCE_MS) { request.durationMs() > 0L || request.isOnScreen() }
+            return request.durationMs() > 0L && abs(lengthMs - request.durationMs()) > OTHER_LENGTH_MS
+        }
+
         // Detection and delivery happen under one lock so results always arrive in order.
         suspend fun publish() {
-            if (!request.isPlaying) return
+            if (!request.isPlaying || isOfAnotherVideo()) return
             lock.withLock {
                 val text = current ?: return
                 val others = earlier.values.toList()
@@ -154,13 +169,12 @@ class RecapSkipEngine(
             emitFoundBefore()
         }
 
-        val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
         val opened = async(start = CoroutineStart.LAZY) {
             // Reading at the same time as the player makes the video start later. That is worth it
             // only for a recap at the beginning, which the viewer sees until its words are known.
             if (!request.isPlaying) request.playbackFirst.await()
-            else if (request.positionMs() >= MIN_RESUME_MS) waitUntil(PICTURE_PATIENCE_MS, request.isOnScreen)
-            reader != null && (quietly { withTimeoutOrNull(OPEN_TIMEOUT_MS) { reader.open() } } ?: false)
+            else if (request.positionMs() >= MIN_RESUME_MS) waitUntil(PLAYER_PATIENCE_MS, request.isOnScreen)
+            reader != null && open(reader, request)
         }
         if (saved == null) opened.start()
 
@@ -249,7 +263,7 @@ class RecapSkipEngine(
         )
 
         // The saved words also fit another video when its subtitle track has the same times.
-        if (saved != null && timelines.any { hasSameTiming(saved, it) }) {
+        if (saved != null && timelines.any { hasSameTiming(saved, it) } && !isOfAnotherVideo()) {
             download.cancel()
             val text = saved.of(videoMark)
             withContext(Dispatchers.IO) { store.save(request.showId, request.season, request.episode, text) }
@@ -274,6 +288,14 @@ class RecapSkipEngine(
                 lines
             }
         } else null
+
+        // Nothing of another video fits the one that plays, and the next try can lead to that one.
+        fun giveUp(): Boolean {
+            request.note("the link led to another video than the one that plays")
+            coroutineContext.cancelChildren()
+            return false
+        }
+        if (isOfAnotherVideo()) return@coroutineScope giveUp()
 
         // When the video's own subtitles can be read, a slow download does not hold them up.
         val file = (if (trackReadable) withTimeoutOrNull(downloadPatienceMs) { download.await() } else download.await())
@@ -353,6 +375,7 @@ class RecapSkipEngine(
                     }
                 }.orEmpty()
                 request.note("read ${part.size} lines from ${stretch.first / 1000}s on, after ${sinceStartMs()} ms")
+                if (isOfAnotherVideo()) return@coroutineScope giveUp()
                 if (expected >= 8 && part.size * 2 < expected) {
                     request.note("own subtitles stopped at ${stretch.first / 1000}s: ${part.size} of $expected lines")
                     failed = true
@@ -392,6 +415,22 @@ class RecapSkipEngine(
         withContext(Dispatchers.IO) {
             store.saveFound(request.showId, request.season, request.episode, RecapFoundParts(segments, earlierEpisodes, text.lineCount))
         }
+    }
+
+    /**
+     * Reads the video's index. A server can take a while before it answers a new link. The player
+     * waits for it as well then, so the time counts from the first picture on.
+     */
+    private suspend fun open(reader: MatroskaSubtitleTextReader, request: Request): Boolean = coroutineScope {
+        val opening = async { quietly { reader.open() } }
+        val limit = launch {
+            if (request.isPlaying) waitUntil(PLAYER_PATIENCE_MS, request.isOnScreen)
+            delay(openPatienceMs)
+            opening.cancel()
+        }
+        opening.join()
+        limit.cancel()
+        !opening.isCancelled && opening.await() == true
     }
 
     private suspend fun waitUntil(atMostMs: Long, isSo: () -> Boolean) {
@@ -453,11 +492,11 @@ class RecapSkipEngine(
         const val MAX_EARLIER_EPISODES = 6
         const val MAX_EARLIER_DOWNLOADS = 4
         const val MIN_FILE_LINES = 40
-        const val OPEN_TIMEOUT_MS = 8_000L
+        const val OPEN_PATIENCE_MS = 8_000L
+        const val PLAYER_PATIENCE_MS = 45_000L
         const val DOWNLOAD_PATIENCE_MS = 6_000L
         const val LENGTH_PATIENCE_MS = 20_000L
         const val LENGTH_SLACK_MS = 1_000L
-        const val PICTURE_PATIENCE_MS = 15_000L
         const val LOOK_EVERY_MS = 25L
 
         /** Enough to tell where a recap ends: reading on changed that in 1 of 173 episodes. */
@@ -472,6 +511,7 @@ class RecapSkipEngine(
         const val PARALLEL_READS_AHEAD = 4
         const val FILE_LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L
+        const val OTHER_LENGTH_MS = 2_000L
         const val OPENING_READ_MS = 150_000L
     }
 }

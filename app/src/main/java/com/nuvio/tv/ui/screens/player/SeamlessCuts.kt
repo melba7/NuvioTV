@@ -54,7 +54,7 @@ internal class SeamlessCuts(private val note: (String) -> Unit = {}) {
     @Volatile
     var expected: List<SeamlessCut> = emptyList()
 
-    /** True while parts are looked for in the video being played. */
+    /** True once there are words to look for parts in. Until then, reading those comes first. */
     @Volatile
     var isLooking = false
 

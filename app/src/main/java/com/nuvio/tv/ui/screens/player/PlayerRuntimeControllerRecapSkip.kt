@@ -70,10 +70,11 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val episodeName = "S${season}E$episode"
     val parts = RecapParts(showId)
     recapParts = parts
-    seamlessCuts.isLooking = true
+    val fileName = currentFilename
+    val address = { openedLink?.takeIf { it.first == url }?.second }
     recapSkipJob = scope.launch {
         launch { withoutDisturbing { reportPictures(season, episode, parts) } }
-        launch { withoutDisturbing { planParts(showId, season, episode, parts) } }
+        launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts) } }
         launch { withoutDisturbing { followParts(parts) } }
         withoutDisturbing {
             for (attempt in 1..MAX_ATTEMPTS) {
@@ -81,8 +82,10 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     showId = showId,
                     season = season,
                     episode = episode,
-                    video = if (readable) OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers) else null,
-                    fileName = currentFilename,
+                    video = if (readable) {
+                        OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, url, headers, knownAddress = address)
+                    } else null,
+                    fileName = fileName,
                     otherTrackTimelines = {
                         if (!readable) {
                             emptyList()
@@ -111,6 +114,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                                 update.segments.joinToString(" ") { it.forLog() }
                         )
                         parts.found = update.segments
+                        seamlessCuts.isLooking = true
                         parts.seenBefore = update.seenBefore
                         parts.previewEndingAt = update.previewEndingAt
                         parts.changed.trySend(Unit)
@@ -121,8 +125,12 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     break
                 }
                 Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
-                // A link can need a moment before it plays the episode and not a clip saying so.
-                delay(RETRY_AFTER_MS * attempt)
+                // A link can need a moment before it plays the episode and not a clip saying so. If
+                // it did not even play that yet, it is worth another try as soon as it does.
+                val wasOnScreen = hasRenderedFirstFrame
+                withTimeoutOrNull(RETRY_AFTER_MS * attempt) {
+                    while (wasOnScreen || !hasRenderedFirstFrame) delay(LOOK_EVERY_MS)
+                }
             }
         }
     }
@@ -163,7 +171,13 @@ internal class RecapParts(val showId: String) {
  * Works out the edges of the parts as their pictures are loaded, and has the player leave the parts
  * out that it can.
  */
-private suspend fun PlayerRuntimeController.planParts(showId: String, season: Int, episode: Int, parts: RecapParts) {
+private suspend fun PlayerRuntimeController.planParts(
+    showId: String,
+    season: Int,
+    episode: Int,
+    fileName: String?,
+    parts: RecapParts,
+) {
     val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
     var planner = PartPlanner(previewsEndInBlack)
     var seenBefore: SeenEdges? = null
@@ -186,7 +200,7 @@ private suspend fun PlayerRuntimeController.planParts(showId: String, season: In
             val planned = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs) }
             showPlan(parts, planned)
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
-            val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(currentFilename))
+            val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
             if (planner.seenCount > keptCount && video.lengthMs > 0L) {
                 keptCount = planner.seenCount
                 recapSkipRepository.saveSeen(showId, season, episode, video, planner.seen)

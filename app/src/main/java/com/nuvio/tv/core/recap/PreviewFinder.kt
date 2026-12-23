@@ -15,59 +15,68 @@ import kotlin.math.max
  * apart by a pause on both sides and is cut tightly inside. Of all the ways to divide the episode
  * into scenes and previews, the one that fits best is taken.
  *
+ * What is said again is not always a preview. When a story goes on after a while, the episode
+ * often shows the end of its last scene once more, and that scene can end right before a preview.
+ *
  * The figures were measured on the subtitles of 160 reality show episodes.
  */
 internal class PreviewFinder(
     private val lines: List<Line>,
-    private val stream: RecapWordStream,
-    private val vocabulary: RecapVocabulary,
+    /** For every line of speech where it is said again later, null for the other lines. */
+    saidAgain: List<SaidAgain?>,
 ) {
+    constructor(lines: List<Line>, stream: RecapWordStream, vocabulary: RecapVocabulary) :
+        this(lines, SaidAgain.find(lines, stream, vocabulary))
+
     /** Lines [first] to [last] are a preview; [matched] of the [judged] lines in it come again later. */
     class Found(val first: Int, val last: Int, val gain: Float, val certain: Boolean, val matched: Int, val judged: Int)
 
     /** The lines with talk in them; everything below counts in these. */
     private val spoken: IntArray = lines.indices.filter { lines[it].isSpoken }.toIntArray()
+
+    /** How much more likely the line is in a preview than in a scene, as a natural logarithm. */
     private val evidence = FloatArray(spoken.size)
 
-    /** Extra evidence when the line goes on at the same place as the line before it. */
+    /** What the place where it is said again adds when the line is the first of a preview ... */
+    private val nearness = FloatArray(spoken.size)
+
+    /** ... and what it adds after other lines, whose place says already where to expect it. */
     private val continues = FloatArray(spoken.size)
 
-    init {
-        val copyOf = IntArray(spoken.size) { -1 }
-        for (k in spoken.indices) {
-            val line = lines[spoken[k]]
-            if (line.kind != LineKind.SPEECH) continue
-            val words = stream.lineWords[spoken[k]]
-            val match = RecapMatcher.find(words, stream, vocabulary) { p ->
-                lines[stream.lineOfWord[p]].startMs - line.startMs >= MIN_DISTANCE_MS
-            }
-            val score = match?.score ?: 0f
-            val information = RecapMatcher.information(words, vocabulary)
-            var weight = EVIDENCE[classOf(information, INFORMATION_CLASSES)][classOf(score, SCORE_CLASSES)]
-            if (words.size < RecapMatcher.MIN_LINE_WORDS) weight = weight.coerceIn(-1f, 1.5f)
-            evidence[k] = weight
-            if (match != null && score >= FOLLOWED_SCORE) copyOf[k] = stream.lineOfWord[match.position]
-            if (k > 0 && copyOf[k - 1] >= 0 && pauseBefore(k) < SAME_CLIP_PAUSE_MS && goesOn(k, copyOf[k - 1])) {
-                continues[k] = when {
-                    words.size < RecapMatcher.MIN_LINE_WORDS -> 2.3f
-                    information < 2.2f -> 2f
-                    else -> 1f
-                }
-            }
-        }
-    }
+    /** What speaks for it that a scene ends here with lines that are shown again, when they start with this one ... */
+    private val startsAgain = FloatArray(spoken.size) { SHOWN_AGAIN_START }
 
-    /** True when line [k] is also said right after [copy], where the line before [k] is said again. */
-    private fun goesOn(k: Int, copy: Int): Boolean {
-        val line = lines[spoken[k]]
-        val expected = line.startMs + lines[copy].startMs - lines[spoken[k - 1]].startMs
-        for (m in copy + 1 until lines.size) {
-            val other = lines[m]
-            if (other.startMs > expected + SAME_CLIP_SLACK_MS) break
-            if (other.startMs < expected - SAME_CLIP_SLACK_MS || other.kind != LineKind.SPEECH) continue
-            if (line.words.count { it in other.words } * 2 >= line.words.size) return true
+    /** ... and when they go on with it. They are shown again in one place. */
+    private val goesOnAgain = FloatArray(spoken.size) { SHOWN_AGAIN_LINE }
+
+    init {
+        var before = -1
+        for (k in spoken.indices) {
+            val said = saidAgain[spoken[k]] ?: continue
+            val line = lines[spoken[k]]
+            var weight = EVIDENCE[classOf(said.information, INFORMATION_CLASSES)][classOf(said.score, SCORE_CLASSES)]
+            if (line.words.size < RecapMatcher.MIN_LINE_WORDS) weight = weight.coerceIn(-1f, 1.5f)
+            evidence[k] = weight
+            if (weight < TELLING) continue
+            nearness[k] = NEARNESS[classOf(said.copyMs - line.startMs, DISTANCE_CLASSES)]
+            val previous = if (before >= 0 && line.startMs - lines[spoken[before]].endMs < SAME_PART_MS) saidAgain[spoken[before]] else null
+            val apartMs = if (previous == null) Long.MAX_VALUE else abs(said.copyMs - previous.copyMs)
+            val goingOn = when {
+                !said.goesOn -> 0f
+                line.words.size < RecapMatcher.MIN_LINE_WORDS -> 2.3f
+                said.information < 2.2f -> 2f
+                else -> 1f
+            }
+            continues[k] = when {
+                said.goesOn -> goingOn
+                apartMs <= SAME_ACT_MS -> max(0f, nearness[k])
+                else -> nearness[k]
+            }
+            // They are shown again where the same story goes on.
+            startsAgain[k] += ((said.sameStory - USUAL_LIKENESS) * PER_LIKENESS).coerceIn(OTHER_STORY, SAME_STORY)
+            goesOnAgain[k] += if (apartMs > SAME_SCENE_MS) SHOWN_AGAIN_ELSEWHERE else goingOn
+            before = k
         }
-        return false
     }
 
     /** Silence between line [k] and the talk before it. */
@@ -166,10 +175,15 @@ internal class PreviewFinder(
     fun endingAt(blackMs: Long): Found? {
         val last = spoken.indices.lastOrNull { lines[spoken[it]].endMs <= blackMs + BLACK_SLACK_MS } ?: return null
         var found: Stretch? = null
+        var bestFit = NEVER
         for (first in last downTo 0) {
             if (blackMs - lines[spoken[first]].startMs > MAX_LENGTH_MS) break
             follow(first) { until, gain ->
-                if (until == last && gain > (found?.gain ?: NEVER)) found = Stretch(first, last, gain)
+                val fit = gain + max(0f, shownAgain[first])
+                if (until == last && fit > bestFit) {
+                    bestFit = fit
+                    found = Stretch(first, last, gain)
+                }
             }
         }
         return found?.takeIf { it.gain >= MIN_GAIN_BEFORE_BLACK }?.let { found(it, certain = true) }
@@ -180,73 +194,78 @@ internal class PreviewFinder(
         val startMs = lines[spoken[first]].startMs
         var known = entering(first)
         var other = known + NEW_CLIP_START + NEW_CLIP_LINE
-        known += evidence[first]
+        known += nearness[first] + evidence[first]
         var last = first
-        while (lines[spoken[last]].endMs - startMs <= MAX_LENGTH_MS) {
-            visit(last, max(known, other))
+        while (true) {
+            val lengthMs = lines[spoken[last]].endMs - startMs
+            if (lengthMs > MAX_LENGTH_MS) return
+            visit(last, max(known, other) + TOO_LONG_PER_SECOND * max(0L, lengthMs - USUAL_LENGTH_MS) / 1000f)
             last++
             if (last >= spoken.size) return
             val staying = STAY + PAUSE_INSIDE[classOf(pauseBefore(last), PAUSE_CLASSES)]
-            val nextKnown = staying + max(known + continues[last], other) + evidence[last]
+            val nextKnown = staying + max(known + continues[last], other + nearness[last]) + evidence[last]
             other = staying + max(known + NEW_CLIP_START, other) + NEW_CLIP_LINE
             known = nextKnown
+            if (max(known, other) < HOPELESS_GAIN) return
         }
     }
 
     private class Stretch(val first: Int, val last: Int, val gain: Float)
 
     /**
+     * How well it fits, up to the line before each one, that a scene ends there with lines that are
+     * shown again later. It is compared with a scene of which nothing is shown again.
+     */
+    private val shownAgain: FloatArray by lazy {
+        val out = FloatArray(spoken.size + 1) { NEVER }
+        for (k in spoken.indices) {
+            out[k + 1] = max(startsAgain[k], out[k] + goesOnAgain[k]) + max(evidence[k], SHOWN_AGAIN_GAP)
+        }
+        out
+    }
+
+    /** One way to divide the lines so far: how well it fits, and the last of its previews. */
+    private class Division(val fit: Float, val preview: Stretch? = null, val before: Division? = null) {
+        fun plus(more: Float) = Division(fit + more, preview, before)
+        fun plus(preview: Stretch) = Division(fit + preview.gain, preview, this)
+    }
+
+    /**
      * The best division of the episode into scenes and previews. A preview is made of clips; most
      * are of scenes that come later in the episode, but some are not, or have other words there.
      */
     private fun divide(): List<Stretch> {
-        val n = spoken.size
-        // For every line: the best total when it is in a scene, in a clip that is seen again, and
-        // in a clip that is not, and which of the three the line before it was in then.
-        val total = Array(n) { FloatArray(STATES) }
-        val from = Array(n) { IntArray(STATES) }
-        for (k in 0 until n) {
-            val before = if (k > 0) total[k - 1] else floatArrayOf(0f, NEVER, NEVER)
-            val entering = before[SCENE] + entering(k)
-            val leaving = leaving(k)
-            val staying = STAY + PAUSE_INSIDE[classOf(pauseBefore(k), PAUSE_CLASSES)]
-            fun best(state: Int, scene: Float, known: Float, other: Float, own: Float) {
-                val value = max(scene, max(known, other))
-                total[k][state] = value + own
-                from[k][state] = if (value == scene) SCENE else if (value == known) KNOWN_CLIP else NEW_CLIP
+        // The best division up to every line, when a scene goes on there, and when it is in lines
+        // that are shown again later.
+        val scene = arrayOfNulls<Division>(spoken.size + 1)
+        val again = arrayOfNulls<Division>(spoken.size + 1)
+        scene[0] = Division(0f)
+        for (k in 0 until spoken.size) {
+            val inScene = scene[k]!!
+            val inAgain = again[k]
+            scene[k + 1] = better(better(scene[k + 1], inScene), inAgain?.plus(if (nearness[k - 1] < 0f) SHOWN_AGAIN_FAR_OFF else SHOWN_AGAIN_SOON))
+            again[k + 1] = goOnAgain(k, inScene, inAgain)
+            // Breaks are minutes apart, so what follows a preview soon is another clip of the same
+            // one, and not a preview of its own.
+            var from = k
+            while (from > 0 && lines[spoken[k]].startMs - lines[spoken[from - 1]].endMs < SAME_BREAK_MS) from--
+            val afterScene = scene[from]!!
+            var afterAgain = again[from]
+            for (i in from until k) afterAgain = goOnAgain(i, afterScene, afterAgain)
+            follow(k) { last, gain ->
+                val preview = Stretch(k, last, gain + leaving(last + 1))
+                scene[last + 1] = better(scene[last + 1], afterScene.plus(preview))
+                if (preview.gain >= FAINT_GAIN) scene[last + 1] = better(scene[last + 1], afterAgain?.plus(preview))
             }
-            best(SCENE, before[SCENE], before[KNOWN_CLIP] + leaving, before[NEW_CLIP] + leaving, 0f)
-            best(
-                KNOWN_CLIP, entering, before[KNOWN_CLIP] + staying + continues[k], before[NEW_CLIP] + staying, evidence[k],
-            )
-            best(
-                NEW_CLIP, entering + NEW_CLIP_START, before[KNOWN_CLIP] + staying + NEW_CLIP_START, before[NEW_CLIP] + staying,
-                NEW_CLIP_LINE,
-            )
         }
-        val out = ArrayList<Stretch>()
-        val final = total[n - 1]
-        var state = SCENE
-        var gainHere = final[SCENE]
-        for (s in KNOWN_CLIP..NEW_CLIP) if (final[s] + leaving(n) > gainHere) {
-            state = s
-            gainHere = final[s] + leaving(n)
-        }
-        var last = n - 1
-        for (k in n - 1 downTo 0) {
-            val previous = from[k][state]
-            if (state == SCENE) {
-                if (k > 0 && previous != SCENE) last = k - 1
-            } else if (previous == SCENE) {
-                val untilHere = if (k > 0) total[k - 1][SCENE] else 0f
-                val untilEnd = total[last].let { max(it[KNOWN_CLIP], it[NEW_CLIP]) } + leaving(last + 1)
-                out.add(Stretch(k, last, untilEnd - untilHere))
-            }
-            state = previous
-        }
-        out.reverse()
-        return out
+        return generateSequence(scene[spoken.size]) { it.before }.mapNotNull { it.preview }.toList().asReversed()
     }
+
+    /** The best division up to and including line [k] when that is one of the lines that are shown again. */
+    private fun goOnAgain(k: Int, inScene: Division, inAgain: Division?): Division =
+        better(inScene.plus(startsAgain[k]), inAgain?.plus(goesOnAgain[k]))!!.plus(max(evidence[k], SHOWN_AGAIN_GAP))
+
+    private fun better(a: Division?, b: Division?) = if (a == null || (b != null && b.fit > a.fit)) b else a
 
     private fun entering(k: Int): Float =
         START + PAUSE_BEFORE[classOf(pauseBefore(k), PAUSE_CLASSES)] + sentenceBreak(k)
@@ -269,12 +288,10 @@ internal class PreviewFinder(
     }
 
     private companion object {
-        /** A preview is never closer than this to the scenes it shows. */
-        const val MIN_DISTANCE_MS = 45_000L
         const val EDGE_PAUSE_MS = 60_000L
-        const val FOLLOWED_SCORE = 0.5f
-        const val SAME_CLIP_PAUSE_MS = 1_000L
-        const val SAME_CLIP_SLACK_MS = 1_000L
+
+        /** Lines that say less than this are said again all over the place. */
+        const val TELLING = 2f
 
         /** From this gain on it is a preview whatever is around it; below [MIN_GAIN] it is not one. */
         const val CLEAR_GAIN = 10f
@@ -287,11 +304,16 @@ internal class PreviewFinder(
 
         /** The least and the most that lies between two previews. */
         const val MIN_SPACING_MS = 180_000L
+        const val SAME_BREAK_MS = 60_000L
         const val MAX_WITHOUT_MS = 750_000L
         const val MAX_WITHOUT_AT_START_MS = 1_260_000L
         const val FIRST_AFTER_MS = 480_000L
 
-        const val MAX_LENGTH_MS = 70_000L
+        const val MAX_LENGTH_MS = 100_000L
+
+        /** One in ten is longer than this, and few are much longer. */
+        const val USUAL_LENGTH_MS = 40_000L
+        const val TOO_LONG_PER_SECOND = -0.15f
 
         /** The last words can still be on screen when it goes black. */
         const val BLACK_SLACK_MS = 500L
@@ -312,15 +334,37 @@ internal class PreviewFinder(
         const val NEW_CLIP_START = -2f
         const val NEW_CLIP_LINE = -0.35f
 
-        const val STATES = 3
-        const val SCENE = 0
-        const val KNOWN_CLIP = 1
-        const val NEW_CLIP = 2
+        /** For the last lines of a scene that are shown again after the preview behind it. */
+        const val SHOWN_AGAIN_START = -3.0f
+        const val SHOWN_AGAIN_LINE = -0.4f
+        const val SHOWN_AGAIN_ELSEWHERE = -2.5f
+        const val SHOWN_AGAIN_GAP = -1.2f
+
+        /** From how much two places have in common to what that says about their being one story. */
+        const val USUAL_LIKENESS = 0.09f
+        const val PER_LIKENESS = 60f
+        const val SAME_STORY = 2.3f
+        const val OTHER_STORY = -0.9f
+
+        /** For lines that are shown again when no preview follows. That happens to old scenes. */
+        const val SHOWN_AGAIN_FAR_OFF = -5.2f
+        const val SHOWN_AGAIN_SOON = -8.5f
+
+        /** How close together two places are that belong together. */
+        const val SAME_PART_MS = 30_000L
+        const val SAME_SCENE_MS = 60_000L
+        const val SAME_ACT_MS = 300_000L
+
         const val NEVER = -1e9f
+        const val HOPELESS_GAIN = -25f
 
         // Upper limits of the classes the figures below are for; the last class has none.
         val INFORMATION_CLASSES = floatArrayOf(0.5f, 1f, 1.6f, 2.2f, 3f, 4f, 5.5f)
         val SCORE_CLASSES = floatArrayOf(0.25f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 0.97f)
+        val DISTANCE_CLASSES = longArrayOf(60_000, 120_000, 180_000, 780_000, 1_020_000, 2_400_000)
+
+        /** Per class of distance: most previews show what comes in the next ten minutes. */
+        val NEARNESS = floatArrayOf(-0.6f, -0.2f, 0.5f, 1f, -0.5f, -1.8f, -2.6f)
         val PAUSE_CLASSES = longArrayOf(500, 1_000, 2_000, 3_000, 4_000, 6_000, 8_000, 11_000, 15_000, 20_000, 30_000)
 
         /** Per class of information, then per class of how well the line is found again later. */
@@ -335,7 +379,7 @@ internal class PreviewFinder(
             floatArrayOf(-3.0f, -2.5f, -1.8f, 0.5f, 1.8f, 3.2f, 4.3f, 5.1f, 5.8f),
         )
         val PAUSE_BEFORE = floatArrayOf(-3.2f, -2.8f, -1.8f, 0f, 1f, 1.9f, 2.1f, 2.1f, 2.2f, 2f, 2f, 2.1f)
-        val PAUSE_INSIDE = floatArrayOf(0.08f, 0.06f, -0.15f, -0.05f, -0.04f, 0f, -0.2f, -0.6f, -1.5f, -2.3f, -6f, -30f)
+        val PAUSE_INSIDE = floatArrayOf(0.08f, 0.06f, -0.15f, -0.05f, -0.04f, 0f, -0.2f, -0.6f, -1.5f, -3.7f, -6f, -30f)
         val PAUSE_AFTER = floatArrayOf(-4.8f, -4.4f, -3.5f, -2.6f, -1.8f, -0.8f, 0.1f, 1.5f, 2.5f, 3.2f, 3.5f, 3.2f)
     }
 }

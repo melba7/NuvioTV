@@ -28,7 +28,7 @@ internal class RecapFoundParts(
 
     companion object {
         /** Goes up whenever the search finds other parts in the same words than before. */
-        private const val HEADER = "recap-parts-1"
+        private const val HEADER = "recap-parts-2"
 
         fun decode(encoded: String): RecapFoundParts? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }

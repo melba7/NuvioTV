@@ -129,9 +129,9 @@ internal class PartPlanner(
     }
 
     /**
-     * The first picture of a part. It is the first clear cut in the seconds before its first word;
-     * those before it end the scene, in which nothing more is said. Rather a moment too early than
-     * a glimpse of the part.
+     * The first picture of a part. It is the last clear cut before its first word: a part is cut so
+     * tightly that somebody talks within a second or two, while a scene often ends with a few looks
+     * in which nothing is said.
      */
     private fun startOf(part: RecapSegment, pictures: List<Picture>): Long {
         val talk = part.talk ?: return part.startMs
@@ -143,7 +143,7 @@ internal class PartPlanner(
         if (!areLoaded(pictures, fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return part.startMs
         val cuts = HardCuts.find(pictures, fromMs, untilMs)
         val clearest = cuts.maxOfOrNull { it.strength } ?: 0f
-        val startMs = cuts.firstOrNull { it.strength >= clearest * NEARLY_AS_CLEAR }?.timeMs ?: part.startMs
+        val startMs = cuts.lastOrNull { it.strength >= clearest * NEARLY_AS_CLEAR }?.timeMs ?: part.startMs
         return lastWholeGroup(pictures, startMs).also { starts[talk] = it }
     }
 

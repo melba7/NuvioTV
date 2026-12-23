@@ -154,8 +154,9 @@ internal object RecapMatcher {
         }
         if (votes.isEmpty()) return null
 
+        // Of places that are as good the first one is taken: what a preview shows comes soon.
         val candidates = votes.entries
-            .sortedByDescending { it.value + (votes[it.key + 1] ?: 0f) }
+            .sortedWith(compareByDescending<Map.Entry<Int, Float>> { it.value + (votes[it.key + 1] ?: 0f) }.thenBy { it.key })
             .take(MAX_CANDIDATES)
 
         var best: RecapMatch? = null

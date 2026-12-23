@@ -196,7 +196,7 @@ class RecapDetectorTest {
         val episode = RecapTestEpisode()
         episode.sayAll(script.sentences(80))
         episode.silence(4_000)
-        episode.montage(scene.subList(10, 16))
+        episode.montage(scene.subList(10, 15) + "${scene[15]}.")
         val next = episode.sayAll(script.sentences(60)).first()
         episode.sayAll(scene)
 

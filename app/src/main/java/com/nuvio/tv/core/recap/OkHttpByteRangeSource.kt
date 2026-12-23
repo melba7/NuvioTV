@@ -22,6 +22,8 @@ class OkHttpByteRangeSource(
     private val url: String,
     private val headers: Map<String, String>,
     private val maxRequests: Int = DEFAULT_MAX_REQUESTS,
+    /** Where the link led somebody else who has opened it, if anybody has. */
+    private val knownAddress: () -> String? = { null },
 ) : ByteRangeSource {
     private val client = client.newBuilder()
         // A queue of its own: in the player's queue these reads would wait for the video, and the
@@ -44,6 +46,10 @@ class OkHttpByteRangeSource(
     @Volatile
     private var resolvedUrl: String? = null
 
+    /** An address that led nowhere, for example because it has expired. */
+    @Volatile
+    private var badAddress: String? = null
+
     override suspend fun read(start: Long, length: Int): ByteArray? {
         if (length <= 0 || start < 0) return null
         for (attempt in 0 until ATTEMPTS) {
@@ -61,10 +67,11 @@ class OkHttpByteRangeSource(
     }
 
     private suspend fun readOnce(start: Long, length: Int): ByteArray? {
-        val direct = resolvedUrl
+        val direct = resolvedUrl ?: knownAddress()?.takeIf { it != badAddress }
         if (direct != null) {
             readFrom(direct, start, length)?.let { return it }
             // The direct address may have expired; go back to the original link.
+            badAddress = direct
             resolvedUrl = null
             if (closed) return null
         }

@@ -27,7 +27,7 @@ internal class SeenEdges(
 
     companion object {
         /** Goes up whenever the pictures are read in another way than before. */
-        private const val HEADER = "recap-edges-1"
+        private const val HEADER = "recap-edges-2"
         private const val BLACK = "black"
         private const val START = "start"
         private const val SCENE = "scene"

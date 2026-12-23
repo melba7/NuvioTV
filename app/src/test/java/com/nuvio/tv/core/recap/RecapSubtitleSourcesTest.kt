@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.recap
 
 import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -319,6 +320,43 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `a slow server gets as long as the player has to wait for it`() = runBlocking {
+        val video = source(resource("sample-subtitles.mkv"))
+        val slow = ByteRangeSource { start, length ->
+            if (start == 0L) delay(600)
+            video.read(start, length)
+        }
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store")), openPatienceMs = 200) { _, _, _ -> null }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        var isOnScreen = false
+        launch {
+            delay(700)
+            isOnScreen = true
+        }
+
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, slow, isOnScreen = { isOnScreen })) { updates.add(it) }
+
+        assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
+    }
+
+    @Test
+    fun `a server that does not answer is not waited for once the video plays`() = runBlocking {
+        val silent = ByteRangeSource { _, _ -> delay(30_000).let { null } }
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store")), openPatienceMs = 200) { _, _, episode ->
+            if (episode == 5) sampleCues else null
+        }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        val startedAt = System.nanoTime()
+
+        engine.run(
+            RecapSkipEngine.Request("tt0000001", 1, 5, silent, durationMs = { sampleCues.last().endMs + 30_000 })
+        ) { updates.add(it) }
+
+        assertEquals(RecapSkipEngine.TextSource.DOWNLOAD, updates.last().source)
+        assertTrue((System.nanoTime() - startedAt) / 1_000_000 < 5_000)
+    }
+
+    @Test
     fun `the log is told which subtitles were found`() = runBlocking {
         val notes = ArrayList<String>()
         val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
@@ -491,7 +529,8 @@ class RecapSubtitleSourcesTest {
         val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
         engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(video), fileName = "Show.S01E05.mkv")) {}
 
-        for ((lengthMs, readsAgain) in listOf(RecapTestVideo.lengthMs(episode.cues) to false, 1_000_000L to true)) {
+        val sameMs = RecapTestVideo.lengthMs(episode.cues)
+        for ((lengthMs, readsAgain) in listOf(sameMs to false, sameMs + 1_000 to true)) {
             val reads = IntArray(1)
             var looks = 0
             val updates = ArrayList<RecapSkipEngine.Update>()
@@ -535,6 +574,28 @@ class RecapSubtitleSourcesTest {
         assertTrue(updates.drop(1).all { it.seenBefore == null })
         assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
         assertEquals(updates[0].segments.map { it.startMs + 21_700 }, updates.last().segments.map { it.startMs })
+    }
+
+    @Test
+    fun `a link that leads to another video than the player's changes nothing`() = runBlocking {
+        val episode = episodeWithPreviews()
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        // The player can take longer to open its video than this search.
+        for (looksBefore in listOf(0, 12)) {
+            var looks = 0
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            val done = RecapSkipEngine(store) { _, _, _ -> episode.cues }.run(
+                RecapSkipEngine.Request(
+                    "tt0000001", 1, 5, source(RecapTestVideo.build(episode.cues)), fileName = "Show.S01E05.mkv",
+                    durationMs = { if (++looks > looksBefore) RecapTestVideo.lengthMs(episode.cues) + 240_000 else 0L },
+                    isOnScreen = { false },
+                )
+            ) { updates.add(it) }
+
+            assertFalse(done)
+            assertTrue(updates.isEmpty())
+            assertNull(store.load("tt0000001", 1, 5))
+        }
     }
 
     @Test
