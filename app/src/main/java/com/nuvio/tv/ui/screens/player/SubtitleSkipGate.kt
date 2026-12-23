@@ -88,7 +88,9 @@ internal class SubtitleSkipGate {
         private const val BEGINNING_MS = 1_500L
         private const val WAIT_AFTER_SKIP_MS = 4_000L
         private const val LEAVE_OUT_SLACK_MS = 1_000L
-        private const val WORTH_SKIPPING_MS = 500L
+
+        /** A jump takes nearly this long itself. */
+        private const val WORTH_SKIPPING_MS = 1_000L
         private const val MAX_TRIES = 3
     }
 }

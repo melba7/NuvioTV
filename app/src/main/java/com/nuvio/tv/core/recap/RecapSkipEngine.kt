@@ -3,6 +3,7 @@ package com.nuvio.tv.core.recap
 import java.util.TreeMap
 import kotlin.math.abs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -127,6 +128,14 @@ class RecapSkipEngine(
         var previewsAhead: List<RecapSegment>? = null
         // What the pictures showed before, once it is clear that they were those of this video.
         var seenOfThis: SeenEdges? = null
+        var hasTold = false
+        // Done once one earlier episode is known, or when none can be had.
+        val anyEarlier = CompletableDeferred<Unit>()
+
+        suspend fun tell(update: Update) {
+            hasTold = true
+            emit(update)
+        }
 
         val reader = request.video?.let { MatroskaSubtitleTextReader(it) }
 
@@ -142,6 +151,8 @@ class RecapSkipEngine(
         // Detection and delivery happen under one lock so results always arrive in order.
         suspend fun publish() {
             if (!request.isPlaying || isOfAnotherVideo()) return
+            // With nothing to compare it with, one recap in sixty would end somewhere in the new scenes.
+            if (request.positionMs() < OpeningFinder.SEARCH_MS) withTimeoutOrNull(EARLIER_PATIENCE_MS) { anyEarlier.await() }
             lock.withLock {
                 val text = current ?: return
                 val others = earlier.values.toList()
@@ -149,9 +160,12 @@ class RecapSkipEngine(
                 val nothingCertain = previewsAhead == null && certainUntilMs <= certainFromMs
                 val openingRead = text.lines.firstOrNull()?.let { it.startMs < OPENING_READ_MS } == true
                 if (!complete && nothingCertain && !openingRead) return
-                val result = withContext(Dispatchers.Default) {
-                    RecapDetector.search(text, others, request.options)
+                val search = withContext(Dispatchers.Default) { RecapDetector.Search(text, others, request.options) }
+                // The viewer may be looking at the recap already.
+                if (!hasTold && search.opening != null) {
+                    tell(Update(listOf(search.opening), source, complete = false, others.size, text, seenOfThis))
                 }
+                val result = withContext(Dispatchers.Default) { search.finish() }
                 val found = result.segments
                 // A preview shows scenes from further on. Until those have been read, some of its
                 // lines look new, and a skip would stop in the middle of it.
@@ -166,7 +180,7 @@ class RecapSkipEngine(
                     found.filter { it.kind == RecapSegmentKind.RECAP } + previews
                 }
                 val known = if (complete) 0L..Long.MAX_VALUE else certainFromMs..certainUntilMs
-                emit(
+                tell(
                     Update(segments, source, complete, others.size, text, seenOfThis) {
                         if (it in known) result.previewEndingAt(it) else null
                     }
@@ -189,7 +203,7 @@ class RecapSkipEngine(
         }
         suspend fun emitFoundBefore() {
             if (saved != null && foundBefore != null) {
-                emit(Update(foundBefore.segments, TextSource.SAVED, false, foundBefore.earlierEpisodes, saved, seenBefore))
+                tell(Update(foundBefore.segments, TextSource.SAVED, false, foundBefore.earlierEpisodes, saved, seenBefore))
             }
         }
         val hasSameName = saved?.video?.hasName(request.fileName) == true
@@ -213,6 +227,7 @@ class RecapSkipEngine(
         }.forEach { earlier[episodeKey(it.season, it.episode)] = it.text }
 
         val storedEarlier = earlier.values.toList()
+        if (storedEarlier.isNotEmpty()) anyEarlier.complete(Unit)
         val foundInSaved = if (saved != null && request.isPlaying) {
             async(Dispatchers.Default) { RecapDetector.search(saved, storedEarlier, request.options) }
         } else null
@@ -230,6 +245,7 @@ class RecapSkipEngine(
                         val text = RecapEpisodeText.from(cues)
                         withContext(Dispatchers.IO) { store.save(request.showId, request.season, episode, text) }
                         lock.withLock { earlier[key] = text }
+                        anyEarlier.complete(Unit)
                         fetched++
                         publish()
                     }
@@ -237,6 +253,7 @@ class RecapSkipEngine(
                 episode--
             }
         }
+        topUp.invokeOnCompletion { anyEarlier.complete(Unit) }
 
         /** For an episode that is played later: the parts are compared now, and known when it is opened. */
         suspend fun prepare(text: RecapEpisodeText) {
@@ -263,7 +280,7 @@ class RecapSkipEngine(
                 source = TextSource.SAVED
                 complete = true
                 if (found != null) {
-                    emit(Update(found.segments, source, complete, storedEarlier.size, text, seenOfThis, found::previewEndingAt))
+                    tell(Update(found.segments, source, complete, storedEarlier.size, text, seenOfThis, found::previewEndingAt))
                     keep(request, text, found.segments, storedEarlier.size)
                 }
             }
@@ -283,7 +300,7 @@ class RecapSkipEngine(
                 return@coroutineScope useSaved(saved)
             }
             request.note("the saved words are of another video")
-            if (hasSameName && foundBefore != null) emit(Update(emptyList(), TextSource.SAVED, false, 0, saved))
+            if (hasSameName && foundBefore != null) tell(Update(emptyList(), TextSource.SAVED, false, 0, saved))
         }
 
         val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
@@ -564,6 +581,7 @@ class RecapSkipEngine(
         const val MIN_FILE_LINES = 40
         const val OPEN_PATIENCE_MS = 8_000L
         const val DOWNLOAD_PATIENCE_MS = 6_000L
+        const val EARLIER_PATIENCE_MS = 3_000L
 
         /** How long the player may need to open the video: an add-on can take most of a minute. */
         const val PLAYER_PATIENCE_MS = 120_000L

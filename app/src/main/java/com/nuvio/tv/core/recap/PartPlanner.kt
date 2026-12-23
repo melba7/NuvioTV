@@ -305,6 +305,6 @@ internal class PartPlanner(
         private const val GROUP_MS = 700L
 
         /** Decoding more pictures than this without showing them would take longer than a jump. */
-        private const val LONGEST_DECODED_MS = 5_000L
+        private const val LONGEST_DECODED_MS = 12_000L
     }
 }

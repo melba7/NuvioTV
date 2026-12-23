@@ -42,21 +42,35 @@ object RecapDetector {
         current: RecapEpisodeText,
         earlierEpisodes: List<RecapEpisodeText>,
         options: Options = Options(),
-    ): Result {
-        val lines = current.lines
-        if (lines.size < MIN_LINES_TO_JUDGE) return Result(emptyList(), lines, previews = null)
-        val vocabulary = RecapVocabulary()
-        val earlier = earlierEpisodes.filter { it.lines.isNotEmpty() }.map { RecapWordStream(it, vocabulary) }
-        val stream = RecapWordStream(current, vocabulary)
+    ): Result = Search(current, earlierEpisodes, options).finish()
 
-        val opening = if (options.findOpeningRecap) {
+    /**
+     * The search in two steps. The recap comes first in the episode, and finding it takes a small
+     * part of the time that the previews take.
+     */
+    class Search(
+        current: RecapEpisodeText,
+        earlierEpisodes: List<RecapEpisodeText>,
+        private val options: Options = Options(),
+    ) {
+        private val lines = current.lines
+        private val isWorthIt = lines.size >= MIN_LINES_TO_JUDGE
+        private val vocabulary = RecapVocabulary()
+        private val earlier =
+            if (isWorthIt) earlierEpisodes.filter { it.lines.isNotEmpty() }.map { RecapWordStream(it, vocabulary) } else emptyList()
+        private val stream = RecapWordStream(current, vocabulary)
+
+        val opening: RecapSegment? = if (isWorthIt && options.findOpeningRecap) {
             OpeningFinder(lines, stream, vocabulary, earlier).find()?.let { opening(lines, it) }
         } else null
-        val finder = if (options.findPreviews) PreviewFinder(lines, stream, vocabulary) else null
-        val previews = finder?.find().orEmpty().map { preview(lines, it) }
-        // A recap can show a line that is said again in this episode; that part is covered already.
-        val segments = listOfNotNull(opening) + previews.filter { opening == null || it.startMs >= opening.endMs }
-        return Result(segments, lines, finder)
+
+        fun finish(): Result {
+            val finder = if (isWorthIt && options.findPreviews) PreviewFinder(lines, stream, vocabulary) else null
+            val previews = finder?.find().orEmpty().map { preview(lines, it) }
+            // A recap can show a line that is said again in this episode; that part is covered already.
+            val segments = listOfNotNull(opening) + previews.filter { opening == null || it.startMs >= opening.endMs }
+            return Result(segments, lines, finder)
+        }
     }
 
     private fun opening(lines: List<Line>, found: OpeningFinder.Found): RecapSegment {

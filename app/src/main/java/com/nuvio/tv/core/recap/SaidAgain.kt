@@ -26,6 +26,7 @@ internal class SaidAgain(
             val stories = Stories(lines, stream)
             var spokenBefore = -1
             var copyOfThat = -1
+            var farEnough = 0
             for (i in lines.indices) {
                 val line = lines[i]
                 if (line.kind != LineKind.SPEECH) {
@@ -36,9 +37,9 @@ internal class SaidAgain(
                     continue
                 }
                 val words = stream.lineWords[i]
-                val match = RecapMatcher.find(words, stream, vocabulary) { p ->
-                    lines[stream.lineOfWord[p]].startMs - line.startMs >= MIN_DISTANCE_MS
-                }
+                while (farEnough < lines.size && lines[farEnough].startMs - line.startMs < MIN_DISTANCE_MS) farEnough++
+                val from = if (farEnough < lines.size) stream.firstWordOfLine[farEnough] else stream.words.size
+                val match = RecapMatcher.find(words, stream, vocabulary, from)
                 val copy = if (match != null) stream.lineOfWord[match.position] else -1
                 val isFound = match != null && match.score >= FOUND_SCORE
                 val goesOn = copyOfThat >= 0 && line.startMs - lines[spokenBefore].endMs < SAME_CLIP_PAUSE_MS &&
@@ -80,34 +81,59 @@ internal class SaidAgain(
 
     /** Tells whether two places are about the same people and things, by the rarer words in them. */
     private class Stories(private val lines: List<Line>, private val stream: RecapWordStream) {
-        /** How telling a word is: high when it comes up in few places. */
-        private val weights: Map<Int, Float>
+        /** How telling each word is: high when it comes up in few places, 0 when it says too little. */
+        private val weights = FloatArray(stream.wordCount)
+
+        // Which words the last comparison saw at either place. Counting on saves clearing them.
+        private val seenHere = IntArray(stream.wordCount)
+        private val seenThere = IntArray(stream.wordCount)
+        private var comparison = 0
 
         init {
-            val places = HashMap<Int, HashSet<Long>>()
-            for (i in lines.indices) for (word in stream.lineWords[i]) places.getOrPut(word) { HashSet() }.add(lines[i].startMs / PLACE_MS)
+            // The lines come in the order they are said, so a word's last place tells a new one.
+            val lastPlace = LongArray(stream.wordCount) { -1L }
+            val places = IntArray(stream.wordCount)
+            for (i in lines.indices) {
+                val place = lines[i].startMs / PLACE_MS
+                for (word in stream.lineWords[i]) if (lastPlace[word] != place) {
+                    lastPlace[word] = place
+                    places[word]++
+                }
+            }
             val count = ((lines.lastOrNull()?.endMs ?: 0L) / PLACE_MS + 1).toFloat()
-            weights = places.mapValues { (_, at) -> ln(count / at.size).let { it * it } }.filterValues { it > MIN_WEIGHT }
+            for (word in weights.indices) if (places[word] > 0) {
+                weights[word] = ln(count / places[word]).let { it * it }.takeIf { it > MIN_WEIGHT } ?: 0f
+            }
         }
 
         /** Compares the talk right before line [i] with the talk around [copy], leaving out the copy itself. */
         fun likeness(i: Int, copy: Int): Float {
-            val here = words { lines[it].startMs in lines[i].startMs - BEFORE_MS until lines[i].startMs }
-            val there = words { abs(lines[it].startMs - lines[copy].startMs) in COPY_MS..AROUND_MS }
-            val shared = here.filter { it in there }.sumOf { weights.getValue(it).toDouble() }
-            return (shared / sqrt(max(1f, sumOf(here)) * max(1f, sumOf(there)))).toFloat()
-        }
-
-        private fun words(isIn: (line: Int) -> Boolean): Set<Int> {
-            val out = HashSet<Int>()
-            for (i in lines.indices) if (isIn(i)) for (word in stream.lineWords[i]) if (word in weights) out.add(word)
-            return out
-        }
-
-        private fun sumOf(words: Set<Int>): Float {
-            var sum = 0f
-            for (word in words) sum += weights.getValue(word)
-            return sum
+            comparison++
+            var here = 0f
+            for (k in i - 1 downTo 0) {
+                val beforeMs = lines[i].startMs - lines[k].startMs
+                if (beforeMs > BEFORE_MS) break
+                if (beforeMs > 0L) for (word in stream.lineWords[k]) if (weights[word] > 0f && seenHere[word] != comparison) {
+                    seenHere[word] = comparison
+                    here += weights[word]
+                }
+            }
+            var there = 0f
+            var shared = 0f
+            fun compare(k: Int): Boolean {
+                val apartMs = abs(lines[k].startMs - lines[copy].startMs)
+                if (apartMs >= COPY_MS && apartMs <= AROUND_MS) {
+                    for (word in stream.lineWords[k]) if (weights[word] > 0f && seenThere[word] != comparison) {
+                        seenThere[word] = comparison
+                        there += weights[word]
+                        if (seenHere[word] == comparison) shared += weights[word]
+                    }
+                }
+                return apartMs <= AROUND_MS
+            }
+            for (k in copy - 1 downTo 0) if (!compare(k)) break
+            for (k in copy + 1 until lines.size) if (!compare(k)) break
+            return shared / sqrt(max(1f, here) * max(1f, there))
         }
 
         private companion object {

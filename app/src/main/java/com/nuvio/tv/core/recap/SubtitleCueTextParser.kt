@@ -25,7 +25,7 @@ object SubtitleCueTextParser {
         val lines = text.split('\n')
         var i = 0
         while (i < lines.size) {
-            val match = TIMING.find(lines[i])
+            val match = timing(lines[i])
             if (match == null) {
                 i++
                 continue
@@ -37,7 +37,7 @@ object SubtitleCueTextParser {
             val body = StringBuilder()
             while (i < lines.size && lines[i].isNotBlank()) {
                 // A timing line right after text means the blank separator is missing.
-                if (TIMING.containsMatchIn(lines[i])) break
+                if (timing(lines[i]) != null) break
                 if (body.isNotEmpty()) body.append('\n')
                 body.append(lines[i])
                 i++
@@ -46,6 +46,9 @@ object SubtitleCueTextParser {
         }
         return out
     }
+
+    /** Searching for the pattern takes long, and most lines of a file are no timing lines. */
+    private fun timing(line: String): MatchResult? = if (line.contains("-->")) TIMING.find(line) else null
 
     private fun parseAss(text: String): List<RecapCue> {
         val out = ArrayList<RecapCue>()

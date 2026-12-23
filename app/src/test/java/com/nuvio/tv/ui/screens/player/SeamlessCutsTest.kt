@@ -88,9 +88,9 @@ class SeamlessCutsTest {
     fun `a viewer who goes into the part sees it`() {
         val player = Player(SeamlessCut(startUs = 4_000_000, endUs = 8_000_000))
         player.loadUntil(14_000_000)
-        player.period.seekToUs(5_000_000)
+        player.jumpTo(5_000_000)
 
-        assertEquals(4_000_000L, player.readPictures().first())
+        assertEquals(5_000_000L, player.readPictures().first())
         assertEquals(5_024_000L, player.readSound().first())
         assertTrue(player.cuts.made.isEmpty())
     }
@@ -102,7 +102,7 @@ class SeamlessCutsTest {
         player.readPictures()
         player.readSound()
 
-        player.period.seekToUs(3_000_000)
+        player.jumpTo(3_000_000)
         assertTrue(player.cuts.made.isEmpty())
         assertEquals(listOf(3_960_000L, 8_000_000L), player.readPictures().around(4_000_000))
         assertEquals(listOf(3_968_000L, 8_000_000L), player.readSound().around(4_000_000))
@@ -133,11 +133,23 @@ class SeamlessCutsTest {
     }
 
     @Test
+    fun `has only those of them decoded that others need`() {
+        val player = Player(SeamlessCut(startUs = 4_000_000, endUs = 7_520_000))
+        player.loadUntil(14_000_000)
+        player.readPictures()
+        assertEquals(player.onlyDecoded.filterIndexed { index, _ -> index % 2 == 1 }, player.notNeeded)
+
+        // The same goes for a jump, from the key picture before it on.
+        player.jumpTo(9_000_000)
+        assertEquals(9_000_000L, player.readPictures().first { it >= 9_000_000 })
+        assertEquals((8_040_000L until 9_000_000L step 80_000L).toList(), player.notNeeded)
+    }
+
+    @Test
     fun `decodes them after a jump too`() {
         val player = Player(SeamlessCut(startUs = 8_000_000, endUs = 11_000_000))
         player.loadUntil(20_000_000)
-        player.period.seekToUs(6_000_000)
-        player.startedAtUs = 6_000_000
+        player.jumpTo(6_000_000)
 
         assertEquals(listOf(7_960_000L, 11_000_000L), player.readPictures().around(8_000_000))
         assertEquals((10_000_000L until 11_000_000L step 40_000L).toList(), player.onlyDecoded)
@@ -183,8 +195,33 @@ class SeamlessCutsTest {
     }
 
     @Test
+    fun `tells the decoder of a joint where HEVC pictures lean on both sides of a key picture`() {
+        val player = Player(SeamlessCut(startUs = 4_000_000, endUs = 9_000_000), kind = Kind.HEVC_OPEN)
+        player.loadUntil(14_000_000)
+
+        assertEquals(listOf(3_960_000L, 9_000_000L), player.readPictures().around(4_000_000))
+        assertEquals(1, player.cuts.made.size)
+        val heads = listOf(0L, 2_000_000L, 8_000_000L, 10_000_000L, 12_000_000L).map { player.headOf[it] }
+        assertEquals(listOf(0x2A, 0x2A, 0x20, 0x2A, 0x2A), heads)
+    }
+
+    @Test
+    fun `marks every piece of a key picture and nothing else`() {
+        fun picture(vararg bytes: Int) = ByteBuffer.allocateDirect(64).apply { bytes.forEach { put(it.toByte()) } }
+        val headers = intArrayOf(0, 0, 0, 1, 0x40, 0x01, 0, 0, 1, 0x42, 0x01, 0x2A, 1, 0x2A, 0, 0, 2, 0x2A)
+        val picture = picture(*headers, 0, 0, 0, 1, 0x2A, 0x01, 0xAF, 0, 0, 1, 0x2A, 0x01, 0, 0, 1)
+        CleanStart.mark(MimeTypes.VIDEO_H265, picture)
+        val marked = picture(*headers, 0, 0, 0, 1, 0x20, 0x01, 0xAF, 0, 0, 1, 0x20, 0x01, 0, 0, 1)
+        assertEquals(marked.flip(), picture.flip())
+
+        val other = picture(0, 0, 0, 1, 0x2A, 0x01)
+        CleanStart.mark(MimeTypes.VIDEO_H264, other)
+        assertEquals(picture(0, 0, 0, 1, 0x2A, 0x01).flip(), other.flip())
+    }
+
+    @Test
     fun `does nothing in a video whose key pictures lean on others`() {
-        val player = Player(SeamlessCut(startUs = 4_000_000, endUs = 8_000_000), sliceType = 1)
+        val player = Player(SeamlessCut(startUs = 4_000_000, endUs = 8_000_000), kind = Kind.AVC_OPEN)
         player.loadUntil(14_000_000)
 
         assertEquals(listOf(3_960_000L, 4_000_000L), player.readPictures().around(4_000_000))
@@ -195,12 +232,14 @@ class SeamlessCutsTest {
     fun `tells clean starts from other key pictures`() {
         fun picture(vararg bytes: Int) = ByteBuffer.allocate(64).apply { bytes.forEach { put(it.toByte()) } }
         val h264Headers = intArrayOf(0, 0, 0, 1, 0x09, 0xF0, 0, 0, 0, 1, 0x67, 0x64, 0, 0, 0, 1, 0x68, 0xEB, 0, 0, 0, 1, 0x06, 0x05)
-        assertTrue(CleanStart.isCleanStart(MimeTypes.VIDEO_H264, picture(*h264Headers, 0, 0, 0, 1, 0x65, 0x88)))
-        assertFalse(CleanStart.isCleanStart(MimeTypes.VIDEO_H264, picture(*h264Headers, 0, 0, 1, 0x41, 0x9A)))
+        assertTrue(CleanStart.isPossible(MimeTypes.VIDEO_H264, picture(*h264Headers, 0, 0, 0, 1, 0x65, 0x88)))
+        assertFalse(CleanStart.isPossible(MimeTypes.VIDEO_H264, picture(*h264Headers, 0, 0, 1, 0x41, 0x9A)))
         val h265Headers = intArrayOf(0, 0, 0, 1, 0x40, 0x01, 0, 0, 0, 1, 0x42, 0x01, 0, 0, 0, 1, 0x44, 0x01)
-        assertTrue(CleanStart.isCleanStart(MimeTypes.VIDEO_H265, picture(*h265Headers, 0, 0, 0, 1, 0x26, 0x01, 0xAF)))
-        assertFalse(CleanStart.isCleanStart(MimeTypes.VIDEO_H265, picture(*h265Headers, 0, 0, 0, 1, 0x2A, 0x01, 0xAF)))
-        assertTrue(CleanStart.isCleanStart(MimeTypes.VIDEO_VP9, picture(0x82, 0x49, 0x83)))
+        assertTrue(CleanStart.isPossible(MimeTypes.VIDEO_H265, picture(*h265Headers, 0, 0, 0, 1, 0x26, 0x01, 0xAF)))
+        assertTrue(CleanStart.isPossible(MimeTypes.VIDEO_H265, picture(*h265Headers, 0, 0, 0, 1, 0x2A, 0x01, 0xAF)))
+        assertFalse(CleanStart.isPossible(MimeTypes.VIDEO_H265, picture(*h265Headers, 0, 0, 0, 1, 0x02, 0x01, 0xAF)))
+        assertFalse(CleanStart.isPossible(MimeTypes.VIDEO_DOLBY_VISION, picture(*h265Headers, 0, 0, 0, 1, 0x2A, 0x01, 0xAF)))
+        assertTrue(CleanStart.isPossible(MimeTypes.VIDEO_VP9, picture(0x82, 0x49, 0x83)))
     }
 
     @Test
@@ -220,23 +259,37 @@ class SeamlessCutsTest {
         return subList(at, at + 2)
     }
 
+    /** The first bytes of a video's pictures: of key ones, of others, and of those that no other one needs. */
+    private enum class Kind(val mimeType: String, val key: Int, val needed: Int, val notNeeded: Int) {
+        AVC(MimeTypes.VIDEO_H264, 0x65, 0x41, 0x01),
+
+        /** Pictures shown before a key picture can need ones from after it, and the other way round. */
+        AVC_OPEN(MimeTypes.VIDEO_H264, 0x41, 0x41, 0x01),
+        HEVC_OPEN(MimeTypes.VIDEO_H265, 0x2A, 0x02, 0x00),
+    }
+
     /** Reads the way the player's renderers do. */
     private class Player(
         vararg planned: SeamlessCut,
         withSound: Boolean = true,
         picturesOutOfOrder: Boolean = false,
-        sliceType: Int = 5,
+        kind: Kind = Kind.AVC,
     ) {
         val notes = mutableListOf<String>()
         val cuts = SeamlessCuts { notes += it }
-        val source = LoadedVideo(picturesOutOfOrder, sliceType)
+        val source = LoadedVideo(picturesOutOfOrder, kind)
         val period = CuttingMediaPeriod(source, cuts)
         var formatsRead = 0
         var sawEnd = false
 
         /** Where playback last started. The player does not show what comes before that. */
         var startedAtUs = 0L
+            private set
         val onlyDecoded = mutableListOf<Long>()
+
+        /** The ones among those that it does not even decode. */
+        val notNeeded = mutableListOf<Long>()
+        val headOf = mutableMapOf<Long, Int>()
         private val streams = arrayOfNulls<SampleStream>(2)
 
         init {
@@ -246,13 +299,21 @@ class SeamlessCutsTest {
                 override fun onContinueLoadingRequested(source: MediaPeriod) = Unit
             }, 0L)
             val selections = arrayOf<ExoTrackSelection?>(
-                FixedTrackSelection(TrackGroup(PICTURES), 0),
+                FixedTrackSelection(TrackGroup(PICTURES.buildUpon().setSampleMimeType(kind.mimeType).build()), 0),
                 if (withSound) FixedTrackSelection(TrackGroup(SOUND), 0) else null,
             )
             period.selectTracks(selections, BooleanArray(2), streams, BooleanArray(2), 0L)
         }
 
         fun loadUntil(timeUs: Long) = source.loadUntil(timeUs)
+
+        fun jumpTo(timeUs: Long) {
+            period.seekToUs(timeUs)
+            startedAtUs = timeUs
+            onlyDecoded.clear()
+            notNeeded.clear()
+        }
+
         fun changePictureFormat() = source.changePictureFormat()
         fun readPictures(untilUs: Long = Long.MAX_VALUE): List<Long> = read(streams[0]!!, untilUs)
         fun readSound(untilUs: Long = Long.MAX_VALUE): List<Long> = read(streams[1]!!, untilUs)
@@ -273,10 +334,13 @@ class SeamlessCutsTest {
                         }
                         // What has been read is the sample itself and not one of those left out.
                         val storedUs = buffer.data!!.getInt(0) * 1_000L
-                        if (stream === streams[0] && storedUs >= startedAtUs && buffer.timeUs < startedAtUs) {
+                        if (stream === streams[0]) headOf[storedUs] = buffer.data!!.get(8).toInt()
+                        if (stream === streams[0] && buffer.timeUs < startedAtUs) {
                             onlyDecoded += storedUs
+                            if (buffer.notDependedOn()) notNeeded += storedUs
                             continue
                         }
+                        assertFalse("shown, so decoded", buffer.notDependedOn())
                         assertEquals(storedUs, buffer.timeUs)
                         times += buffer.timeUs
                         if (buffer.timeUs >= untilUs) return times
@@ -286,7 +350,7 @@ class SeamlessCutsTest {
         }
     }
 
-    private class Sample(val timeUs: Long, val isKey: Boolean, val format: Format)
+    private class Sample(val timeUs: Long, val isKey: Boolean, val head: Int, val format: Format)
 
     /** The samples of one track, read as media3's own SampleQueue has them read. */
     private class LoadedTrack(
@@ -295,7 +359,7 @@ class SeamlessCutsTest {
         private val keyEveryUs: Long,
         /** Puts the two pictures before a key picture behind it, as some videos do. */
         private val outOfOrder: Boolean = false,
-        private val sliceType: Int = 0,
+        private val kind: Kind = Kind.AVC,
     ) {
         private val samples = mutableListOf<Sample>()
         private var next = 0
@@ -305,7 +369,9 @@ class SeamlessCutsTest {
 
         fun loadUntil(timeUs: Long) {
             while (loadedUs < timeUs) {
-                val sample = Sample(loadedUs, isKey = loadedUs % keyEveryUs == 0L, format)
+                val isKey = loadedUs % keyEveryUs == 0L
+                val head = if (isKey) kind.key else if (loadedUs / stepUs % 2 == 0L) kind.needed else kind.notNeeded
+                val sample = Sample(loadedUs, isKey, head, format)
                 val at = if (outOfOrder && sample.isKey) maxOf(samples.size - 2, 0) else samples.size
                 samples.add(at, sample)
                 loadedUs += stepUs
@@ -331,7 +397,7 @@ class SeamlessCutsTest {
             buffer.timeUs = sample.timeUs
             if (flags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
                 buffer.ensureSpaceForWrite(12)
-                buffer.data!!.putInt((sample.timeUs / 1_000).toInt()).putInt(1).put(sliceType.toByte()).put(0)
+                buffer.data!!.putInt((sample.timeUs / 1_000).toInt()).putInt(1).put(sample.head.toByte()).put(1)
             }
             if (flags and SampleStream.FLAG_PEEK == 0) next++
             return C.RESULT_BUFFER_READ
@@ -350,8 +416,8 @@ class SeamlessCutsTest {
     }
 
     /** 25 pictures a second with a key picture every 2 s, and pieces of sound of 32 ms. */
-    private class LoadedVideo(picturesOutOfOrder: Boolean, sliceType: Int) : MediaPeriod {
-        private val pictures = LoadedTrack(PICTURES, stepUs = 40_000L, keyEveryUs = 2_000_000L, picturesOutOfOrder, sliceType)
+    private class LoadedVideo(picturesOutOfOrder: Boolean, kind: Kind) : MediaPeriod {
+        private val pictures = LoadedTrack(PICTURES, stepUs = 40_000L, keyEveryUs = 2_000_000L, picturesOutOfOrder, kind)
         private val sound = LoadedTrack(SOUND, stepUs = 32_000L, keyEveryUs = 32_000L)
         var finished = false
 

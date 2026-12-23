@@ -276,6 +276,34 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `the recap is told first, compared with an earlier episode`() = runBlocking {
+        val script = RecapTestScript(33)
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
+        val lines = RecapTestEpisode().apply {
+            say("Previously on the show", pauseAfterMs = 700)
+            montage(before.filterIndexed { index, _ -> index % 12 == 5 }.take(20).map { it.text })
+            silence(9_000)
+            sayAll(script.sentences(400), pauseAfterMs = 1_500)
+        }.cues
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, episode ->
+            when (episode) {
+                5 -> lines
+                4 -> before.also { delay(300) }
+                else -> null
+            }
+        }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, source(RecapTestVideo.build(lines)))) { updates.add(it) }
+
+        assertFalse("the previews are still searched for", updates.first().complete)
+        assertEquals(1, updates.first().earlierEpisodes)
+        assertEquals(RecapSegmentKind.RECAP, updates.first().segments.single().kind)
+        assertTrue(updates.last().complete)
+        assertEquals(updates.first().segments.single(), updates.last().segments.first())
+    }
+
+    @Test
     fun `a download that does not fit the video's own subtitle timing is not used`() = runBlocking {
         val store = RecapSubtitleStore(folder.newFolder("store"))
         val script = RecapTestScript(12)

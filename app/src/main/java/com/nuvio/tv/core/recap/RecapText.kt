@@ -17,8 +17,10 @@ internal object RecapText {
         RegexOption.MULTILINE,
     )
     private val COMBINING_MARKS = Regex("\\p{M}+")
-    private val APOSTROPHES = Regex("['\u2019\u2018`]")
-    private val NOT_WORD = Regex("[^a-z0-9]+")
+
+    /** No character before this one is made of a letter and a mark. */
+    private const val FIRST_WITH_MARKS = '\u00C0'
+    private const val APOSTROPHES = "'\u2019\u2018`"
     private const val CLOSING_QUOTES = "\"'\u201D\u2019\u266A\u266B"
 
     /** A time that ended up in the text by a mistake in the file. */
@@ -30,6 +32,7 @@ internal object RecapText {
      * a pilcrow, the unknown-character sign, or the note's bytes read in the wrong alphabet.
      */
     private const val LOST_NOTE = "\\?{2,}|#+|\u00B6+|\uFFFD+|\u00E2\u2122[\u00AA\u00AB]"
+    private const val SIGNS_OF_LYRICS = "?#*\u00B6\uFFFD\u2122"
     private val LYRICS = Regex(
         "^[\\s\\-]*(?:$LOST_NOTE)\\s|\\s(?:$LOST_NOTE)\\s*$|^[\\s\\-]*\\*\\s.*\\s\\*\\s*$",
         RegexOption.MULTILINE,
@@ -109,7 +112,7 @@ internal object RecapText {
 
     /** A subtitle that stops in the middle of a sentence, which goes on in the next one. */
     fun isUnfinished(raw: String): Boolean {
-        val end = MARKUP.replace(raw, "").trimEnd { it.isWhitespace() || it in CLOSING_QUOTES }.lastOrNull() ?: return false
+        val end = withoutMarkup(raw).trimEnd { it.isWhitespace() || it in CLOSING_QUOTES }.lastOrNull() ?: return false
         return end.isLetterOrDigit() || end == ','
     }
 
@@ -126,22 +129,48 @@ internal object RecapText {
         return out
     }
 
+    /**
+     * Searching for a pattern takes a TV long, and an episode has more than a thousand lines, so
+     * each one is only searched for where the characters it cannot do without are there.
+     */
     fun tokens(raw: String): List<String> {
         if (raw.isEmpty()) return emptyList()
         if (raw.indexOfAny(MUSIC) >= 0) return emptyList()
-        var text = raw.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
-        text = MARKUP.replace(text, "")
+        var text = raw
+        if ('\\' in text) text = text.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ")
+        text = withoutMarkup(text)
         // Song words repeat by design; they must never be taken for a scene shown twice.
-        if (LYRICS.containsMatchIn(text)) return emptyList()
-        text = STRAY_TIME.replace(text, " ")
-        text = BRACKETED.replace(text, " ")
-        text = STRAY_CLOSING_BRACKET.replace(text, " ")
-        text = STRAY_OPENING_BRACKET.replace(text, " ")
-        text = SPEAKER_LABEL.replace(text) { match -> match.groupValues[1] }
-        text = Normalizer.normalize(text, Normalizer.Form.NFD)
-        text = COMBINING_MARKS.replace(text, "")
-        text = APOSTROPHES.replace(text.lowercase(), "")
-        return NOT_WORD.split(text).filter { it.isNotEmpty() }
+        if (text.any { it in SIGNS_OF_LYRICS } && LYRICS.containsMatchIn(text)) return emptyList()
+        if (':' in text) text = STRAY_TIME.replace(text, " ")
+        if ('[' in text || '(' in text) text = BRACKETED.replace(text, " ")
+        if (']' in text) text = STRAY_CLOSING_BRACKET.replace(text, " ")
+        if ('[' in text) text = STRAY_OPENING_BRACKET.replace(text, " ")
+        if (':' in text) text = SPEAKER_LABEL.replace(text) { match -> match.groupValues[1] }
+        if (text.any { it >= FIRST_WITH_MARKS }) {
+            text = COMBINING_MARKS.replace(Normalizer.normalize(text, Normalizer.Form.NFD), "")
+        }
+        return plainWords(text.lowercase())
+    }
+
+    private fun withoutMarkup(text: String): String =
+        if ('<' in text || '{' in text) MARKUP.replace(text, "") else text
+
+    /** Anything but the letters a to z and digits divides words, except for an apostrophe. */
+    private fun plainWords(text: String): List<String> {
+        val out = ArrayList<String>()
+        val word = StringBuilder()
+        for (char in text) {
+            when {
+                char in 'a'..'z' || char in '0'..'9' -> word.append(char)
+                char in APOSTROPHES || word.isEmpty() -> Unit
+                else -> {
+                    out.add(word.toString())
+                    word.setLength(0)
+                }
+            }
+        }
+        if (word.isNotEmpty()) out.add(word.toString())
+        return out
     }
 
     fun isBoilerplate(normalized: String): Boolean =

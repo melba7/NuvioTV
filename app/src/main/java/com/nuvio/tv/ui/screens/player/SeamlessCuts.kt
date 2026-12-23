@@ -18,6 +18,8 @@ import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
+import com.nuvio.tv.core.recap.PictureUse
+import java.nio.ByteBuffer
 
 /**
  * A part of the video to leave out: whatever is shown from [startUs] up to [endUs]. It has to have a
@@ -35,7 +37,8 @@ internal data class SeamlessCut(val startUs: Long, val endUs: Long)
  * of the sound it is given, at the moment the sound after the gap is heard.
  *
  * The first picture after a part can hardly ever be decoded by itself. The ones it needs, from the
- * key picture before it on, are decoded as well, but never shown.
+ * key picture before it on, are decoded as well, but never shown. The same goes for a jump, and in
+ * both cases those that no other picture needs are left out, as that takes half as long.
  *
  * [planned] is set from the main thread. The rest happens on the playback thread.
  */
@@ -133,7 +136,7 @@ internal class CuttingMediaPeriod(
     private var refused: SeamlessCut? = null
     private var streams = emptyList<CuttingSampleStream>()
 
-    /** False once a key picture has gone by that a decoder cannot go on at, see [CleanStart]. */
+    /** False once a key picture has gone by that a decoder cannot be made to go on at, see [CleanStart]. */
     private var hasCleanStarts = true
 
     override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) {
@@ -277,10 +280,21 @@ internal class CuttingMediaPeriod(
         private var leftOut: SeamlessCut? = null
         private var needsKeyPicture = false
 
+        /** The next picture is the first one that the decoder is given after a cut. */
+        private var isJoint = false
+        private val pictureUse = when (mimeType) {
+            MimeTypes.VIDEO_H264 -> PictureUse(isHevc = false)
+            MimeTypes.VIDEO_H265 -> PictureUse(isHevc = true)
+            else -> null
+        }
+        private val head = ByteArray(HEAD_BYTES)
+        private var picturesSeen = 0
+
         fun startOver() {
             furthestUs = Long.MIN_VALUE
             leftOut = null
             needsKeyPicture = false
+            isJoint = false
         }
 
         override fun isReady(): Boolean = child.isReady()
@@ -298,14 +312,31 @@ internal class CuttingMediaPeriod(
             val result = child.readData(formatHolder, buffer, readFlags)
             if (result == C.RESULT_BUFFER_READ && !buffer.isEndOfStream && readFlags and SampleStream.FLAG_PEEK == 0) {
                 furthestUs = maxOf(furthestUs, buffer.timeUs)
-                if (isVideo) {
-                    if (hasCleanStarts && buffer.isKeyFrame && readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0) {
-                        hasCleanStarts = buffer.data?.let { CleanStart.isCleanStart(mimeType, it) } ?: true
-                    }
-                    leftOut?.let { if (buffer.timeUs < it.endUs) buffer.timeUs = timeNotShown(buffer.timeUs, it) }
-                }
+                if (isVideo) onPicture(buffer, buffer.data.takeIf { readFlags and SampleStream.FLAG_OMIT_SAMPLE_DATA == 0 })
             }
             return result
+        }
+
+        /** Has a look at a picture that the player has read into [buffer], before it is decoded. */
+        private fun onPicture(buffer: DecoderInputBuffer, picture: ByteBuffer?) {
+            val cut = leftOut?.takeIf { buffer.timeUs < it.endUs }
+            if (picture != null) {
+                if (buffer.isKeyFrame && hasCleanStarts) hasCleanStarts = CleanStart.isPossible(mimeType, picture)
+                if (isJoint) CleanStart.mark(mimeType, picture)
+                isJoint = false
+                val isShown = cut == null && buffer.timeUs >= startedAtUs
+                // The player does not decode it when it is not shown either.
+                if (!isNeededByOthers(picture) && !isShown) buffer.addFlag(C.BUFFER_FLAG_NOT_DEPENDED_ON)
+            }
+            if (cut != null) buffer.timeUs = timeNotShown(buffer.timeUs, cut)
+        }
+
+        private fun isNeededByOthers(picture: ByteBuffer): Boolean {
+            val use = pictureUse ?: return true
+            val length = minOf(picture.position(), HEAD_BYTES)
+            picture.duplicate().apply { position(0) }.get(head, 0, length)
+            picturesSeen++
+            return use.isNeededByOthers(head, 0, length) || picturesSeen <= ENOUGH_TO_TELL
         }
 
         /**
@@ -331,6 +362,7 @@ internal class CuttingMediaPeriod(
                 if (!needsKeyPicture) return null
                 if (buffer.isKeyFrame) {
                     needsKeyPicture = false
+                    isJoint = true
                     return null
                 }
                 // It needs a picture that has been left out.
@@ -350,6 +382,12 @@ internal class CuttingMediaPeriod(
 
     private companion object {
         const val NOT_SHOWN_US = 1_000_000L
+
+        /** What a picture is for is told at its beginning, behind the notes and settings that can come first. */
+        const val HEAD_BYTES = 4 * 1024
+
+        /** Some videos have pictures in several layers. After this many each of them has shown up. */
+        const val ENOUGH_TO_TELL = 16
 
         /** With less than this loaded after the part, playback would stop there to load more. */
         const val LOADED_AFTER_US = 2_500_000L

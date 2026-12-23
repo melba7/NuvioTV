@@ -91,18 +91,18 @@ object SubtitleTimingTransfer {
 
     private fun bestShift(starts: LongArray, from: Int, to: Int, reference: LongArray): Shift? {
         // Every pairing of a file line with a nearby track line votes for the shift between them.
-        val votes = HashMap<Long, Int>()
+        val votes = IntArray((2 * MAX_SHIFT_MS / BIN_MS).toInt() + 2)
         for (i in from until to) {
-            val at = starts[i]
-            var k = lowerBound(reference, at - MAX_SHIFT_MS)
-            while (k < reference.size && reference[k] <= at + MAX_SHIFT_MS) {
-                val bin = Math.floorDiv(reference[k] - at, BIN_MS)
-                votes[bin] = (votes[bin] ?: 0) + 1
+            val earliest = starts[i] - MAX_SHIFT_MS
+            var k = lowerBound(reference, earliest)
+            while (k < reference.size && reference[k] <= starts[i] + MAX_SHIFT_MS) {
+                votes[((reference[k] - earliest) / BIN_MS).toInt()]++
                 k++
             }
         }
-        val peak = votes.maxByOrNull { it.value + (votes[it.key + 1] ?: 0) } ?: return null
-        val rough = peak.key * BIN_MS + BIN_MS
+        val peak = (0 until votes.size - 1).maxBy { if (votes[it] > 0) votes[it] + votes[it + 1] else 0 }
+        if (votes[peak] == 0) return null
+        val rough = (peak + 1) * BIN_MS - MAX_SHIFT_MS
         // Refine to the median difference of the lines that fit.
         val differences = ArrayList<Long>()
         for (i in from until to) {
