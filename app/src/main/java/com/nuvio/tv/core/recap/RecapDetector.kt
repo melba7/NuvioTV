@@ -73,7 +73,7 @@ object RecapDetector {
         }
     }
 
-    private fun opening(lines: List<Line>, found: OpeningFinder.Found): RecapSegment {
+    internal fun opening(lines: List<Line>, found: OpeningFinder.Found): RecapSegment {
         val talk = talkAround(lines, found.first, found.last)
         val startMs = if (talk.firstWordMs < SNAP_TO_START_MS) 0L else talk.firstWordMs
         return RecapSegment(

@@ -19,7 +19,7 @@ internal class RecapVocabulary {
         val out = IntArray(words.size)
         for (i in words.indices) {
             val id = ids.getOrPut(words[i]) { ids.size }
-            if (id >= counts.size) counts = counts.copyOf(counts.size * 2)
+            if (id >= counts.size) counts = counts.copyOf(max(counts.size * 2, id + 1))
             counts[id]++
             total++
             out[i] = id
@@ -28,9 +28,13 @@ internal class RecapVocabulary {
         return out
     }
 
+    /** Like [encode] for words that are only looked for: they do not count, so the weights stay as they are. */
+    fun encodeUncounted(words: List<String>): IntArray = IntArray(words.size) { i -> ids.getOrPut(words[i]) { ids.size } }
+
     fun weight(id: Int): Float {
         val table = weights ?: buildWeights().also { weights = it }
-        return table[id]
+        // A word that is in none of the episodes tells the most.
+        return if (id < table.size) table[id] else 1f
     }
 
     private fun buildWeights(): FloatArray {
@@ -38,7 +42,7 @@ internal class RecapVocabulary {
         val table = FloatArray(size)
         val scale = ln(max(total, 200).toDouble() / RARE_COUNT)
         for (id in 0 until size) {
-            val count = max(counts[id], 1)
+            val count = max(counts.getOrElse(id) { 0 }, 1)
             val rarity = ln(max(total, 200).toDouble() / count) / scale
             val clamped = min(1.0, max(0.0, rarity))
             table[id] = max(MIN_WEIGHT, (clamped * clamped).toFloat())

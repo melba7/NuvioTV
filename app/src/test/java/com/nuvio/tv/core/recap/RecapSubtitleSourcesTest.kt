@@ -97,6 +97,31 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `lines are read in the order asked for and come back in that of the track`() = runBlocking {
+        val cues = longEpisode().take(40)
+        val reader = MatroskaSubtitleTextReader(source(RecapTestVideo.build(cues)))
+        assertTrue(reader.open())
+        val asked = ArrayList<Int>()
+        val told = ArrayList<Int>()
+        val order = object : MatroskaSubtitleTextReader.Order {
+            // Every third line first, then whatever is left.
+            override fun next(isLeft: (Int) -> Boolean): Int? = (0 until 40 step 3).firstOrNull(isLeft)?.also { asked.add(it) }
+
+            override fun onRead(index: Int, line: RecapCue?) {
+                assertEquals(cues[index].text, line?.text)
+                told.add(index)
+            }
+        }
+
+        val lines = reader.readLines(reader.tracks[0], 0L, Long.MAX_VALUE, parallel = 4, order = order)
+
+        assertEquals(cues.map { it.text }, lines.map { it.text })
+        assertEquals((0 until 40 step 3).toList(), asked)
+        assertEquals((0 until 40).toList(), told.sorted())
+        assertEquals(cues.map { it.startMs }, reader.timesOfLines(reader.tracks[0], 0L, Long.MAX_VALUE).map { it.first })
+    }
+
+    @Test
     fun `a file that is not Matroska is refused`() = runBlocking {
         assertFalse(MatroskaSubtitleTextReader(source(ByteArray(4096) { 7 })).open())
         assertFalse(MatroskaSubtitleTextReader(source(ByteArray(0))).open())
@@ -301,6 +326,44 @@ class RecapSubtitleSourcesTest {
         assertEquals(RecapSegmentKind.RECAP, updates.first().segments.single().kind)
         assertTrue(updates.last().complete)
         assertEquals(updates.first().segments.single(), updates.last().segments.first())
+    }
+
+    @Test
+    fun `a slow server only has to tell a few lines before the recap is known`() = runBlocking {
+        val script = RecapTestScript(34)
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }
+        val lines = RecapTestEpisode().apply {
+            say("Previously on the show", pauseAfterMs = 700)
+            montage(before.cues.filterIndexed { index, _ -> index % 6 == 5 }.take(45).map { it.text })
+            silence(14_000)
+            sayAll(script.sentences(400), pauseAfterMs = 1_500)
+        }.cues
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        store.save("tt0000001", 1, 4, before.text())
+        val bytes = RecapTestVideo.build(lines)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val video = ByteRangeSource { start, length ->
+            // The first reads are those of the index.
+            if (reads.incrementAndGet() > 3) delay(150)
+            if (start >= bytes.size) null else bytes.copyOfRange(start.toInt(), minOf(bytes.size.toLong(), start + length).toInt())
+        }
+        val engine = RecapSkipEngine(store) { _, _, _ -> null }
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        var readsUntilKnown = 0
+
+        engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, video)) {
+            if (updates.isEmpty()) readsUntilKnown = reads.get()
+            updates.add(it)
+        }
+
+        val firstLines = lines.count { it.startMs < 4 * 60_000L }
+        println("READS $readsUntilKnown of $firstLines")
+        assertTrue("$readsUntilKnown reads for $firstLines lines", readsUntilKnown * 2 < firstLines)
+        assertEquals(RecapSegmentKind.RECAP, updates.first().segments.single().kind)
+        assertEquals(1, updates.first().earlierEpisodes)
+        assertTrue(updates.last().complete)
+        assertEquals(updates.last().segments.first().talk, updates.first().segments.single().talk)
+        assertEquals(updates.last().segments.first().endMs, updates.first().segments.single().endMs)
     }
 
     @Test

@@ -4,11 +4,10 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.util.zip.Inflater
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Reads a stretch of bytes from the video file; returns fewer bytes at the end of the file. */
 fun interface ByteRangeSource {
@@ -37,6 +36,21 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val isText: Boolean get() = codecId in TEXT_CODECS
         /** Start times of every line in the track, known from the index alone. */
         fun startsMs(): LongArray = LongArray(entries.size) { entries[it].timeMs }
+
+        internal fun readableIn(fromMs: Long, untilMs: Long): List<Entry> =
+            entries.filter { it.timeMs in fromMs until untilMs && it.relativePosition >= 0 }
+    }
+
+    /**
+     * Says which lines are read first. They are counted from the first one that is to be read. Asked and
+     * told one thing at a time.
+     */
+    interface Order {
+        /** The number of the line to read next, one that [isLeft], or null when any will do. */
+        fun next(isLeft: (Int) -> Boolean): Int?
+
+        /** Told what line number [index] says, or null when it could not be read. */
+        fun onRead(index: Int, line: RecapCue?)
     }
 
     internal class Entry(val timeMs: Long, val durationMs: Long, val clusterPosition: Long, val relativePosition: Long)
@@ -236,6 +250,18 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     }
 
     /**
+     * When the lines are shown that [readLines] would read, known from the index alone. Without their
+     * length there, each is taken to be as long as most are.
+     */
+    fun timesOfLines(track: Track, fromMs: Long, untilMs: Long): List<LongRange> {
+        val entries = track.readableIn(fromMs, untilMs)
+        return entries.mapIndexed { i, entry ->
+            val nextMs = entries.getOrNull(i + 1)?.timeMs ?: Long.MAX_VALUE
+            entry.timeMs..if (entry.durationMs > 0) entry.timeMs + entry.durationMs else minOf(entry.timeMs + USUAL_LINE_MS, nextMs)
+        }
+    }
+
+    /**
      * Reads the words of the track's lines that start inside [fromMs, untilMs). Lines come back
      * in time order; a line that cannot be read is left out. [beforeEach] can hold a read back.
      */
@@ -244,14 +270,33 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         fromMs: Long,
         untilMs: Long,
         parallel: Int = 3,
+        order: Order? = null,
         beforeEach: suspend () -> Unit = {},
     ): List<RecapCue> {
         if (!track.isText || track.compression == COMPRESSION_UNSUPPORTED) return emptyList()
-        val wanted = track.entries.filter { it.timeMs in fromMs until untilMs && it.relativePosition >= 0 }
-        if (wanted.isEmpty()) return emptyList()
-        val gate = Semaphore(parallel.coerceIn(1, 12))
-        val cues = coroutineScope {
-            wanted.map { entry -> async { gate.withPermit { beforeEach(); readLine(track, entry) } } }.awaitAll()
+        val wanted = track.readableIn(fromMs, untilMs)
+        val cues = arrayOfNulls<RecapCue>(wanted.size)
+        val isLeft = BooleanArray(wanted.size) { true }
+        val lock = Mutex()
+        coroutineScope {
+            repeat(minOf(parallel.coerceIn(1, 12), wanted.size)) {
+                launch {
+                    while (true) {
+                        val index = lock.withLock {
+                            val next = order?.next { isLeft[it] } ?: isLeft.indexOf(true)
+                            if (next >= 0) isLeft[next] = false
+                            next
+                        }
+                        if (index < 0) break
+                        beforeEach()
+                        val cue = readLine(track, wanted[index])
+                        lock.withLock {
+                            cues[index] = cue
+                            order?.onRead(index, cue)
+                        }
+                    }
+                }
+            }
         }
         return cues.filterNotNull()
     }
@@ -557,6 +602,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         private const val MAX_CUES_BYTES = 24 * 1024 * 1024
         private const val CLUSTER_ID_BYTES = 4
         private const val DEFAULT_LINE_MS = 3_000L
+        private const val USUAL_LINE_MS = 2_000L
         private const val MAX_LINE_MS = 15_000L
         private const val MIN_TRACK_LINES = 30
 

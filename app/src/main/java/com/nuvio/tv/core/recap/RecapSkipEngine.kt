@@ -67,6 +67,8 @@ class RecapSkipEngine(
         val options: RecapDetector.Options = RecapDetector.Options(),
         /** Given the video's key pictures once the file's index has been read. */
         val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
+        /** Told when the words of the beginning are being read, so that a recap there is about to be known. */
+        val onReadingBeginning: () -> Unit = {},
         /**
          * Told at once what was found when the episode was played from a file with another name, and
          * how long that video is. It counts for this one as well if it turns out to be as long.
@@ -136,6 +138,8 @@ class RecapSkipEngine(
         var hasTold = false
         // Done once one earlier episode is known, or when none can be had.
         val anyEarlier = CompletableDeferred<Unit>()
+        // Set once it is clear that the words have to be read from the video, beginning with the recap.
+        var quick: QuickOpening? = null
 
         suspend fun tell(update: Update) {
             hasTold = true
@@ -197,6 +201,19 @@ class RecapSkipEngine(
         val startedAt = System.nanoTime()
         fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
 
+        /** Tells of the recap as soon as the lines read so far make clear where it ends. */
+        suspend fun publishOpening(reading: QuickOpening) {
+            if (hasTold || reading.opening == null || isOfAnotherVideo()) return
+            withTimeoutOrNull(EARLIER_PATIENCE_MS) { anyEarlier.await() }
+            lock.withLock {
+                val opening = reading.opening
+                if (hasTold || opening == null) return
+                val text = reading.text
+                request.note("the recap is clear after ${text.lineCount} lines, after ${sinceStartMs()} ms")
+                tell(Update(listOf(opening), TextSource.VIDEO_TRACK, complete = false, earlier.size, text))
+            }
+        }
+
         // The words of an episode that was opened before, and the parts that were found in them.
         val saved = withContext(Dispatchers.IO) { store.load(request.showId, request.season, request.episode) }
             ?.takeIf { it.isCurrentFormat }
@@ -250,9 +267,14 @@ class RecapSkipEngine(
                     if (cues != null && cues.size >= MIN_FILE_LINES) {
                         val text = RecapEpisodeText.from(cues)
                         withContext(Dispatchers.IO) { store.save(request.showId, request.season, episode, text) }
-                        lock.withLock { earlier[key] = text }
+                        val reading = lock.withLock {
+                            earlier[key] = text
+                            quick
+                        }
+                        reading?.compareWith(text)
                         anyEarlier.complete(Unit)
                         fetched++
+                        if (reading != null) publishOpening(reading)
                         publish()
                     }
                 }
@@ -317,6 +339,15 @@ class RecapSkipEngine(
         }
 
         val download = async { quietly { downloads.fetch(request.showId, request.season, request.episode) } }
+        if (reader != null && request.isPlaying && request.positionMs() < MIN_RESUME_MS) {
+            val reading = QuickOpening()
+            val known = lock.withLock {
+                quick = reading
+                earlier.values.toList()
+            }
+            // Getting them ready takes a TV a moment, and the index has to be read first anyway.
+            launch(Dispatchers.Default) { known.forEach(reading::compareWith) }
+        }
         val matroska = opened.await()
         if (matroska && reader != null) {
             request.note("index read after ${sinceStartMs()} ms, ${reader.keyPictures.size} key pictures")
@@ -356,7 +387,21 @@ class RecapSkipEngine(
         val resumeAt = track?.let { resumePosition(request.positionMs(), it) } ?: 0L
         val beginning = if (reader != null && track != null && trackReadable && resumeAt == 0L && request.isPlaying) {
             async {
-                val lines = quietly { reader.readLines(track, 0L, FIRST_STRETCH_MS, PARALLEL_READS) }.orEmpty()
+                request.onReadingBeginning()
+                val reading = lock.withLock { quick }
+                reading?.begin(reader.timesOfLines(track, 0L, FIRST_STRETCH_MS))
+                val order = if (reading == null) null else object : MatroskaSubtitleTextReader.Order by reading {
+                    private var clear: RecapSegment? = null
+
+                    override fun onRead(index: Int, line: RecapCue?) {
+                        if (hasTold) return
+                        reading.onRead(index, line)
+                        val opening = reading.opening
+                        if (opening != null && opening != clear) launch { publishOpening(reading) }
+                        clear = opening
+                    }
+                }
+                val lines = quietly { reader.readLines(track, 0L, FIRST_STRETCH_MS, PARALLEL_READS_OF_BEGINNING, order) }.orEmpty()
                 request.note("read the first ${lines.size} lines after ${sinceStartMs()} ms")
                 val isNews = lines.isNotEmpty() && lock.withLock {
                     (current == null).also { if (it) current = RecapEpisodeText.from(lines) }
@@ -610,6 +655,9 @@ class RecapSkipEngine(
         const val READ_BEFORE_POSITION_MS = 60_000L
         const val MIN_RESUME_MS = 3 * 60_000L
         const val PARALLEL_READS = 8
+
+        /** The viewer looks at the recap, or at the loading screen, until its end is known. */
+        const val PARALLEL_READS_OF_BEGINNING = 10
         const val PARALLEL_READS_AHEAD = 4
         const val FILE_LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L

@@ -113,6 +113,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     shownTrackNumber = { shownSubtitleTrackNumber() },
                     playbackFirst = PlaybackFirst { hasVideoInStore() },
                     onKeyPictures = { parts.keyPictures = it },
+                    onReadingBeginning = { parts.isBeginningRead = true },
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
                     note = { Log.d(RECAP_SKIP_TAG, it) },
                 )
@@ -209,6 +210,10 @@ internal class RecapParts(val showId: String) {
 
     /** True once the words have told whether the episode opens with a recap, or when there are none to tell. */
     var isOpeningKnown = false
+
+    /** True once the words are being read that tell it. */
+    @Volatile
+    var isBeginningRead = false
 
     /** True while playback waits for that, see [startOnceOpeningIsKnown]. */
     var holdsStart = false
@@ -422,12 +427,15 @@ internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) 
     val sinceMs = SystemClock.elapsedRealtime()
     parts.holdsStart = true
     // Has [followParts] look often, so that it jumps as soon as playback begins.
-    parts.coveredUntilMs = sinceMs + LONGEST_HOLD_MS
+    parts.coveredUntilMs = sinceMs + LONGEST_HOLD_ON_SLOW_SERVER_MS
     scope.launch {
+        suspend fun hold(atMostMs: Long) = withTimeoutOrNull(atMostMs) {
+            while (recapParts === parts && !parts.isOpeningKnown) delay(SHORTEST_LOOK_MS)
+        }
         try {
-            withTimeoutOrNull(LONGEST_HOLD_MS) {
-                while (recapParts === parts && !parts.isOpeningKnown) delay(SHORTEST_LOOK_MS)
-            }
+            hold(LONGEST_HOLD_MS)
+            // A slow server takes a moment longer for the few lines that are needed.
+            if (parts.isBeginningRead) hold(LONGEST_HOLD_ON_SLOW_SERVER_MS - LONGEST_HOLD_MS)
         } finally {
             parts.holdsStart = false
         }
@@ -717,6 +725,7 @@ private const val SLOW_OPENING_MS = 8_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L
 private const val LONGEST_HOLD_MS = 3_500L
+private const val LONGEST_HOLD_ON_SLOW_SERVER_MS = 6_000L
 private const val PICTURE_COMES_WITHIN_MS = 1_000L
 
 /** No recap has been seen to go on for longer than this. */
