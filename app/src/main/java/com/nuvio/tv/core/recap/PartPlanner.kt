@@ -97,19 +97,24 @@ internal class PartPlanner(
         return looks.between(untilMs, untilMs + AHEAD_MS).isNotEmpty()
     }
 
-    /** Where the pictures still have to be looked at to know in which of them the [parts] start. */
+    /**
+     * Where the pictures still have to be looked at to know in which of them the [parts] start, and those that
+     * only a sign tells of.
+     */
     fun stretchesToSee(parts: List<RecapSegment>): List<LongRange> =
-        parts.mapNotNull { part ->
-            val signMs = signIn(part)
+        signed.stretchesToSee + parts.mapNotNull { part ->
             val knownMs = starts[part.talk]
             when {
-                signMs != null -> signed.stretchToSee(signMs)
+                signIn(part) != null -> null
                 knownMs == null -> part.pauses?.let { StartFinder.stretchToSee(it) }
                 // A sign that is known by now makes sure of what was found without one.
                 part.talk !in judgedWith -> SignedStarts.stretchAround(knownMs..knownMs)
                 else -> null
             }
         }
+
+    /** Those of them where a sign has been seen, the most urgent place first. */
+    val stretchesAtSigns: List<LongRange> get() = signed.stretchesInTurn
 
     /**
      * Where a sign is looked for, too: there can be previews that the words miss. Breaks are minutes
@@ -127,6 +132,13 @@ internal class PartPlanner(
         }
         return out + listOf(fromMs..Long.MAX_VALUE)
     }
+
+    /**
+     * Where a sign can have been missed when the parts were last planned: before every black screen that nothing
+     * explains so far. What the player has not got to yet comes first.
+     */
+    var stretchesToSearch: List<LongRange> = emptyList()
+        private set
 
     /** What was found by looking again before a black screen, by the time of that screen. */
     private val foundBefore = HashMap<Long, RecapSegment?>()
@@ -172,6 +184,7 @@ internal class PartPlanner(
             planned.add(planned(recap ?: RecapSegment(0L, behindCardMs, RecapSegmentKind.RECAP, 0, 0), now, behindCardMs, endsInBlack = false))
         }
         seenToEndInBlack = 0
+        val unexplained = ArrayList<BlackScreen>()
         for (black in blacks.values) {
             if (behindCardMs != null && black.fromMs < behindCardMs) continue
             val named = left.firstOrNull { endsIn(it, black) }
@@ -182,7 +195,11 @@ internal class PartPlanner(
                 foundBefore[black.fromMs] ?: named
             }
             if (part == null) {
-                val startMs = signedStart(black.fromMs - LONGEST_PREVIEW_MS, black.fromMs - MIN_LENGTH_MS) ?: continue
+                val startMs = signedStart(black.fromMs - LONGEST_PREVIEW_MS, black.fromMs - MIN_LENGTH_MS)
+                if (startMs == null) {
+                    if (black.fromMs > max(positionMs, FIRST_BREAK_MS)) unexplained.add(black)
+                    continue
+                }
                 left.removeAll { it.startMs < black.untilMs && startMs < it.endMs }
                 val canBeLeftOut = hasKeyPictureBefore(black.untilMs, startMs, pictures)
                 planned.add(PlannedPart(RecapSegmentKind.PREVIEW, startMs, black.untilMs, canBeLeftOut, endsInBlack = true, hasSign = true))
@@ -195,6 +212,8 @@ internal class PartPlanner(
             if (first.kind == RecapSegmentKind.RECAP) first.talk?.let { ends[it] = black.untilMs }
             planned.add(planned(first, now, black.untilMs, endsInBlack = true))
         }
+        val possible = unexplained.map(::startsBefore)
+        stretchesToSearch = (possible.map { max(it.first, positionMs)..it.last } + possible.map { it.first..min(it.last, positionMs) }).filterNot { it.isEmpty() }
         // Not every release of a show has the black screens, so this one has to show it as well.
         val blackIsMissed = seenToEndInBlack >= if (previewsEndInBlack) 1 else ENOUGH_TO_EXPECT_BLACK
         for (part in left) {
@@ -239,6 +258,10 @@ internal class PartPlanner(
         val startMs = signed.lastIn(fromMs, untilMs) ?: return null
         return startMs.takeIf { blacks.subMap(it, untilMs).isEmpty() }
     }
+
+    /** Where a preview can start that ends in the [black] screen. There is no other one inside a preview. */
+    private fun startsBefore(black: BlackScreen): LongRange =
+        max(black.fromMs - USUALLY_LONGEST_MS, blacks.lowerEntry(black.fromMs)?.value?.untilMs ?: 0L)..black.fromMs - MIN_LENGTH_MS
 
     /** True when nothing is said between the part and the black screen. */
     private fun endsIn(part: RecapSegment, black: BlackScreen): Boolean {
@@ -442,6 +465,10 @@ internal class PartPlanner(
 
         /** The longest one that was measured took 50 seconds. */
         private const val LONGEST_PREVIEW_MS = 100_000L
+        private const val USUALLY_LONGEST_MS = 52_000L
+
+        /** No preview was seen to start before 8:45. */
+        private const val FIRST_BREAK_MS = 480_000L
 
         /** It can be this long until the first word of a preview that the words know. */
         private const val LONGEST_SILENCE_MS = 40_000L

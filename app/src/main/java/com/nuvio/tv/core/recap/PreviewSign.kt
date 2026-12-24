@@ -47,6 +47,23 @@ internal class PreviewSign(
         return off
     }
 
+    /**
+     * When the preview can have begun that picture number [i] of the [looks] is from, or null when the sign is not in
+     * it. The last one before it without the sign tells something as well: there it had not come up yet.
+     */
+    fun startSeenIn(looks: List<PictureLook>, i: Int): LongRange? {
+        val within = startSeenIn(looks[i]) ?: return null
+        var before = i - 1
+        // It can be missing in a picture or two in between, too.
+        while (before >= 0 && looks[i].timeMs - looks[before].timeMs < FLICKERS_MS && isMissingIn(looks[before])) before--
+        if (before < 0 || !isMissingIn(looks[before])) return within
+        val fromMs = max(within.first, looks[before].timeMs - opensInMs.last - UNNOTICED_MS)
+        return if (fromMs <= within.last) fromMs..within.last else within
+    }
+
+    /** Not only too far off to tell the time by it. */
+    private fun isMissingIn(look: PictureLook): Boolean = !isIn(look) && startSeenIn(look) == null
+
     /** When the preview can have begun that this picture is from, or null when the sign is not in it. */
     fun startSeenIn(look: PictureLook): LongRange? {
         if (fading.isEmpty()) return if (isIn(look)) look.timeMs - standsUntilMs..look.timeMs - opensInMs.first + SLACK_MS else null
@@ -184,7 +201,12 @@ internal class PreviewSign(
         /** Not all of the first pictures with the sign are looked at. */
         private const val OPENING_OFF_MS = 400L
         private const val SHORTEST_OPENING_MS = 100L
-        private const val STANDS_MS = 500L
+
+        /** It is one when it has been there for this long. */
+        const val STANDS_MS = 500L
         private const val FLICKERS_MS = 300L
+
+        /** At first it can look a little different, so that it is only known somewhat later. */
+        private const val UNNOTICED_MS = 150L
     }
 }

@@ -3,6 +3,7 @@ package com.nuvio.tv.core.recap
 import com.nuvio.tv.core.recap.VideoPictureLog.Picture
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -20,9 +21,9 @@ internal object HardCuts {
     /** The cuts between two times in [pictures], which are in the order they are shown. */
     fun find(pictures: List<Picture>, fromMs: Long, untilMs: Long): List<Cut> {
         val strengths = FloatArray(pictures.size)
-        val keysMarkCuts = keysMarkCuts(pictures)
+        val keys = Keys(pictures)
         val near = pictures.indices.filter { pictures[it].timeMs in fromMs - BESIDE_MS..untilMs + BESIDE_MS }
-        for (i in near) strengths[i] = strengthAt(pictures, i, keysMarkCuts)
+        for (i in near) strengths[i] = strengthAt(pictures, i, keys)
         // The ones behind a key picture at a cut are large next to the shot before it, but that is over.
         for (key in near) if (pictures[key].isKey && strengths[key] > 0f) {
             for (i in key + 1 until pictures.size) {
@@ -42,9 +43,9 @@ internal object HardCuts {
     fun isAnyIn(log: VideoPictureLog, within: LongRange): Boolean =
         find(log.between(within.first - NEEDS_BEFORE_MS, within.last + NEEDS_AFTER_MS), within.first, within.last).isNotEmpty()
 
-    private fun strengthAt(pictures: List<Picture>, i: Int, keysMarkCuts: Boolean): Float {
+    private fun strengthAt(pictures: List<Picture>, i: Int, keys: Keys): Float {
         val picture = pictures[i]
-        if (picture.isKey) return if (keysMarkCuts && !isAtLongestGap(pictures, i)) KEY_STRENGTH else 0f
+        if (picture.isKey) return if (keys.isAtCut(i)) KEY_STRENGTH else 0f
         var most = 0
         var second = 0
         var compared = 0
@@ -63,29 +64,39 @@ internal object HardCuts {
         return picture.bytes.toFloat() / second * sqrt(shareOfKey)
     }
 
-    /** Some videos have a key picture at every cut, others only every so many seconds. */
-    private fun keysMarkCuts(pictures: List<Picture>): Boolean {
-        val gaps = keyGaps(pictures)
-        val longest = gaps.maxOrNull() ?: return false
-        return gaps.count { it < longest * SAME_GAP } * 4 >= gaps.size
-    }
+    /**
+     * Tells which key pictures are at a cut. Some videos have one at every cut, and others when none has come for
+     * the longest time that they allow. The rest only have those.
+     */
+    private class Keys(private val pictures: List<Picture>) {
+        /** How many pictures each of them comes behind the one before, where all in between are known. */
+        private val gaps = HashMap<Int, Int>()
 
-    private fun isAtLongestGap(pictures: List<Picture>, i: Int): Boolean {
-        val before = (i - 1 downTo 0).firstOrNull { pictures[it].isKey } ?: return true
-        return pictures[i].timeMs - pictures[before].timeMs >= (keyGaps(pictures).maxOrNull() ?: 0L) * SAME_GAP
-    }
-
-    /** The times between the key pictures, where all pictures in between are known. */
-    private fun keyGaps(pictures: List<Picture>): List<Long> {
-        val gaps = ArrayList<Long>()
-        var keyMs = -1L
-        for (i in pictures.indices) {
-            if (i > 0 && pictures[i].timeMs - pictures[i - 1].timeMs > BlackScreens.HOLE_MS) keyMs = -1L
-            if (!pictures[i].isKey) continue
-            if (keyMs >= 0L) gaps.add(pictures[i].timeMs - keyMs)
-            keyMs = pictures[i].timeMs
+        init {
+            var key = -1
+            for (i in pictures.indices) {
+                if (i > 0 && pictures[i].timeMs - pictures[i - 1].timeMs > BlackScreens.HOLE_MS) key = -1
+                if (!pictures[i].isKey) continue
+                if (key >= 0) gaps[i] = i - key
+                key = i
+            }
         }
-        return gaps
+
+        private val longest = gaps.values.maxOrNull() ?: 0
+        private val shorter = gaps.values.count { isShorter(it) }
+
+        fun isAtCut(i: Int): Boolean {
+            val gap = gaps[i] ?: return false
+            return shorter * 4 >= gaps.size && (isShorter(gap) || !isLongestAllowed(i, gap))
+        }
+
+        private fun isShorter(gap: Int) = gap < longest * SAME_GAP
+
+        /** After a jump only a few gaps are known, and the longest one of those is mostly just a long shot. */
+        private fun isLongestAllowed(i: Int, gap: Int): Boolean {
+            val perSecond = (gap * 1_000f / (pictures[i].timeMs - pictures[i - gap].timeMs)).roundToInt()
+            return gaps.size - shorter > 1 || gap % max(perSecond, 1) == 0 || gap in USUALLY_ALLOWED
+        }
     }
 
     /** Half a second of pictures. */
@@ -95,4 +106,7 @@ internal object HardCuts {
     private const val KEY_STRENGTH = 2f
     private const val USUAL_SHARE = 0.55f
     private const val SAME_GAP = 0.95f
+
+    /** Encoders have these unless told otherwise. Most of the others are a whole number of seconds. */
+    private val USUALLY_ALLOWED = setOf(250, 300, 500)
 }

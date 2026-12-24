@@ -170,17 +170,21 @@ class PartPlannerTest {
     fun `all but the starts that an earlier version saw is taken over`() {
         val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
         val talk = RecapSegment.Talk(57_000, 63_500, 90_000, 104_000)
-        val seen = SeenEdges(listOf(BlackScreen(91_000, 93_000)), mapOf(talk to 62_000L), setOf(talk), mapOf(talk to 93_000L)).encode(video)
+        val signed = mapOf(162_000L to true, 262_000L to false)
+        val seen = SeenEdges(listOf(BlackScreen(91_000, 93_000)), mapOf(talk to 62_000L), setOf(talk), mapOf(talk to 93_000L), signed).encode(video)
 
         assertEquals(mapOf(talk to 62_000L), SeenEdges.decode(seen, video)!!.starts)
-        for (earlier in 3..4) {
-            val decoded = SeenEdges.decode(seen.replace("recap-edges-5", "recap-edges-$earlier"), video)!!
+        assertEquals(signed, SeenEdges.decode(seen, video)!!.signed)
+        for (earlier in 3..5) {
+            val decoded = SeenEdges.decode(seen.replace("recap-edges-6", "recap-edges-$earlier"), video)!!
             assertTrue(decoded.starts.isEmpty())
+            // These are about right, and are looked at once more.
+            assertEquals(mapOf(162_000L to false, 262_000L to false), decoded.signed)
             assertEquals(93_000L, decoded.blacks.single().untilMs)
             assertEquals(mapOf(talk to 93_000L), decoded.ends)
             assertEquals(setOf(talk), decoded.scenes)
         }
-        assertNull(SeenEdges.decode(seen.replace("recap-edges-5", "recap-edges-2"), video))
+        assertNull(SeenEdges.decode(seen.replace("recap-edges-6", "recap-edges-2"), video))
     }
 
     @Test
@@ -370,6 +374,46 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `before a black screen that nothing explains a sign is searched for`() {
+        film.scene(until = 200_000)
+        film.black(2_045)
+        film.scene(until = 540_000)
+        val start = film.shot(until = 542_000)
+        film.scene(until = 570_000)
+        film.black(2_045)
+        film.scene(until = 590_000)
+        film.black(2_045)
+        film.scene(until = 640_000)
+
+        fun searchedAt(positionMs: Long, previewEndingAt: (Long) -> RecapSegment? = NOTHING): List<LongRange> {
+            plan(emptyList(), previewEndingAt, positionMs)
+            return planner.stretchesToSearch
+        }
+
+        // There are no previews that early.
+        assertTrue(searchedAt(150_000).isEmpty())
+        val searched = searchedAt(510_000)
+        val (first, second) = planner.seen.blacks.toList().takeLast(2)
+        val beforeSecond = first.untilMs..second.fromMs - 3_000
+        assertEquals(listOf(first.fromMs - 52_000..first.fromMs - 3_000, beforeSecond), searched)
+        // What the player has not got to yet is more urgent.
+        assertEquals(listOf(530_000..first.fromMs - 3_000, beforeSecond, first.fromMs - 52_000..530_000), searchedAt(530_000))
+
+        // The words explain it.
+        val part = preview(beforeEndMs = 538_000, firstWordMs = 542_000, lastWordMs = 565_000, nextMs = 575_000)
+        assertEquals(listOf(beforeSecond), searchedAt(510_000) { if (it == first.fromMs) part else null })
+        // And so does a sign, once it has been found.
+        val seen = LookFilm()
+        seen.scene(untilMs = start, place = 1)
+        seen.sign()
+        seen.preview(untilMs = 570_000, place = 2)
+        looks.add(seen, everythingIn = 536_000L..544_000L)
+        val planned = plan(emptyList(), positionMs = 510_000).single()
+        assertTrue("starts at ${planned.startMs}, not $start", planned.startMs in start - 170..start)
+        assertEquals(listOf(beforeSecond), planner.stretchesToSearch)
+    }
+
+    @Test
     fun `signs are looked for where no preview is known, and before the first words of those that are`() {
         val part = preview(beforeEndMs = 600_000, firstWordMs = 606_000, lastWordMs = 630_000, nextMs = 644_000)
         val unsure = preview(beforeEndMs = 1_200_000, firstWordMs = 1_206_000, lastWordMs = 1_230_000, nextMs = 1_244_000, isCertain = false)
@@ -440,6 +484,50 @@ class PartPlannerTest {
         val sure = startMs(planner, part)
         assertTrue("starts at $sure, not $start", sure in start - 90..start)
         assertEquals(mapOf(sure to true), planner.seen.signed)
+    }
+
+    @Test
+    fun `where a sign comes up among pictures that are known the preview starts right before that`() {
+        film.scene(until = 57_000)
+        film.card(until = 60_650)
+        // No cut is clearer than the one behind pictures that hardly move.
+        val clearest = film.shot(until = 61_200)
+        val start = film.shot(until = 63_500)
+        film.scene(until = 92_300)
+        film.black(2_045)
+        film.scene(until = 130_000)
+        signedLooks.scene(untilMs = start, place = 1)
+        signedLooks.sign()
+        signedLooks.preview(untilMs = 92_300, place = 2)
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+
+        looks.add(signedLooks, everythingIn = 0L..0L)
+        val guessed = startMs(planner, part)
+        assertTrue("starts at $guessed, not $clearest", guessed in clearest - 170..clearest)
+
+        looks.add(signedLooks, everythingIn = start - 500..start + 1_000)
+        val told = startMs(planner, part)
+        assertTrue("starts at $told, not $start", told in start - 170..start)
+        assertEquals(mapOf(told to false), planner.seen.signed)
+
+        // Once it has been there for half a second, nobody has to know what comes behind that.
+        looks.add(signedLooks, everythingIn = start - 1_300..start - 500)
+        val sure = startMs(planner, part)
+        assertTrue("starts at $sure, not $start", sure in start - 90..start)
+        assertEquals(mapOf(sure to true), planner.seen.signed)
+        assertTrue(planner.stretchesAtSigns.isEmpty())
+    }
+
+    @Test
+    fun `where the start itself can be is looked at first`() {
+        val start = signedPreview()
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+        assertTrue(planner.stretchesAtSigns.isEmpty())
+        startMs(planner, part)
+
+        val (within, around) = planner.stretchesAtSigns
+        assertEquals(listOf(around), planner.stretchesToSee(listOf(part)))
+        assertTrue("$within in $around", start in within && within.first > around.first && within.last < around.last)
     }
 
     @Test
@@ -645,6 +733,27 @@ class PartPlannerTest {
         val cuts = HardCuts.find(log.between(0, 60_000), 2_000, 44_000).filter { it.strength >= 2f }
 
         assertEquals(shotsMs.drop(1), cuts.map { it.timeMs / 100 * 100 })
+    }
+
+    @Test
+    fun `after a jump the shot behind the longest one that is known begins with a key picture like the others`() {
+        /** Shots with these numbers of pictures. Returns which of their first pictures are found. */
+        fun found(vararg lengths: Int): List<Int> {
+            val firsts = lengths.runningFold(0, Int::plus)
+            val log = VideoPictureLog()
+            val random = Random(3)
+            for (i in 0 until firsts.last()) {
+                log.add(i * 1_001L / 24, if (i in firsts) 90_000 else random.nextInt(5_000, 40_000), isKey = i in firsts)
+            }
+            val cuts = HardCuts.find(log.between(0, 60_000), 0, 60_000).filter { it.strength >= 2f }
+            return cuts.map { cut -> firsts.indexOfFirst { it * 1_001L / 24 == cut.timeMs } }
+        }
+
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), found(50, 75, 45, 110, 180, 65, 100))
+        // So many pictures are what a video allows at most, so there can be a new one in the middle of a shot.
+        assertEquals(listOf(1, 2, 3, 4, 6), found(50, 75, 45, 110, 192, 65, 100))
+        assertEquals(listOf(1, 2, 3, 4, 6), found(50, 75, 45, 110, 250, 65, 100))
+        assertEquals(listOf(1, 2, 4, 6), found(50, 75, 180, 110, 180, 65, 100))
     }
 
     /** With the sizes of the pictures at the start of a real preview, which begins with a key picture. */

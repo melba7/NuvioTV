@@ -195,7 +195,9 @@ private suspend fun PlayerRuntimeController.watchPictures(key: String) {
     pictureWatch.mayDecode = { hasRenderedFirstFrame && (!isStartHeld || recapParts?.awaitsEnd == true) }
     // Until the words are known, a preview can be anywhere.
     pictureWatch.closely = emptyList()
+    pictureWatch.atSigns = emptyList()
     pictureWatch.forSigns = listOf(0L..Long.MAX_VALUE)
+    pictureWatch.searched = emptyList()
     pictureWatch.isWanted = true
     try {
         awaitCancellation()
@@ -350,10 +352,7 @@ private suspend fun PlayerRuntimeController.planParts(
         }
         val found = parts.confirmed()
         val log = videoPictureLog
-        val stretches = planner.stretchesToSee(found)
-        if (stretches != pictureWatch.closely) pictureWatch.closely = stretches
-        val forSigns = planner.stretchesForSigns(found)
-        if (forSigns != pictureWatch.forSigns) pictureWatch.forSigns = forSigns
+        pictureWatch.lookFor(planner, found)
         val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
         val canMissRecap = parts.canMissRecap
         val isCardAwaited = parts.isCardAwaited
@@ -362,6 +361,8 @@ private suspend fun PlayerRuntimeController.planParts(
             plannedWith = basis
             val positionMs = currentPlaybackPositionMs() ?: 0L
             parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap) }
+            // A sign that has just been found has to be looked at closely before the player gets there.
+            pictureWatch.lookFor(planner, found)
             parts.isEndOfRecapSeen = planner.seen.behindCardMs != null
             parts.isEndOfRecapSettled = planner.isEndSettled(found, looks, parts.keyPictures)
             showPlan(parts, parts.toSkip(parts.known))
@@ -387,6 +388,16 @@ private suspend fun PlayerRuntimeController.planParts(
         val cuts = if (canLeavePartsOut) parts.planned.mapNotNull { it.toCut() } else emptyList()
         if (cuts != seamlessCuts.planned) seamlessCuts.planned = cuts
     }
+}
+
+/** Has the pictures looked at that the [planner] still has to see for the [parts], and to find other previews. */
+private fun PictureWatch.lookFor(planner: PartPlanner, parts: List<RecapSegment>) {
+    val stretches = planner.stretchesToSee(parts)
+    if (stretches != closely) closely = stretches
+    atSigns = planner.stretchesAtSigns
+    val signs = planner.stretchesForSigns(parts)
+    if (signs != forSigns) forSigns = signs
+    searched = planner.stretchesToSearch
 }
 
 private fun PlayerRuntimeController.showPlan(parts: RecapParts, planned: List<PlannedPart>) {

@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.recap
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,5 +37,56 @@ class PreviewSignTest {
         for (brightness in 100..220 step 4) {
             assertFalse(isKnown(look(15, 3, List(9) { brightness }, 2, listOf(120, 116, 110, 106), listOf(189, 190, 198, 220))))
         }
+    }
+
+    @Test
+    fun `a picture in which the sign has not come up yet tells when the preview begins`() {
+        for (isLater in listOf(false, true)) {
+            val film = LookFilm()
+            film.shot(untilMs = 10_000, place = 1, camera = 1)
+            film.sign(isLater, flickers = !isLater)
+            film.shot(untilMs = 14_000, place = 2, camera = 1)
+            val looks = film.looks(everythingIn = 9_000L..14_000L).filter { it.timeMs >= 9_000 }
+            val told = looks.indices.mapNotNull { i -> PreviewSigns().startSeenIn(looks, i) }
+
+            assertTrue("${told.filter { 10_000 !in it }}", told.size > 30 && told.all { 10_000 in it })
+            assertTrue("${told.first()}", told.first().last - told.first().first <= 700)
+            // It has been there before when it is only missing for a moment.
+            if (!isLater) assertEquals(listOf(3_250L), told.drop(1).map { it.last - it.first }.distinct())
+        }
+    }
+
+    @Test
+    fun `a key picture without the sign leaves less open where the next one has it`() {
+        val film = LookFilm()
+        film.shot(untilMs = 10_000, place = 1, camera = 1)
+        film.sign()
+        film.shot(untilMs = 14_000, place = 2, camera = 1)
+        val looks = film.looks(everythingIn = 0L..0L).filter { it.timeMs in 9_000..13_000 }
+        assertEquals(listOf(10_010L, 12_012L), looks.map { it.timeMs })
+
+        assertEquals(12_012L - 3_500..12_012L - 250, PreviewSigns().startSeenIn(looks.takeLast(1), 0))
+        assertEquals(10_010L - 450..12_012L - 250, PreviewSigns().startSeenIn(looks, 1))
+    }
+
+    @Test
+    fun `a sign that something shines through is there all the same`() {
+        val film = LookFilm()
+        film.shot(untilMs = 10_000, place = 1, camera = 1)
+        film.sign(isLater = true)
+        film.shot(untilMs = 14_000, place = 2, camera = 1)
+        // For half a second it is too far off to tell the time by it.
+        val looks = film.looks(everythingIn = 9_000L..11_500L).filter { it.timeMs in 9_000..11_500 }.map { look ->
+            val fields = look.fields.copyOf()
+            for (i in 0 until 8) if (look.timeMs in 10_500..11_100) {
+                val at = 15 * PictureLook.COLUMNS + 3 + i
+                fields[at] = (fields[at] + if (i % 2 == 0) 6 else -6).toByte()
+            }
+            PictureLook(look.timeMs, fields)
+        }
+
+        val first = looks.indices.first { PreviewSigns().startSeenIn(looks, it) != null }
+        assertTrue("${looks[first].timeMs}", looks[first].timeMs > 11_100)
+        assertTrue(10_000L in PreviewSigns().startSeenIn(looks, first)!!)
     }
 }

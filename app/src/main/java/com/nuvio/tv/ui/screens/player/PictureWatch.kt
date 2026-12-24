@@ -21,7 +21,9 @@ import java.io.ByteArrayOutputStream
  * enough to know a place again. Only [closely] around the starts it takes all of them that others
  * need to be decoded. The rest cannot be told apart from those in the video either. Elsewhere there
  * can be a preview that nobody knows of. Its sign shows for less than those two seconds, so [forSigns]
- * it takes a few more where a new shot starts shortly before. See [PictureQueue] for the order.
+ * it takes a few more where a new shot starts shortly before. The rest is kept for a while: once a sign
+ * has been seen, [closely] is around it as well, and where key pictures are farther apart, a sign that
+ * shows in none of them can be [searched] for. See [PictureQueue] for the order.
  *
  * Nothing depends on it: without a decoder, or when it is too slow, there are just no looks.
  */
@@ -35,9 +37,17 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     var closely: List<LongRange> = emptyList()
 
+    /** The parts of [closely] where the sign of a preview has been seen, which come first. The most urgent place is the first one. */
+    @Volatile
+    var atSigns: List<LongRange> = emptyList()
+
     /** Where no sign of a preview may be missed, in milliseconds. */
     @Volatile
     var forSigns: List<LongRange> = emptyList()
+
+    /** Where there has to be a sign that nobody has seen, if a preview begins there. The most urgent place comes first. */
+    @Volatile
+    var searched: List<LongRange> = emptyList()
 
     /** Tells whether a new shot can start between two times, as far as has been loaded. */
     @Volatile
@@ -51,7 +61,8 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     var mayDecode: () -> Boolean = { false }
 
-    private val queue = PictureQueue(MAX_WAITING_BYTES)
+    private val queue =
+        PictureQueue(MAX_WAITING_BYTES, maxKeptBytes = minOf(MAX_WAITING_BYTES.toLong(), Runtime.getRuntime().maxMemory() / KEPT_SHARE_OF_MEMORY).toInt())
     private var worker: Thread? = null
 
     private var failures = 0
@@ -68,7 +79,12 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     // Only used by the thread that loads the video.
     private var format: Format? = null
     private var setUp = ByteArray(0)
+
+    /** What is going to be looked at of the pictures since the last key picture, until it is complete. */
     private var group: PictureGroup? = null
+
+    /** All of them, where the [group] will not have them. */
+    private var whole: PictureGroup? = null
 
     /** True when the key picture of the [group] came before its time, which is so at the beginning of a shot. */
     private var isEarly = false
@@ -104,6 +120,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
 
     override fun onJump() {
         group = null
+        whole = null
         keyMs = NONE
         // What waits is of a place that the viewer has left, and there can be a preview close to the new one.
         queue.clear()
@@ -115,6 +132,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         val format = format ?: return
         if (isKey) {
             handOver()
+            keepWhole()
             isEarly = keyMs != NONE && timeMs - keyMs < longestGroupMs * 9 / 10
             if (keyMs != NONE) longestGroupMs = maxOf(longestGroupMs, timeMs - keyMs)
             keyMs = timeMs
@@ -127,13 +145,21 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
                 (isShort || isEarly) && forSigns.any { timeMs in it } -> timeMs + PictureQueue.SIGN_BEHIND_KEY_MS
                 else -> NONE
             }
-            group = PictureGroup(format, setUp, looks, isClose = closeUntilMs != null, isShort)
+            val isClose = closeUntilMs != null
+            group = PictureGroup(format, setUp, looks, isClose, isShort)
+            whole = if (isClose) null else PictureGroup(format, setUp, looks, isClose = true, isShort)
         }
-        val group = group ?: return
+        val largest = whole ?: group ?: return
         if (!isKey && !use.isNeededByOthers(data, offset, length)) return
-        val fits = group.bytes + length <= MAX_GROUP_BYTES
-        if (fits) group.add(PictureGroup.Picture(timeMs, data.copyOfRange(offset, offset + length)))
+        val fits = largest.bytes + length <= MAX_GROUP_BYTES
+        if (fits) {
+            val picture = PictureGroup.Picture(timeMs, data.copyOfRange(offset, offset + length))
+            group?.add(picture)
+            whole?.add(picture)
+        }
         if (!fits || timeMs > takeUntilMs) handOver()
+        // The ones behind one that is missing cannot be decoded.
+        if (!fits) keepWhole()
     }
 
     private fun handOver() {
@@ -153,6 +179,14 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         }
     }
 
+    private fun keepWhole() {
+        val complete = whole ?: return
+        whole = null
+        synchronized(queue) {
+            if (!isBroken && complete.pictures.size > 1) queue.keep(complete)
+        }
+    }
+
     /** Ends by itself when there is nothing to do for a while. */
     private fun work() {
         var decoder: PictureDecoder? = null
@@ -162,7 +196,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             var decoded = 0
             var tookMs = 0L
             while (true) {
-                val next = if (isWanted && mayDecode()) queue.next(closely) else null
+                val next = if (isWanted && mayDecode()) queue.next(closely, searched, atSigns) else null
                 if (next == null) {
                     if (!isWanted) queue.clear()
                     if (SystemClock.elapsedRealtime() - idleSinceMs > IDLE_MS) {
@@ -223,6 +257,9 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         const val MOST_FAILURES = 3
         const val MAX_GROUP_BYTES = 12 * 1024 * 1024
         const val MAX_WAITING_BYTES = 32 * 1024 * 1024
+
+        /** Those are kept all the time, so it has to be little where there is little. */
+        const val KEPT_SHARE_OF_MEMORY = 16
         const val LOOK_EVERY_MS = 100L
         const val IDLE_MS = 30_000L
         const val NOTE_EVERY = 100

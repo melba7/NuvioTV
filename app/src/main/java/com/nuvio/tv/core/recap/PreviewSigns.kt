@@ -16,8 +16,11 @@ internal class PreviewSigns(learned: List<PreviewSign> = emptyList(), private va
      */
     fun firstWithOne(near: List<PictureLook>, cuts: List<Int>): Int? = all.firstNotNullOfOrNull { it.firstWith(near, cuts) }
 
-    /** When the preview can have begun that this picture is from, or null when there is no sign in it. */
-    fun startSeenIn(look: PictureLook): LongRange? = all.firstNotNullOfOrNull { it.startSeenIn(look) }
+    /**
+     * When the preview can have begun that picture number [i] of the [looks] is from, or null when there is no sign
+     * in it.
+     */
+    fun startSeenIn(looks: List<PictureLook>, i: Int): LongRange? = all.firstNotNullOfOrNull { it.startSeenIn(looks, i) }
 
     /**
      * Told of a preview that starts at [startMs] and has none of the known signs. [looks] are of all the

@@ -41,10 +41,13 @@ internal class SeenEdges(
 
     companion object {
         /** Goes up whenever the pictures are read in another way than before. */
-        private const val HEADER = "recap-edges-5"
+        private const val HEADER = "recap-edges-6"
 
-        /** Earlier versions were right about everything but the starts, as they did not know the signs. */
-        private val EARLIER_HEADERS = setOf("recap-edges-3", "recap-edges-4")
+        /**
+         * Earlier versions were right about everything but the starts. The first ones did not know the signs, and the
+         * last one could settle on a start before it had seen all the pictures there.
+         */
+        private val EARLIER_HEADERS = setOf("recap-edges-3", "recap-edges-4", "recap-edges-5")
         private const val BLACK = "black"
         private const val START = "start"
         private const val END = "end"
@@ -82,7 +85,10 @@ internal class SeenEdges(
                     else -> return null
                 }
             }
-            if (head[0] != HEADER) starts.clear()
+            if (head[0] != HEADER) {
+                starts.clear()
+                signed.keys.forEach { signed[it] = false }
+            }
             return SeenEdges(blacks, starts, scenes, ends, signed, behindCardMs, isCardLookedFor)
         }
 

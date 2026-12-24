@@ -20,6 +20,8 @@ internal class SignedStarts(
         val timeMs: Long,
         /** When it can have been, by the pictures with the sign. */
         val within: LongRange,
+        /** Where all pictures have to be looked at to be sure. */
+        val stretch: LongRange,
         val isSure: Boolean,
         /** How many pictures around it had been looked at. */
         val seen: Int = 0,
@@ -30,7 +32,8 @@ internal class SignedStarts(
 
     init {
         for ((timeMs, isSure) in known.toSortedMap()) {
-            starts.add(Start(timeMs, timeMs - PreviewSign.TOLD_LATE_MS..timeMs + PreviewSign.TOLD_EARLY_MS, isSure))
+            val within = timeMs - PreviewSign.TOLD_LATE_MS..timeMs + PreviewSign.TOLD_EARLY_MS
+            starts.add(Start(timeMs, within, stretchAround(within), isSure))
         }
     }
 
@@ -43,8 +46,11 @@ internal class SignedStarts(
     /** The last one between two times, or null when there is none. */
     fun lastIn(fromMs: Long, untilMs: Long): Long? = starts.lastOrNull { it.timeMs in fromMs..untilMs }?.timeMs
 
-    /** Where all pictures have to be looked at to be sure of the start at [timeMs], or null when it is. */
-    fun stretchToSee(timeMs: Long): LongRange? = starts.firstOrNull { it.timeMs == timeMs && !it.isSure }?.let { stretchAround(it.within) }
+    /** Where all pictures have to be looked at to be sure of the starts that are not. */
+    val stretchesToSee: List<LongRange> get() = starts.filterNot { it.isSure }.map { it.stretch }
+
+    /** The same, with the place that tells most first: where the start itself can be. */
+    val stretchesInTurn: List<LongRange> get() = starts.filterNot { it.isSure }.flatMap { listOf(it.within, it.stretch) }
 
     /** True when it is not sure that a preview starts at [timeMs], and it can as well be the start at [otherMs]. */
     fun canBe(timeMs: Long, otherMs: Long): Boolean = starts.any { start ->
@@ -53,43 +59,56 @@ internal class SignedStarts(
 
     /** Goes through what the pictures look like, as far as that is known. [pictures] have the sizes of all of them. */
     fun lookIn(looks: List<PictureLook>, pictures: List<Picture>) {
-        for (within in startsSeenIn(looks)) {
+        for (seen in signsSeenIn(looks)) {
+            val within = seen.within
             val before = starts.firstOrNull { it.within.first < within.last + LONGEST_SIGN_MS && within.first < it.within.last + LONGEST_SIGN_MS }
             if (before?.isSure == true) continue
-            val stretch = stretchAround(within)
+            val stretch = stretchAround(within).first..min(stretchAround(within).last, seen.fromMs + PreviewSign.STANDS_MS + StartFinder.MAX_GAP_MS)
             val around = looks.filter { it.timeMs in stretch }
-            if (before != null && before.seen == around.size) continue
-            val sureMs = if (isWhole(around, stretch)) StartFinder(around, signs).startWithSign() else null
+            if (before != null && before.within == within && before.seen == around.size) continue
+            val sureMs = StartFinder(withoutGap(around, stretch.first), signs).startWithSign()
             val timeMs = sureMs?.let { pictures.lastWholeGroup(it) } ?: likelyStart(within, pictures) ?: continue
             if (before?.timeMs != timeMs || sureMs != null) {
                 note("a sign tells of a preview from $timeMs on, " + if (sureMs != null) "with the shot at $sureMs" else "seen in ${around.size} pictures")
             }
             starts.remove(before)
-            starts.add(Start(timeMs, within, isSure = sureMs != null, around.size))
+            starts.add(Start(timeMs, within, stretch, isSure = sureMs != null, around.size))
             starts.sortBy { it.timeMs }
         }
     }
 
-    /** When the previews can have started whose sign is in one of the [looks]. Each more that shows it leaves less open. */
-    private fun startsSeenIn(looks: List<PictureLook>): List<LongRange> {
-        val out = ArrayList<LongRange>()
+    /** The sign of a preview in some pictures. */
+    private class Seen(
+        /** When the preview can have started. */
+        val within: LongRange,
+        /** The first picture that has the sign. */
+        val fromMs: Long,
+    )
+
+    /** The signs that are in some of the [looks], in order. Each more that has one leaves less open. */
+    private fun signsSeenIn(looks: List<PictureLook>): List<Seen> {
+        val out = ArrayList<Seen>()
         var signMs = 0L
-        for (look in looks) {
-            val within = signs.startSeenIn(look) ?: continue
+        for ((i, look) in looks.withIndex()) {
+            val within = signs.startSeenIn(looks, i) ?: continue
             val last = out.lastOrNull()
-            if (last == null || look.timeMs - signMs > LONGEST_SIGN_MS) out.add(within) else {
-                val both = max(last.first, within.first)..min(last.last, within.last)
-                if (!both.isEmpty()) out[out.lastIndex] = both
+            if (last == null || look.timeMs - signMs > LONGEST_SIGN_MS) out.add(Seen(within, look.timeMs)) else {
+                val both = max(last.within.first, within.first)..min(last.within.last, within.last)
+                if (!both.isEmpty()) out[out.lastIndex] = Seen(both, last.fromMs)
             }
             signMs = look.timeMs
         }
         return out
     }
 
-    /** True when there is no gap between the pictures [around] a start, as long as others need them. */
-    private fun isWhole(around: List<PictureLook>, stretch: LongRange): Boolean =
-        around.size > 1 && around.first().timeMs - stretch.first <= StartFinder.MAX_GAP_MS && stretch.last - around.last().timeMs <= StartFinder.MAX_GAP_MS &&
-            (1 until around.size).all { around[it].timeMs - around[it - 1].timeMs <= StartFinder.MAX_GAP_MS }
+    /**
+     * The pictures [around] a start from [fromMs] on, up to the first gap between them. As soon as they show the sign
+     * long enough, those behind that tell nothing new.
+     */
+    private fun withoutGap(around: List<PictureLook>, fromMs: Long): List<PictureLook> {
+        var lastMs = fromMs
+        return around.takeWhile { look -> (look.timeMs - lastMs <= StartFinder.MAX_GAP_MS).also { lastMs = look.timeMs } }
+    }
 
     /** The clearest cut by the sizes of the pictures, or null when not all of them are known. */
     private fun likelyStart(within: LongRange, pictures: List<Picture>): Long? {
