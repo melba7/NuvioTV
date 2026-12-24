@@ -16,6 +16,9 @@ internal class OpeningTalk(
     private val lines: List<LongRange>,
     private val lastWordOfRecapMs: Long? = null,
 ) {
+    /** True as long as there are no words to go by. */
+    val isUnknown: Boolean get() = lines.isEmpty()
+
     /**
      * Where the title card can stand, the likeliest places first. Nobody talks while it does, so it is mostly
      * right behind the last words of the recap. When that is not known, or not true, it is in a long pause
@@ -71,6 +74,10 @@ internal class OpeningPictures(
     /** The key pictures that were read, or could not be. */
     private val tried = HashSet<Long>()
 
+    /** How many of them were guesses, made before there were any words. */
+    private var guessed = 0
+    private val aimedAt: Int get() = tried.size - guessed
+
     /** False once it has turned out that nothing tells what the pictures of this video look like. */
     private var canLook = request.looksOf != null
 
@@ -85,8 +92,9 @@ internal class OpeningPictures(
     suspend fun findEnd(most: Int = LIKELY, everywhere: Boolean = false): Long? = coroutineScope {
         /** Has the next ones read, when there are any left to look at. */
         suspend fun ask(): Reading? {
-            if (!canLook || !everywhere && tried.size >= most) return null
-            return next(everywhere).takeIf { it.isNotEmpty() }?.let { read(it) }
+            val talk = talk()
+            if (!canLook || !everywhere && !talk.isUnknown && aimedAt >= most) return null
+            return next(talk, everywhere).takeIf { it.isNotEmpty() }?.let { read(it, isGuess = talk.isUnknown) }
         }
 
         var cardMs: Long? = null
@@ -126,9 +134,10 @@ internal class OpeningPictures(
         return endMs
     }
 
-    /** The key pictures to look at next. */
-    private suspend fun next(everywhere: Boolean): List<Long> {
-        val places = talk().placesOfCard(length) + if (everywhere) ANYWHERE.sortedBy { abs(it.first + it.last - 2 * length.usualEndMs) } else emptyList()
+    /** The key pictures to look at next. As long as there are no words, those are where other recaps end. */
+    private suspend fun next(talk: OpeningTalk, everywhere: Boolean): List<Long> {
+        val others = if (everywhere || talk.isUnknown) ANYWHERE.sortedBy { abs(it.first + it.last - 2 * length.usualEndMs) } else emptyList()
+        val places = talk.placesOfCard(length) + others
         return places.flatMap { reader.timesOfKeyPictures(it) }.distinct().filter { it !in tried }.take(AT_ONCE)
     }
 
@@ -163,10 +172,11 @@ internal class OpeningPictures(
     /** Key pictures that are being read, all of them together. */
     private class Reading(val timesMs: List<Long>, val keys: Deferred<Map<Long, ByteArray>>)
 
-    private fun CoroutineScope.read(timesMs: List<Long>): Reading {
+    private fun CoroutineScope.read(timesMs: List<Long>, isGuess: Boolean = false): Reading {
         // The start waits for the first ones, so the player has no use for the connection.
-        val isUrgent = request.isPlaying && tried.size < if (request.cards.isOneExpected) MOST_URGENT else LIKELIEST
+        val isUrgent = request.isPlaying && (if (isGuess) guessed else aimedAt) < if (request.cards.isOneExpected) MOST_URGENT else LIKELIEST
         tried += timesMs
+        if (isGuess) guessed += timesMs.size
         return Reading(timesMs, async {
             quietly { reader.readKeyPictures(timesMs) { if (!isUrgent) request.playbackFirst.await() } }.orEmpty()
         })

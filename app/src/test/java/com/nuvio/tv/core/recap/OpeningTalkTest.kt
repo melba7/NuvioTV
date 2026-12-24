@@ -43,5 +43,6 @@ class OpeningTalkTest {
         assertEquals(emptyList<LongRange>(), talk(20..30, 236..250).placesOfCard(usual))
         assertEquals(listOf(45_000L..58_500L), talk(40..56).placesOfCard(usual))
         assertEquals(emptyList<LongRange>(), OpeningTalk(emptyList()).placesOfCard(usual))
+        assertEquals(listOf(false, true), listOf(talk(), OpeningTalk(emptyList())).map { it.isUnknown })
     }
 }

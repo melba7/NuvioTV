@@ -1020,8 +1020,15 @@ class RecapSubtitleSourcesTest {
         val lookedAt = ArrayList<Long>()
         var isWaitedFor = false
 
-        fun request(episode: Int = 5, positionMs: Long = 0, isExpected: Boolean = false, beforeLooks: suspend () -> Unit = {}) = RecapSkipEngine.Request(
-            "tt0000001", 1, episode, source(file), fileName = "Show.S01E0$episode.mkv", positionMs = { positionMs },
+        fun request(
+            episode: Int = 5,
+            positionMs: Long = 0,
+            isExpected: Boolean = false,
+            beforeReading: suspend () -> Unit = {},
+            beforeLooks: suspend () -> Unit = {},
+        ) = RecapSkipEngine.Request(
+            "tt0000001", 1, episode, source(file).let { file -> ByteRangeSource { start, length -> beforeReading(); file.read(start, length) } },
+            fileName = "Show.S01E0$episode.mkv", positionMs = { positionMs },
             onReadingBeginning = { isWaitedFor = true },
             cards = TitleCards(if (isExpected) listOf(TitleCards.Seen(1, 3, TitleCard.KNOWN.first())) else emptyList(), season = 1, episode),
             looksOf = { _, keys ->
@@ -1105,11 +1112,12 @@ class RecapSubtitleSourcesTest {
             }.cues
             val episode = Silent(cardMs = lines[32].endMs + 2_000, lengthMs = RecapTestVideo.lengthMs(lines))
             val updates = ArrayList<RecapSkipEngine.Update>()
+            val haveWords = CompletableDeferred<Unit>()
             val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number ->
-                if (number == 5) lines else if (number == 4 && isEpisodeBeforeKnown) before else null
+                if (number == 5) lines.also { haveWords.complete(Unit) } else if (number == 4 && isEpisodeBeforeKnown) before else null
             }
 
-            assertTrue(engine.run(episode.request(isExpected = isExpected)) { updates += it })
+            assertTrue(engine.run(episode.request(isExpected = isExpected, beforeReading = haveWords::await)) { updates += it })
 
             // The words are right when they had something to go by. A card between words is only looked for when it has to come.
             val isFound = !isEpisodeBeforeKnown && (isInPause || isExpected)
@@ -1118,6 +1126,38 @@ class RecapSubtitleSourcesTest {
             assertFalse(what, updates.last().isCardAwaited)
             // The start waits for what is found soon, so that nobody gets to see the recap before that.
             if (isFound && isInPause) for (update in updates) assertTrue(what, update.isCardAwaited || update.planned().isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `words that show no recap do not end the wait for a title card`() = runBlocking {
+        val script = RecapTestScript(33)
+        for (isExpected in listOf(true, false)) for (guesses in listOf(0, 8, 24)) {
+            val lines = RecapTestEpisode().apply {
+                sayAll(script.sentences(15), pauseAfterMs = 1_500)
+                silence(9_000)
+                sayAll(script.sentences(400), pauseAfterMs = 1_500)
+            }.cues
+            val episode = Silent(cardMs = lines[14].endMs + 2_000, lengthMs = RecapTestVideo.lengthMs(lines))
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            val haveGuessed = CompletableDeferred<Unit>()
+            val isTold = CompletableDeferred<Unit>()
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number ->
+                if (number == 5) lines.also { haveGuessed.await() } else null
+            }
+
+            // They arrive when some pictures were looked at already, where other recaps end.
+            val request = episode.request(isExpected = isExpected, beforeLooks = {
+                if (episode.lookedAt.size >= guesses) {
+                    haveGuessed.complete(Unit)
+                    isTold.await()
+                }
+            })
+            assertTrue(engine.run(request) { updates += it; isTold.complete(Unit) })
+
+            assertTrue("$guesses", updates.first().isCardAwaited && updates.first().planned().isEmpty())
+            assertEquals(listOf(0L to episode.firstNewMs), updates.last().planned())
+            assertFalse(updates.last().isCardAwaited)
         }
     }
 
