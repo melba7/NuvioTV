@@ -80,6 +80,8 @@ class RecapSkipEngine(
         internal val cards: TitleCards = TitleCards(),
         /** Tells what key pictures look like, given as they are stored and by their time. Null when nothing can. */
         internal val looksOf: (suspend (MatroskaSubtitleTextReader.VideoFormat, Map<Long, ByteArray>) -> List<PictureLook>)? = null,
+        /** Tells what all pictures from one key picture to the next look like, given as they are stored, until it is told that this is enough. */
+        internal val lookThrough: (suspend (MatroskaSubtitleTextReader.VideoFormat, List<MatroskaSubtitleTextReader.StoredPicture>, (PictureLook) -> Boolean) -> Unit)? = null,
         /** Told where the words come from, or why there are none. For the log. */
         val note: (String) -> Unit = {},
     )
@@ -99,12 +101,17 @@ class RecapSkipEngine(
         internal val canMissRecap: Boolean = false,
         /** True while the title card is being looked for, which can still tell of a recap, or that it ends somewhere else. */
         internal val isCardAwaited: Boolean = false,
+        /**
+         * True while more pictures than usual are looked at for that card, which takes some seconds. The words show a
+         * recap, so it is worth waiting for only where the card is not at the end that they give.
+         */
+        internal val isLookingCloser: Boolean = false,
         /** The preview that ends where the screen goes black at a given time, if there is one. */
         val previewEndingAt: (blackMs: Long) -> RecapSegment? = { null },
     ) {
         /** The same parts once the card has been looked for. */
-        internal fun with(seen: SeenEdges?): Update =
-            Update(segments, source, complete, earlierEpisodes, text, seen, canMissRecap, isCardAwaited = false, previewEndingAt)
+        internal fun with(seen: SeenEdges?, isLookingCloser: Boolean): Update =
+            Update(segments, source, complete, earlierEpisodes, text, seen, canMissRecap, isCardAwaited = false, isLookingCloser, previewEndingAt)
     }
 
     /**
@@ -213,6 +220,10 @@ class RecapSkipEngine(
         // Looks for the title card, next to everything that is done to get the words.
         var cardSearch: Job? = null
         var isCardAwaited = false
+        var isLookingCloser = false
+
+        /** A closer look takes a while. When the words show a [recap], they mostly have its end as well, so it is not awaited then. */
+        fun isCardAwaitedWith(recap: RecapSegment?): Boolean = isCardAwaited && !(isLookingCloser && recap != null)
 
         val startedAt = System.nanoTime()
         fun sinceStartMs(): Long = (System.nanoTime() - startedAt) / 1_000_000
@@ -245,7 +256,12 @@ class RecapSkipEngine(
                 }
                 // The viewer may be looking at the recap already.
                 if (told == null && search.opening != null) {
-                    tell { Update(listOf(search.opening), source, complete = false, others.size, text, seenOfThis, canMissRecap, isCardAwaited) }
+                    tell {
+                        Update(
+                            listOf(search.opening), source, complete = false, others.size, text, seenOfThis,
+                            canMissRecap, isCardAwaitedWith(search.opening), isLookingCloser,
+                        )
+                    }
                 }
                 val result = withContext(Dispatchers.Default) { search.finish() }
                 val found = result.segments
@@ -263,9 +279,10 @@ class RecapSkipEngine(
                 }
                 val known = if (complete) 0L..Long.MAX_VALUE else certainFromMs..certainUntilMs
                 tell {
-                    Update(segments, source, complete, others.size, text, seenOfThis, canMissRecap, isCardAwaited) {
-                        if (it in known) result.previewEndingAt(it) else null
-                    }
+                    Update(
+                        segments, source, complete, others.size, text, seenOfThis,
+                        canMissRecap, isCardAwaitedWith(search.opening), isLookingCloser,
+                    ) { if (it in known) result.previewEndingAt(it) else null }
                 }
                 if (complete) keep(request, text, segments, others.size)
             }
@@ -281,7 +298,12 @@ class RecapSkipEngine(
                 val text = reading.text
                 request.note("the recap is clear after ${text.lineCount} lines, after ${sinceStartMs()} ms")
                 val canMissRecap = canMissRecap(earlier.values)
-                tell { Update(listOf(opening), TextSource.VIDEO_TRACK, complete = false, earlier.size, text, seenOfThis, canMissRecap, isCardAwaited) }
+                tell {
+                    Update(
+                        listOf(opening), TextSource.VIDEO_TRACK, complete = false, earlier.size, text, seenOfThis,
+                        canMissRecap, isCardAwaitedWith(opening), isLookingCloser,
+                    )
+                }
             }
         }
 
@@ -465,7 +487,9 @@ class RecapSkipEngine(
         suspend fun tellOfCard() = tell {
             val before = told
             when {
-                before != null -> before.with(seenOfThis).takeIf { before.isCardAwaited || before.seenBefore !== seenOfThis }
+                before != null -> before.with(seenOfThis, isLookingCloser).takeIf {
+                    before.isCardAwaited || before.isLookingCloser != isLookingCloser || before.seenBefore !== seenOfThis
+                }
                 isWithoutWords && seenOfThis?.behindCardMs != null ->
                     Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seenOfThis, canMissRecap = true)
                 else -> null
@@ -481,11 +505,25 @@ class RecapSkipEngine(
                 val recap = told?.segments?.recapTalk ?: quick?.opening?.talk
                 OpeningTalk(current?.spokenTimes ?: quick?.spokenTimes.orEmpty(), recap?.lastWordMs)
             }
-            var endMs = opening.findEnd(if (request.cards.isOneExpected) OpeningPictures.LIKELY else OpeningPictures.LIKELIEST)
+            val isExpected = request.cards.isOneExpected
+            var endMs = opening.findEnd(OpeningPictures.LIKELIEST)
+            if (endMs == null && isExpected && opening.canMissCard()) {
+                isLookingCloser = true
+                if (told?.segments?.recapTalk != null) {
+                    // The words mostly have its end right. This is for when they do not, so the card can be at any likely place.
+                    tellOfCard()
+                    endMs = opening.findEnd() ?: opening.lookCloser(OpeningPictures.LIKELY_PLACES)
+                } else {
+                    endMs = opening.lookCloser(places = 1, isUrgent = true)
+                }
+                isLookingCloser = false
+            }
+            if (endMs == null && isExpected) endMs = opening.findEnd()
             if (endMs == null) {
                 isCardAwaited = false
                 tellOfCard()
-                endMs = opening.findEnd(everywhere = request.cards.isOneExpected || isWithoutWords)
+                endMs = opening.findEnd(everywhere = isExpected || isWithoutWords)
+                    ?: opening.lookCloser(if (isExpected) OpeningPictures.LIKELY_PLACES else 1)
             }
             if (endMs != null && !isOfAnotherVideo()) seenOfThis = opening.seen else endMs = null
             isCardAwaited = false
@@ -493,6 +531,8 @@ class RecapSkipEngine(
             if (endMs != null) withContext(Dispatchers.IO) {
                 store.saveSeen(request.showId, request.season, request.episode, videoMark, opening.seen)
             }
+            // Nobody waits for this one, but the next episodes are easier when their card is known.
+            if (endMs == null && !isExpected) told?.segments?.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.let { opening.learnCardBehind(it) }
         }
 
         isCardAwaited = matroska && request.isPlaying && request.episode > 1 && request.positionMs() < BehindTitleCard.EARLIEST_MS

@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.recap
 
 import java.io.File
+import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -995,29 +996,58 @@ class RecapSubtitleSourcesTest {
         assertNull(endOfRecap(lengthMs = RecapTestVideo.lengthMs(lines) / 2))
     }
 
-    /** An episode whose file has no subtitles, with a title card in it. */
-    private inner class Silent(private val cardMs: Long, lengthMs: Long? = null) {
-        val firstNewMs = (cardMs + 5_300) * 24 / 1_001 * 1_001 / 24
-        private val pictures = List(24 * 260) { index ->
+    /** What the video of an episode shows, with a title card before the first new scene. */
+    private class CardFilm(
+        cardMs: Long,
+        firstNewMs: Long,
+        /** Key pictures are six seconds apart, and none shows the card. */
+        isWide: Boolean,
+        card: TitleCard = TitleCard.KNOWN.first(),
+    ) {
+        private val keysApart = if (isWide) 144 else 48
+        private val firstKey = if (isWide) (firstNewMs * 24 / 1_001 - 80).toInt() % keysApart else 0
+        val pictures = List(24 * 260) { index ->
             val timeMs = index * 1_001L / 24
+            val isKey = index % keysApart == firstKey
             val bytes = when {
-                index % 48 == 0 -> 9_000
+                isKey -> 9_000
                 timeMs in cardMs until firstNewMs -> 300 + index % 5 * 10
                 timeMs == firstNewMs -> 8_000
                 else -> 2_000 + index % 7 * 100
             }
-            RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
+            RecapTestVideo.Picture(timeMs, bytes, isKey)
         }
         private val film = LookFilm().apply {
             scene(untilMs = cardMs, place = 1)
-            card(untilMs = firstNewMs, TitleCard.KNOWN.first())
+            // Its letters take a while to get to their places.
+            if (isWide) scene(untilMs = firstNewMs - 2_700, place = 3)
+            card(untilMs = firstNewMs, card)
             scene(untilMs = 260_000, place = 2)
         }
-        private val file = RecapTestVideo.build(pictures = pictures, lengthMs = lengthMs ?: 2_600_000)
-        val source: ByteRangeSource get() = source(file)
 
-        /** In the order in which they were looked at. */
+        /** The key pictures that were looked at, in that order, and those behind which all was. */
         val lookedAt = ArrayList<Long>()
+        val lookedCloserFrom = ArrayList<Long>()
+
+        fun looksOf(keys: Map<Long, ByteArray>): List<PictureLook> {
+            lookedAt += keys.keys
+            return film.looks(keys.keys.min()..keys.keys.max()).filter { it.timeMs in keys }
+        }
+
+        fun lookThrough(group: List<MatroskaSubtitleTextReader.StoredPicture>, onLook: (PictureLook) -> Boolean) {
+            assertTrue(group[0].isKey && group.drop(1).none { it.isKey })
+            val times = group.map { it.timeMs }
+            lookedCloserFrom += times[0]
+            film.looks(times.first()..times.last()).filter { it.timeMs in times }.takeWhile(onLook)
+        }
+    }
+
+    /** An episode whose file has no subtitles, with a title card in it. */
+    private inner class Silent(cardMs: Long, lengthMs: Long? = null, isWide: Boolean = false) {
+        val firstNewMs = (cardMs + 5_300) * 24 / 1_001 * 1_001 / 24
+        val film = CardFilm(cardMs, firstNewMs, isWide)
+        private val file = RecapTestVideo.build(pictures = film.pictures, lengthMs = lengthMs ?: 2_600_000)
+        val source: ByteRangeSource get() = source(file)
         var isWaitedFor = false
 
         fun request(
@@ -1026,16 +1056,14 @@ class RecapSubtitleSourcesTest {
             isExpected: Boolean = false,
             beforeReading: suspend () -> Unit = {},
             beforeLooks: suspend () -> Unit = {},
+            onLookingCloser: () -> Unit = {},
         ) = RecapSkipEngine.Request(
             "tt0000001", 1, episode, source(file).let { file -> ByteRangeSource { start, length -> beforeReading(); file.read(start, length) } },
             fileName = "Show.S01E0$episode.mkv", positionMs = { positionMs },
             onReadingBeginning = { isWaitedFor = true },
             cards = TitleCards(if (isExpected) listOf(TitleCards.Seen(1, 3, TitleCard.KNOWN.first())) else emptyList(), season = 1, episode),
-            looksOf = { _, keys ->
-                beforeLooks()
-                lookedAt += keys.keys
-                film.looks(everythingIn = 0L..0L).filter { it.timeMs in keys }
-            },
+            looksOf = { _, keys -> beforeLooks(); film.looksOf(keys) },
+            lookThrough = { _, group, onLook -> onLookingCloser(); film.lookThrough(group, onLook) },
         )
     }
 
@@ -1056,7 +1084,7 @@ class RecapSubtitleSourcesTest {
                 .plan(update.segments, update.previewEndingAt, VideoPictureLog(), positionMs = 0, canMissRecap = update.canMissRecap)
             assertEquals(listOf(0L to episode.firstNewMs), planned.map { it.startMs to it.endMs })
             // It is looked for where most recaps end first, and the start waits for it only where one has to come.
-            assertTrue("$cardMs: ${episode.lookedAt.first()}", episode.lookedAt.first() in 100_000..130_000)
+            assertTrue("$cardMs: ${episode.film.lookedAt.first()}", episode.film.lookedAt.first() in 100_000..130_000)
             assertEquals(isExpected, episode.isWaitedFor)
         }
         for (request in listOf(Silent(118_000).request(episode = 1), Silent(118_000).request(positionMs = 100_000))) {
@@ -1148,7 +1176,7 @@ class RecapSubtitleSourcesTest {
 
             // They arrive when some pictures were looked at already, where other recaps end.
             val request = episode.request(isExpected = isExpected, beforeLooks = {
-                if (episode.lookedAt.size >= guesses) {
+                if (episode.film.lookedAt.size >= guesses) {
                     haveGuessed.complete(Unit)
                     isTold.await()
                 }
@@ -1166,13 +1194,21 @@ class RecapSubtitleSourcesTest {
         .map { it.startMs to it.endMs }
 
     /** An episode with words of its own and a title card behind its recap, some of which cannot be told from new scenes. */
-    private inner class WithCard(unknownLines: Int, isInPause: Boolean = true) {
+    private inner class WithCard(
+        unknownLines: Int,
+        isInPause: Boolean = true,
+        /** Key pictures are six seconds apart, and none shows the card. */
+        isWide: Boolean = false,
+        /** Nobody talks for a while where the words have the end of the recap, too. */
+        hasOtherPause: Boolean = false,
+        card: TitleCard = TitleCard.KNOWN.first(),
+    ) {
         private val script = RecapTestScript(33)
         val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
         private val lines = RecapTestEpisode().apply {
             say("Previously on the show", pauseAfterMs = 700)
             montage(before.filterIndexed { index, _ -> index % 12 == 5 }.take(20).map { it.text })
-            silence(3_000)
+            silence(if (hasOtherPause) 9_000 else 3_000)
             if (unknownLines > 0) sayAll(script.sentences(unknownLines), pauseAfterMs = 1_500)
             if (isInPause) silence(9_000)
             sayAll(script.sentences(400), pauseAfterMs = 1_500)
@@ -1180,29 +1216,15 @@ class RecapSubtitleSourcesTest {
         private val lastWordMs = lines[20 + unknownLines].endMs
         private val cardMs = lastWordMs + 2_000
         val firstNewMs = (lastWordMs + 7_300) * 24 / 1_001 * 1_001 / 24
-        private val pictures = List(24 * 260) { index ->
-            val timeMs = index * 1_001L / 24
-            val bytes = when {
-                index % 48 == 0 -> 9_000
-                timeMs in cardMs until firstNewMs -> 300 + index % 5 * 10
-                timeMs == firstNewMs -> 8_000
-                else -> 2_000 + index % 7 * 100
-            }
-            RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
-        }
-        private val film = LookFilm().apply {
-            scene(untilMs = cardMs, place = 1)
-            card(untilMs = firstNewMs, TitleCard.KNOWN.first())
-            scene(untilMs = 260_000, place = 2)
-        }
-        private val file = RecapTestVideo.build(lines, pictures = pictures)
+        val film = CardFilm(cardMs, firstNewMs, isWide, card)
+        private val file = RecapTestVideo.build(lines, pictures = film.pictures)
         val notes = ArrayList<String>()
-        var lookedAt = 0
 
-        fun request(isPlaying: Boolean, isExpected: Boolean) = RecapSkipEngine.Request(
+        fun request(isPlaying: Boolean, isExpected: Boolean, beforeLookingCloser: suspend () -> Unit = {}) = RecapSkipEngine.Request(
             "tt0000001", 1, 5, source(file), fileName = "Show.S01E05.mkv", durationMs = { RecapTestVideo.lengthMs(lines) }, isPlaying = isPlaying,
             cards = TitleCards(if (isExpected) listOf(TitleCards.Seen(1, 3, TitleCard.KNOWN.first())) else emptyList(), season = 1, episode = 5),
-            looksOf = { _, keys -> film.looks(everythingIn = 0L..0L).filter { it.timeMs in keys }.also { lookedAt += it.size } },
+            looksOf = { _, keys -> film.looksOf(keys) },
+            lookThrough = { _, group, onLook -> beforeLookingCloser(); film.lookThrough(group, onLook) },
             note = notes::add,
         )
     }
@@ -1246,10 +1268,103 @@ class RecapSubtitleSourcesTest {
             if (isInPause) {
                 // The words are told at once, and that the card can still tell better.
                 for (update in updates) assertTrue(what, update.isCardAwaited || update.seenBefore?.behindCardMs == episode.firstNewMs)
-                assertTrue("$what: ${episode.lookedAt}", episode.lookedAt <= 9)
+                assertTrue("$what: ${episode.film.lookedAt}", episode.film.lookedAt.size <= 9)
             }
             // It is known when the episode is opened the next time.
             if (isFound) assertEquals(episode.firstNewMs, store.loadSeen("tt0000001", 1, 5, store.load("tt0000001", 1, 5)!!.video!!)?.behindCardMs)
+        }
+    }
+
+    @Test
+    fun `a title card between two key pictures is found as well`() = runBlocking {
+        for (unknown in listOf(0, 12)) for (isExpected in listOf(true, false)) for (isPlaying in listOf(true, false)) {
+            val episode = WithCard(unknown, isWide = true)
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) episode.before else null }
+            val updates = ArrayList<RecapSkipEngine.Update>()
+
+            assertTrue(engine.run(episode.request(isPlaying, isExpected)) { updates += it })
+
+            val what = "$unknown $isExpected $isPlaying ${episode.notes}"
+            assertEquals(what, episode.firstNewMs, store.loadSeen("tt0000001", 1, 5, store.load("tt0000001", 1, 5)!!.video!!)?.behindCardMs)
+            if (isPlaying) assertEquals(what, 0L to episode.firstNewMs, updates.last().planned().first())
+            // Of those next to each other, the one that takes the least to store comes first.
+            assertEquals(what, 1, episode.film.lookedCloserFrom.size)
+        }
+    }
+
+    @Test
+    fun `the closer look goes first to where little is stored, not to where the words have the end of the recap`() = runBlocking {
+        for (isPlaying in listOf(true, false)) {
+            val episode = WithCard(unknownLines = 12, isWide = true, hasOtherPause = true)
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) episode.before else null }
+
+            engine.run(episode.request(isPlaying, isExpected = true)) {}
+
+            val what = "$isPlaying ${episode.notes}"
+            assertEquals(what, episode.firstNewMs, store.loadSeen("tt0000001", 1, 5, store.load("tt0000001", 1, 5)!!.video!!)?.behindCardMs)
+            // The start of an episode waits only for the likeliest place.
+            if (!isPlaying) assertEquals(what, 1, episode.film.lookedCloserFrom.size)
+        }
+    }
+
+    @Test
+    fun `without any words a title card between two key pictures is found where little is stored`() = runBlocking {
+        for (cardMs in listOf(60_000L, 118_000L, 201_000L)) for (isExpected in listOf(true, false)) {
+            val episode = Silent(cardMs, isWide = true)
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(episode.request(isExpected = isExpected)) { updates += it }
+
+            // Without a reason to expect a card, that would be too much work.
+            assertEquals(if (isExpected) episode.firstNewMs else null, updates.lastOrNull()?.seenBefore?.behindCardMs)
+            assertEquals(if (isExpected) 1 else 0, episode.film.lookedCloserFrom.size)
+        }
+    }
+
+    @Test
+    fun `a title card that nobody knows is learned although no key picture shows it`() = runBlocking {
+        val newCard = Random(5).let { random -> TitleCard(IntArray(72) { 60 + random.nextInt(120) }) }
+        for (isPlaying in listOf(true, false)) {
+            val episode = WithCard(unknownLines = 0, isWide = true, card = newCard)
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number -> if (number == 4) episode.before else null }
+            val request = episode.request(isPlaying, isExpected = false)
+
+            assertTrue(engine.run(request) { assertNull(it.seenBefore?.behindCardMs) })
+
+            assertTrue("$isPlaying ${episode.notes}", request.cards.ofThisEpisode?.let { newCard.isIn(it.card) } == true)
+        }
+    }
+
+    @Test
+    fun `a TV that is too slow for a closer look is not asked again`() = runBlocking {
+        val episode = Silent(cardMs = 118_000, isWide = true)
+        var asked = 0
+        val request = episode.request(isExpected = true, onLookingCloser = { asked++; error("too slow") })
+
+        RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(request) { assertNull(it.seenBefore?.behindCardMs) }
+
+        assertEquals(1, asked)
+    }
+
+    @Test
+    fun `the start does not wait for a closer look when the words have a recap`() = runBlocking {
+        for (isExpected in listOf(true, false)) {
+            val episode = WithCard(unknownLines = 0, isWide = true)
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number -> if (number == 4) episode.before else null }
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            val isStarted = CompletableDeferred<Unit>()
+
+            val request = episode.request(isPlaying = true, isExpected, beforeLookingCloser = isStarted::await)
+            assertTrue(engine.run(request) {
+                updates += it
+                if (!it.isCardAwaited && it.planned().isNotEmpty()) isStarted.complete(Unit)
+            })
+
+            assertEquals(0L to episode.firstNewMs, updates.last().planned().first())
+            // It does so where the pictures show that the words are wrong and the card has to be somewhere.
+            assertEquals(isExpected, updates.any { it.isLookingCloser })
+            assertFalse(updates.last().isLookingCloser)
         }
     }
 

@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.recap
 
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader.Group
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader.StoredPicture
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -8,7 +10,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.asFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 
 /** When somebody talks in an opening, and where its recap ends, as far as the words have told that by now. */
 internal class OpeningTalk(
@@ -81,6 +90,10 @@ internal class OpeningPictures(
     /** False once it has turned out that nothing tells what the pictures of this video look like. */
     private var canLook = request.looksOf != null
 
+    /** The key pictures from which on everything was looked at, and false once that did not work. */
+    private val lookedCloserFrom = HashSet<Long>()
+    private var canLookCloser = request.lookThrough != null
+
     /** What they have shown. */
     val seen: SeenEdges get() = planner.seen
 
@@ -116,22 +129,88 @@ internal class OpeningPictures(
     }
 
     /**
+     * Key pictures can be so far apart that the card comes and goes between two of them. This looks at what is there as
+     * well, at the likeliest [places], or anywhere when there has to be a card and no words tell of a place. It takes a
+     * TV some seconds for each group, as a picture can need all of those before it. Returns the first picture behind the
+     * card, or null when it was not found.
+     */
+    suspend fun lookCloser(places: Int, isUrgent: Boolean = false): Long? {
+        val opening = groupsWithRoomIn(BehindTitleCard.EARLIEST_MS..BehindTitleCard.LATEST_MS).sortedBy { it.bytesPerSecond }
+        val likely = talk().placesOfCard(length).take(places).flatMap { place -> groupsWithRoomIn(place).sortedBy { it.bytesPerSecond } }
+            .ifEmpty { if (request.cards.isOneExpected) opening else emptyList() }
+        // Nothing moves while the card stands, so it takes less to store than most of the rest does.
+        val little = LITTLE * (opening.getOrNull(opening.size / 2)?.bytesPerSecond ?: 0L)
+        val cardMs = likely.distinctBy { it.fromMs }.filter { it.fromMs !in lookedCloserFrom }.sortedBy { it.bytesPerSecond > little }
+            .take(MOST_GROUPS).asFlow()
+            .onEach { lookedCloserFrom += it.fromMs }
+            .mapNotNull { quietly { reader.readGroup(it.fromMs) { if (!isUrgent) request.playbackFirst.await() } } }
+            // The next one is on its way while one is looked at.
+            .buffer(Channel.RENDEZVOUS)
+            .takeWhile { canLookCloser }
+            .mapNotNull(::lookThrough)
+            .firstOrNull() ?: return null
+        if (plan(cardMs, emptyList()) == null) coroutineScope { seeBehind(cardMs, null) }
+        request.note("found the title card at $cardMs ms, between two key pictures, ${looks.count} pictures looked at")
+        return planner.seen.behindCardMs
+    }
+
+    /** True when the card can come and go between two key pictures at the likeliest place. */
+    suspend fun canMissCard(): Boolean = talk().placesOfCard(length).firstOrNull()?.let { groupsWithRoomIn(it).isNotEmpty() } == true
+
+    /** The groups of this [stretch] that are long enough for the card to be in none of their key pictures. */
+    private suspend fun groupsWithRoomIn(stretch: LongRange): List<Group> =
+        if (!canLook || !canLookCloser) emptyList()
+        else reader.groupsIn(stretch).filter { it.untilMs - it.fromMs > PartPlanner.CARD_STANDS_MS }
+
+    /** Returns the last picture in the [group] that shows the card, if one of them does. */
+    private suspend fun lookThrough(group: List<StoredPicture>): Long? {
+        for (picture in group) pictures.add(picture.timeMs, picture.bytes.size, picture.isKey)
+        var cardMs: Long? = null
+        val isDone = quietly {
+            request.lookThrough?.invoke(reader.videoFormat ?: return@quietly, group) { look ->
+                looks.add(look)
+                if (request.cards.isOneIn(look)) cardMs = look.timeMs
+                cardMs?.let { look.timeMs < it + FLASH_MS } ?: true
+            }
+        }
+        // A TV that is too slow for these is too slow for others.
+        if (isDone == null) canLookCloser = false
+        return cardMs
+    }
+
+    /**
      * Looks at the end of the [recap]. Without a title card that is known, the sizes of the pictures there tell it.
      * Returns the first picture behind it, if that was found.
      */
     suspend fun seeEndOf(recap: RecapSegment): Long? {
         val talk = recap.talk ?: return null
-        if (findEnd() == null && request.cards.isOneExpected) findEnd(everywhere = true)
-        if (planner.seen.behindCardMs == null) {
-            val stretch = PartPlanner.stretchToSeeEndOf(talk)
-            val keys = LinkedHashMap<Long, ByteArray>()
-            if (readAll(stretch.first, stretch.last, keys::put)) planner.isCardLookedFor = true
-            lookAt(keys.filterKeys { it !in tried })
-            plan(stretch.first, listOf(recap))
+        if (findEnd() == null && lookCloser(if (request.cards.isOneExpected) LIKELY_PLACES else 1) == null && request.cards.isOneExpected) {
+            findEnd(everywhere = true)
         }
+        if (planner.seen.behindCardMs == null) seeSizesBehind(recap, talk)
         val endMs = planner.seen.behindCardMs ?: planner.seen.ends[talk]
         request.note("the recap ends at ${endMs ?: "an unknown time"} ms, ${pictures.size} pictures read, ${looks.count} looked at")
         return endMs
+    }
+
+    /**
+     * What stands right before the first new scene is the title card, also when nobody knows it yet. Where a key picture
+     * shows it, the player comes by it. Where none does, [lookCloser] has been there, and the sizes of the pictures behind
+     * the [recap] tell which of those that it saw is the last one before that scene.
+     */
+    suspend fun learnCardBehind(recap: RecapSegment) {
+        val talk = recap.talk ?: return
+        if (lookedCloserFrom.isEmpty() || !canLookCloser || request.cards.ofThisEpisode != null) return
+        seeSizesBehind(recap, talk)
+        request.note("the title card behind this recap is ${if (request.cards.ofThisEpisode == null) "still not known" else "known for other episodes"}")
+    }
+
+    private suspend fun seeSizesBehind(recap: RecapSegment, talk: RecapSegment.Talk) {
+        val stretch = PartPlanner.stretchToSeeEndOf(talk)
+        val keys = LinkedHashMap<Long, ByteArray>()
+        if (readAll(stretch.first, stretch.last, isUrgent = false, keys::put)) planner.isCardLookedFor = true
+        lookAt(keys.filterKeys { it !in tried })
+        plan(stretch.first, listOf(recap))
     }
 
     /** The key pictures to look at next. As long as there are no words, those are where other recaps end. */
@@ -144,21 +223,22 @@ internal class OpeningPictures(
     /** Finds the first picture behind the title card that is up at [cardMs]. The next ones may be on their way already, in [reading]. */
     private suspend fun CoroutineScope.seeBehind(cardMs: Long, reading: Reading?) {
         var lastMs = cardMs
-        for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + LONGEST_CARD_MS)) {
+        for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + BehindTitleCard.LONGEST_CARD_MS)) {
             if (isCard(timeMs)) {
                 lastMs = timeMs
                 continue
             }
             // It is most likely one of those between these two, so they are read while this one is looked at.
             val fromMs = lastMs
-            val between = async { readAll(fromMs, timeMs - 1) }
+            val between = async { areRead(fromMs, timeMs) || readAll(fromMs, timeMs - 1) }
             if (!isLookedAt(timeMs)) {
                 val keys = (reading?.takeIf { timeMs in it.timesMs } ?: read(listOf(timeMs))).keys.await()
                 look(keys.filterKeys { it == timeMs })
             }
             if (!isCard(timeMs)) {
                 between.await()
-                return plan(fromMs, emptyList())
+                plan(fromMs, emptyList())
+                return
             }
             between.cancel()
             lastMs = timeMs
@@ -182,6 +262,10 @@ internal class OpeningPictures(
         })
     }
 
+    /** True when the sizes of all pictures between two key pictures are known. */
+    private fun areRead(fromMs: Long, untilMs: Long): Boolean =
+        pictures.between(fromMs, untilMs).loadedAround(fromMs)?.let { untilMs - it.last <= BlackScreens.HOLE_MS } == true
+
     private suspend fun look(keys: Map<Long, ByteArray>) {
         for ((timeMs, bytes) in keys) pictures.add(timeMs, bytes.size, isKey = true)
         lookAt(keys)
@@ -193,12 +277,19 @@ internal class OpeningPictures(
     }
 
     /** Reads the sizes of all pictures of a stretch. Returns false when that was not possible. */
-    private suspend fun readAll(fromMs: Long, untilMs: Long, onKeyPicture: ((Long, ByteArray) -> Unit)? = null): Boolean = quietly {
-        reader.readPictureSizes(fromMs, untilMs, pictures, onKeyPicture) { if (!request.isPlaying) request.playbackFirst.await() }
+    private suspend fun readAll(
+        fromMs: Long,
+        untilMs: Long,
+        isUrgent: Boolean = request.isPlaying,
+        onKeyPicture: ((Long, ByteArray) -> Unit)? = null,
+    ): Boolean = quietly {
+        reader.readPictureSizes(fromMs, untilMs, pictures, onKeyPicture) { if (!isUrgent) request.playbackFirst.await() }
     } == true
 
-    private fun plan(positionMs: Long, parts: List<RecapSegment>) {
+    /** Returns the first picture behind the title card, once that is known. */
+    private fun plan(positionMs: Long, parts: List<RecapSegment>): Long? {
         planner.plan(parts, { null }, pictures, positionMs, looks, canMissRecap = true)
+        return planner.seen.behindCardMs
     }
 
     private suspend fun <T> quietly(block: suspend () -> T): T? = try {
@@ -216,13 +307,20 @@ internal class OpeningPictures(
          */
         const val LIKELIEST = 8
         const val LIKELY = 16
+        const val LIKELY_PLACES = 4
         private const val MOST_URGENT = 32
 
         /** How many are read together. */
         private const val AT_ONCE = 4
 
-        /** For how long the card can go on. */
-        private const val LONGEST_CARD_MS = 8_000L
+        /** The groups with a card in them took 0.6 to 0.9 of what those around them did. */
+        private const val LITTLE = 0.9f
+
+        /** So many keep a TV busy for up to a minute. */
+        private const val MOST_GROUPS = 8
+
+        /** The card is over when nothing was seen of it for this long. */
+        private const val FLASH_MS = 200L
         private const val SEARCH_MS = 16_000L
 
         /** Without words, or when they have a pause at another place than the card, it can be anywhere. */

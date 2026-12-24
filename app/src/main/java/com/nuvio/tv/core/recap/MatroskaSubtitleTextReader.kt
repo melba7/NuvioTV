@@ -60,8 +60,16 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     /** A place where the picture can be started from, and where in the file it is stored. */
     class KeyPicture internal constructor(val timeMs: Long, val position: Long)
 
+    /** All that is stored from one key picture up to the next. */
+    internal class Group(val fromMs: Long, val untilMs: Long, bytes: Long) {
+        val bytesPerSecond: Long = bytes * 1_000L / maxOf(untilMs - fromMs, 1L)
+    }
+
     /** How the video is stored, and what a decoder needs besides its pictures. */
     class VideoFormat internal constructor(val codecId: String, val setUp: ByteArray)
+
+    /** A picture as it is stored. */
+    class StoredPicture internal constructor(val timeMs: Long, val isKey: Boolean, val bytes: ByteArray)
 
     private var segmentDataStart = 0L
     private var timestampScaleNs = 1_000_000L
@@ -337,7 +345,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val first = keyPictures.lastOrNull { it.timeMs <= fromMs } ?: return false
         val last = keyPictures.firstOrNull { it.timeMs > untilMs } ?: return false
         if (last.position - first.position !in 1..MAX_PICTURES_BYTES) return false
-        return readPictures(first, last.position, PICTURES_READ_BYTES, onKeyPicture != null, beforeEach) { timeMs, picture, bytes ->
+        return readPictures(first, last.position, PICTURES_READ_BYTES, { it && onKeyPicture != null }, beforeEach) { timeMs, picture, bytes ->
             log.add(timeMs, picture.bytes, picture.isKey)
             if (bytes != null) onKeyPicture?.invoke(timeMs, bytes)
             true
@@ -350,18 +358,39 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return keyPictures.map { it.timeMs }.filter { it in within }
     }
 
+    /** The groups that are shown in this stretch, at least in part. How much they take is known from the index alone. */
+    internal suspend fun groupsIn(stretch: LongRange): List<Group> {
+        findKeyPictures()
+        return keyPictures.zipWithNext { key, next -> Group(key.timeMs, next.timeMs, next.position - key.position) }
+            .filter { it.untilMs > stretch.first && it.fromMs < stretch.last }
+    }
+
     /** Reads the key pictures at the [timesMs], as they are stored, all of them together. One that cannot be read is left out. */
     internal suspend fun readKeyPictures(timesMs: List<Long>, beforeEach: suspend () -> Unit = {}): Map<Long, ByteArray> = coroutineScope {
         keyPictures.zipWithNext().filter { (key, _) -> key.timeMs in timesMs }.map { (key, next) ->
             async {
                 var stored: ByteArray? = null
-                readPictures(key, next.position, KEY_PICTURE_READ_BYTES, withKeyPictures = true, beforeEach) { _, _, bytes ->
+                readPictures(key, next.position, KEY_PICTURE_READ_BYTES, { it }, beforeEach) { _, _, bytes ->
                     stored = bytes
                     bytes == null
                 }
                 stored?.let { key.timeMs to it }
             }
         }.awaitAll().filterNotNull().toMap()
+    }
+
+    /**
+     * Reads the key picture at [keyMs] and all that are stored behind it up to the next one, in that order, which is
+     * the one to decode them in. Null when that is too much or not possible.
+     */
+    internal suspend fun readGroup(keyMs: Long, beforeEach: suspend () -> Unit = {}): List<StoredPicture>? {
+        val (key, next) = keyPictures.zipWithNext().firstOrNull { (key, _) -> key.timeMs == keyMs } ?: return null
+        if (next.position - key.position !in 1..MAX_GROUP_BYTES) return null
+        val pictures = ArrayList<StoredPicture>()
+        val isRead = readPictures(key, next.position, PICTURES_READ_BYTES, { true }, beforeEach) { timeMs, picture, bytes ->
+            pictures.add(StoredPicture(timeMs, picture.isKey, bytes ?: return@readPictures false))
+        }
+        return pictures.takeIf { isRead && it.isNotEmpty() }
     }
 
     /** Nobody waits for the index of a file without subtitles when it is opened, so that is read only now. */
@@ -373,15 +402,16 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
 
     /**
      * Goes through the pictures from [first] on, in the order they are stored, for as long as [onPicture] wants more.
-     * It is given a key picture as it is stored, if [withKeyPictures] are asked for. [atOnce] is how much is read.
+     * It is given the bytes of those that are [wanted], which is told whether it is a key picture. [atOnce] is how
+     * much is read.
      */
     private suspend fun readPictures(
         first: KeyPicture,
         endsAt: Long,
         atOnce: Int,
-        withKeyPictures: Boolean,
+        wanted: (isKey: Boolean) -> Boolean,
         beforeEach: suspend () -> Unit,
-        onPicture: (timeMs: Long, picture: StoredPicture, bytes: ByteArray?) -> Boolean,
+        onPicture: (timeMs: Long, picture: PictureBlock, bytes: ByteArray?) -> Boolean,
     ): Boolean {
         // Where in the file the bytes begin that are at hand, and where in them the next element is.
         var bytesAt = first.position
@@ -395,7 +425,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             var needed = if (element == null) p + BLOCK_HEAD_BYTES else element.dataStart + BLOCK_HEAD_BYTES
             if (element != null && needed <= bytes.size) {
                 val isWhole = element.id == ID_BLOCK_GROUP ||
-                    withKeyPictures && element.id == ID_SIMPLE_BLOCK && pictureIn(bytes, element)?.isKey == true
+                    element.id == ID_SIMPLE_BLOCK && pictureIn(bytes, element)?.let { wanted(it.isKey) } == true
                 if (isWhole) needed = element.end.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             if (p < 0 || needed > bytes.size) {
@@ -420,7 +450,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 ID_SIMPLE_BLOCK, ID_BLOCK_GROUP -> pictureIn(bytes, element)?.let { picture ->
                     // The first one is known from the index, and tells when its cluster starts.
                     if (clusterTicks == Long.MIN_VALUE) clusterTicks = firstTicks - picture.ticks
-                    val stored = if (withKeyPictures && picture.isKey) bytes.copyOfRange(picture.at, picture.at + picture.bytes) else null
+                    val stored = if (wanted(picture.isKey)) bytes.copyOfRange(picture.at, picture.at + picture.bytes) else null
                     if (!onPicture(ticksToMs(clusterTicks + picture.ticks), picture, stored)) return true
                 }
             }
@@ -436,10 +466,10 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return true
     }
 
-    private class StoredPicture(val ticks: Long, /** Where it begins. */ val at: Int, val bytes: Int, val isKey: Boolean)
+    private class PictureBlock(val ticks: Long, /** Where it begins. */ val at: Int, val bytes: Int, val isKey: Boolean)
 
     /** The picture in a block of the video track, or null when it is a block of another one. */
-    private fun pictureIn(bytes: ByteArray, element: Ebml.Element): StoredPicture? {
+    private fun pictureIn(bytes: ByteArray, element: Ebml.Element): PictureBlock? {
         var block = element
         var isKey = false
         if (element.id == ID_BLOCK_GROUP) {
@@ -456,7 +486,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val head = block.dataStart + number.length
         val ticks = ((bytes[head].toInt() shl 8) or (bytes[head + 1].toInt() and 0xFF)).toShort().toLong()
         if (element.id == ID_SIMPLE_BLOCK) isKey = bytes[head + 2].toInt() and 0x80 != 0
-        return StoredPicture(ticks, head + 3, (block.end - head - 3).toInt(), isKey)
+        return PictureBlock(ticks, head + 3, (block.end - head - 3).toInt(), isKey)
     }
 
     /** The index gives a place up to the length of a cluster's header before the block itself. */
@@ -682,6 +712,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         /** Some 15 seconds of the largest videos. */
         private const val MAX_PICTURES_BYTES = 60L * 1024 * 1024
         private const val PICTURES_READ_BYTES = 1024 * 1024
+        private const val MAX_GROUP_BYTES = 8L * 1024 * 1024
 
         /** Most key pictures take less. */
         private const val KEY_PICTURE_READ_BYTES = 256 * 1024

@@ -82,15 +82,17 @@ internal class PartPlanner(
     /**
      * True once the pictures have told all they can about where the recap among the [parts] ends. The sizes can
      * tell it first, but a title card behind the end that they give shows that they are wrong. So nothing is
-     * settled before the [looks] have got to where it would have been seen.
+     * settled before the [looks] have got to where it would have been seen. [keyPictures] are all there are in the
+     * video, as far as that is known.
      */
-    fun isEndSettled(parts: List<RecapSegment>, looks: PictureLooks?): Boolean {
+    fun isEndSettled(parts: List<RecapSegment>, looks: PictureLooks?, keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()): Boolean {
         if (behindCard.timeMs != null) return true
-        val talk = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk
-        if (talk == null || talk !in ends) return false
+        val talk = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk ?: return false
+        val endMs = ends[talk] ?: return false
         if (looks == null || seenBefore?.isEndSureOf(talk) == true) return true
-        // All episodes of a season have the card. If it is not here, the words have the end at a wrong place.
-        if (cards.isOneExpected) return false
+        // All episodes of a season have the card. If a key picture could show it and does not, the words have the end at a wrong place.
+        val canCardBeSeen = keyPictures.isEmpty() || keyPictures.any { it.timeMs in endMs - CARD_STANDS_MS..endMs - SIZES_LATE_MS }
+        if (cards.isOneExpected && canCardBeSeen) return false
         val untilMs = talk.lastWordMs + CARD_COMES_WITHIN_MS
         return looks.between(untilMs, untilMs + AHEAD_MS).isNotEmpty()
     }
@@ -189,6 +191,8 @@ internal class PartPlanner(
             val overlapping = left.filter { it.startMs < part.endMs && part.startMs < it.endMs }
             left.removeAll(overlapping)
             val first = overlapping.filter { it.isCertain && it.startMs < part.startMs }.minByOrNull { it.startMs } ?: part
+            // A title card that does not move at all takes as little to store as a black screen.
+            if (first.kind == RecapSegmentKind.RECAP) first.talk?.let { ends[it] = black.untilMs }
             planned.add(planned(first, now, black.untilMs, endsInBlack = true))
         }
         // Not every release of a show has the black screens, so this one has to show it as well.
@@ -413,8 +417,8 @@ internal class PartPlanner(
         /** The longest title sequence that was seen had its card up 16 seconds after the last word of the recap. */
         private const val CARD_COMES_WITHIN_MS = 20_000L
 
-        /** There were cards of only two seconds as well. Key pictures are two seconds apart. */
-        private const val CARD_STANDS_MS = 2_100L
+        /** There were cards of only two seconds as well. Key pictures are mostly two seconds apart. */
+        const val CARD_STANDS_MS = 2_100L
 
         /** The sizes show a cut up to this long after the first picture behind it. */
         private const val SIZES_LATE_MS = 150L

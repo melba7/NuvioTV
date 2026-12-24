@@ -10,7 +10,7 @@ internal class SeenEdges(
     val starts: Map<RecapSegment.Talk, Long>,
     /** What the words took for a preview and turned out to be a scene. */
     val scenes: Set<RecapSegment.Talk>,
-    /** Where parts end that do not end in black. */
+    /** Where parts end, by the talk they were found in. Previews that end in black are not among them. */
     val ends: Map<RecapSegment.Talk, Long> = emptyMap(),
     /** Where previews start by their sign, and whether that is sure. */
     val signed: Map<Long, Boolean> = emptyMap(),

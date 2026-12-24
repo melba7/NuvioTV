@@ -104,6 +104,28 @@ class TitleCardTest {
     }
 
     @Test
+    fun `a card that does not move at all is learned too, although its pictures are as small as black ones`() {
+        val film = SizeFilm()
+        film.scene(until = 120_000)
+        film.black(lengthMs = 4_500)
+        val newSceneMs = film.scene(until = 160_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 120_000, place = 1)
+        seen.card(newSceneMs, newCard)
+        seen.scene(untilMs = 160_000, place = 2)
+        val looks = PictureLooks()
+        seen.looks(everythingIn = 0L..0L).forEach { looks.add(it) }
+        val cards = TitleCards(season = 2, episode = 3)
+        val planner = PartPlanner(cards = cards)
+        val part = listOf(recap(lastWordMs = 118_000, nextMs = 150_000))
+
+        assertEquals(newSceneMs, planner.plan(part, nothing, film.log, positionMs = 118_000, looks).single().endMs)
+
+        assertTrue(planner.isEndSettled(part, looks))
+        assertTrue(newCard.isIn(cards.ofThisEpisode!!.card))
+    }
+
+    @Test
     fun `behind the title card there is no recap any more, even if the words did not tell of one`() {
         val opening = Opening(TitleCard.KNOWN.first())
         fun plan(canMissRecap: Boolean) =
@@ -171,6 +193,35 @@ class TitleCardTest {
             assertTrue(PartPlanner(seenBefore = itsPlanner.seen, cards = cards).isEndSettled(itsPart, PictureLooks()))
         }
         assertFalse(PartPlanner().isEndSettled(itsPart, looks = null))
+
+        // Key pictures can be so far apart that none of them would show it.
+        val itsPlanner = PartPlanner(cards = expected)
+        val looks = upTo(ofNewSeason.looks, lastWordMs + 23_000)
+        itsPlanner.plan(itsPart, nothing, ofNewSeason.log, positionMs = lastWordMs, looks)
+        for ((beforeEndMs, isSettled) in listOf(1_000 to false, 3_000 to true, -500 to true)) {
+            val keyPictures = listOf(MatroskaSubtitleTextReader.KeyPicture(ofNewSeason.newSceneMs - beforeEndMs, 0))
+            assertEquals(isSettled, itsPlanner.isEndSettled(itsPart, looks, keyPictures))
+        }
+    }
+
+    @Test
+    fun `something that shines over the card for a moment is not its end`() {
+        val film = SizeFilm()
+        film.scene(until = 118_000)
+        film.card(until = 122_500)
+        val newSceneMs = film.scene(until = 140_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 118_000, place = 1)
+        seen.card(untilMs = 121_000, TitleCard.KNOWN.first())
+        seen.shot(untilMs = 121_150, place = 3, camera = 1)
+        seen.card(newSceneMs, TitleCard.KNOWN.first())
+        seen.scene(untilMs = 140_000, place = 2)
+        val looks = PictureLooks()
+        seen.looks(everythingIn = 117_000L..124_000L).forEach { looks.add(it) }
+
+        val behindMs = BehindTitleCard(null, TitleCards()).find(looks, film.log)!!
+
+        assertTrue("$behindMs, not $newSceneMs", abs(behindMs - newSceneMs) <= 1)
     }
 
     @Test

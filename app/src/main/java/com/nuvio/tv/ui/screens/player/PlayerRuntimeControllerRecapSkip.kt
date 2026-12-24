@@ -133,6 +133,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
                     cards = cards,
                     looksOf = { video, pictures -> looksOfKeyPictures(video, pictures) { hasRenderedFirstFrame && !isStartHeld } },
+                    lookThrough = { video, pictures, onLook -> lookThrough(video, pictures, { hasRenderedFirstFrame && !isStartHeld }, onLook) },
                     note = { Log.d(RECAP_SKIP_TAG, it) },
                 )
                 val done = recapSkipRepository.detect(request) { update ->
@@ -148,6 +149,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         parts.lineCount = if (update.complete) update.text.lineCount else 0
                         parts.canMissRecap = update.canMissRecap
                         parts.isCardAwaited = update.isCardAwaited
+                        parts.isLookingCloser = update.isLookingCloser
                         seamlessCuts.isLooking = true
                         parts.seenBefore = update.seenBefore
                         parts.previewEndingAt = update.previewEndingAt
@@ -162,6 +164,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                 parts.canMissRecap = parts.canMissRecap || parts.found.isEmpty() && episode > 1
                 parts.isWithoutWords = true
                 parts.isCardAwaited = false
+                parts.isLookingCloser = false
                 parts.changed.trySend(Unit)
                 Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
                 // A link can need a moment before it plays the episode and not a clip saying so. If
@@ -234,6 +237,9 @@ internal class RecapParts(val showId: String) {
 
     /** True while the title card is looked for, see [RecapSkipEngine.Update]. */
     var isCardAwaited = false
+
+    /** True while that takes longer, as no key picture may show it. */
+    var isLookingCloser = false
 
     /** True as long as the parts are [planned] without what that will tell. */
     var isPlannedWithoutCard = false
@@ -357,22 +363,23 @@ private suspend fun PlayerRuntimeController.planParts(
             val positionMs = currentPlaybackPositionMs() ?: 0L
             parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap) }
             parts.isEndOfRecapSeen = planner.seen.behindCardMs != null
-            parts.isEndOfRecapSettled = planner.isEndSettled(found, looks)
+            parts.isEndOfRecapSettled = planner.isEndSettled(found, looks, parts.keyPictures)
             showPlan(parts, parts.toSkip(parts.known))
             RecapSkipPreferences.noteEndsInBlack(context, showId, planner.seenToEndInBlack)
             if (signs.learned != keptSigns) {
                 keptSigns = signs.learned
                 RecapSkipPreferences.rememberSigns(context, showId, keptSigns)
             }
-            val card = cards.ofThisEpisode
-            if (card != null && card !== keptCard) RecapSkipPreferences.rememberCard(context, showId, card)
-            keptCard = card
             val video = RecapVideoMark(_playbackTimeline.value.duration, RecapVideoMark.hashOf(fileName))
             if (planner.seenCount > keptCount && video.lengthMs > 0L) {
                 keptCount = planner.seenCount
                 recapSkipRepository.saveSeen(showId, season, episode, video, planner.seen)
             }
         }
+        // The search for it can learn it as well.
+        val card = cards.ofThisEpisode
+        if (card != null && card !== keptCard) RecapSkipPreferences.rememberCard(context, showId, card)
+        keptCard = card
         parts.isPlannedWithoutCard = isCardAwaited
         // The card can still tell of a recap that the words do not show.
         if (!isCardAwaited || parts.planned.any { it.kind == RecapSegmentKind.RECAP }) parts.isOpeningKnown = true
@@ -635,9 +642,11 @@ private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
     if (!parts.isEndOfRecapSettled) {
         parts.awaitsEnd = true
         try {
-            holdStart(parts, LONGEST_WAIT_FOR_END_MS) {
+            holdStart(parts, LONGEST_WAIT_FOR_CARD_MS) {
                 val loadedMs = _exoPlayer?.let { it.bufferedPosition - it.currentPosition } ?: 0L
-                parts.isEndOfRecapSettled || !parts.isPlannedWithoutCard && !isWorthWaitingForEnd(loadedMs, tookMs())
+                parts.isEndOfRecapSettled || !parts.isPlannedWithoutCard && !isWorthWaitingForEnd(loadedMs, tookMs()) ||
+                    // The words are wrong about it by then, and the right one is about to be found.
+                    !parts.isLookingCloser && tookMs() > LONGEST_WAIT_FOR_END_MS
             }
         } finally {
             parts.awaitsEnd = false
@@ -952,6 +961,9 @@ private const val LONGEST_HOLD_ON_SLOW_SERVER_MS = 6_000L
 /** Where a recap ends shows once this much behind its last words is loaded, most of the time. */
 private const val USUAL_WAY_TO_END_MS = 9_000L
 private const val LONGEST_WAIT_FOR_END_MS = 3_500L
+
+/** Looking at what is between two key pictures takes a TV some seconds. */
+private const val LONGEST_WAIT_FOR_CARD_MS = 6_000L
 private const val FIRST_BYTES_WITHIN_MS = 1_200L
 private const val PICTURE_COMES_WITHIN_MS = 1_000L
 

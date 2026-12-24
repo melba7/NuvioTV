@@ -6,6 +6,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,6 +62,36 @@ class PictureSizesTest {
         assertTrue("read ${reads.sumOf { it.count() }}, and $withOthers with the others", reads.sumOf { it.count() } * 3 < withOthers * 2)
         assertEquals("V_MPEG4/ISO/AVC", reader.videoFormat?.codecId)
         assertArrayEquals(RecapTestVideo.SET_UP, reader.videoFormat?.setUp)
+    }
+
+    @Test
+    fun `reads all pictures from one key picture up to the next in the order they are stored`() = runBlocking {
+        val random = Random(3)
+        val pictures = List(480) { index ->
+            // Every second pair is stored the other way round.
+            val shown = when (index % 96) { in 1..92 step 4 -> index + 1; in 2..92 step 4 -> index - 1; else -> index }
+            val isKey = index % 96 == 0
+            val bytes = if (isKey) 90_000 else if (index in 192 until 288) random.nextInt(60, 1_000) else random.nextInt(1_000, 30_000)
+            Picture(shown * 1_001L / 24, bytes, isKey, inGroup = index % 5 == 0)
+        }
+        val file = RecapTestVideo.build(cues, pictures = pictures)
+        val reader = MatroskaSubtitleTextReader { start, length -> file.copyOfRange(start.toInt(), minOf(file.size, start.toInt() + length)) }
+        assertTrue(reader.open())
+        val requests = reader.requests
+
+        val groups = reader.groupsIn(4_100L..12_100L)
+
+        assertEquals(listOf(4_004L to 8_008L, 8_008L to 12_012L, 12_012L to 16_016L), groups.map { it.fromMs to it.untilMs })
+        assertEquals("known from the index alone", requests, reader.requests)
+        assertEquals(8_008L, groups.minBy { it.bytesPerSecond }.fromMs)
+        for (group in groups) {
+            val stored = pictures.subList((group.fromMs * 24 / 1_001).toInt(), (group.untilMs * 24 / 1_001).toInt())
+            val read = reader.readGroup(group.fromMs)!!
+            assertEquals(stored.map { it.timeMs to it.isKey }, read.map { it.timeMs to it.isKey })
+            for ((picture, itself) in stored.zip(read)) assertArrayEquals(picture.stored, itself.bytes)
+        }
+        assertNull("no key picture is there", reader.readGroup(5_000))
+        assertNull("nothing tells where the last one ends", reader.readGroup(16_016))
     }
 
     @Test

@@ -16,12 +16,15 @@ import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.AvcConfig
 import androidx.media3.extractor.HevcConfig
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader.StoredPicture
 import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader.VideoFormat
 import com.nuvio.tv.core.recap.PictureLook
+import com.nuvio.tv.core.recap.PictureUse
 import com.nuvio.tv.core.recap.withStartCodes
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 /** Decodes a few pictures on the processor. */
@@ -55,8 +58,11 @@ internal class PictureDecoder(val format: Format) {
         return !isEncoder && isSoftware && supportedTypes.any { it.equals(mimeType, ignoreCase = true) }
     }
 
-    /** Hands on what the [pictures] look like. The first of them can be decoded without others. */
-    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, onLook: (PictureLook) -> Unit) {
+    /**
+     * Hands on what the [pictures] look like, in the order in which they are shown, until that [isEnough]. The first
+     * of them can be decoded without others.
+     */
+    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, isEnough: () -> Boolean = { false }, onLook: (PictureLook) -> Unit) {
         val untilMs = SystemClock.elapsedRealtime() + PATIENCE_MS + pictures.size * PATIENCE_PER_PICTURE_MS
         var given = 0
         while (true) {
@@ -81,7 +87,7 @@ internal class PictureDecoder(val format: Format) {
                 if (look.timeMs >= pictures[0].timeMs) onLook(look)
             }
             codec.releaseOutputBuffer(index, false)
-            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || isEnough()) break
         }
         // Ready for others, which do not have to follow these.
         codec.flush()
@@ -118,20 +124,23 @@ internal class PictureDecoder(val format: Format) {
     }
 }
 
-/**
- * What key pictures look like that were read straight out of the file. They are given as they are stored there, by
- * their time. While a video [isPlaying], that takes longer.
- */
-internal suspend fun looksOfKeyPictures(
-    video: VideoFormat,
-    pictures: Map<Long, ByteArray>,
-    isPlaying: () -> Boolean = { true },
-): List<PictureLook> {
-    if (pictures.isEmpty()) return emptyList()
-    val setUp = ParsableByteArray(video.setUp)
+/** What a decoder has to know about a video that is read straight out of its file. */
+private class FileVideo(
+    val format: Format,
+    /** In the file each piece of a picture stands behind its length, and this is how many bytes that has. */
+    private val lengthBytes: Int,
+) {
+    val setUp: ByteArray = ByteArrayOutputStream().also { out -> format.initializationData.forEach { out.write(it) } }.toByteArray()
+
+    fun picture(timeMs: Long, stored: ByteArray) = PictureGroup.Picture(timeMs, withStartCodes(stored, lengthBytes))
+}
+
+/** Null when its pictures cannot be decoded here. */
+private fun VideoFormat.forDecoder(): FileVideo? {
+    val setUp = ParsableByteArray(setUp)
     val format = Format.Builder()
     val lengthBytes: Int
-    when (video.codecId) {
+    when (codecId) {
         "V_MPEG4/ISO/AVC" -> AvcConfig.parse(setUp).let {
             format.setSampleMimeType(MimeTypes.VIDEO_H264).setWidth(it.width).setHeight(it.height).setInitializationData(it.initializationData)
             lengthBytes = it.nalUnitLengthFieldLength
@@ -140,25 +149,28 @@ internal suspend fun looksOfKeyPictures(
             format.setSampleMimeType(MimeTypes.VIDEO_H265).setWidth(it.width).setHeight(it.height).setInitializationData(it.initializationData)
             lengthBytes = it.nalUnitLengthFieldLength
         }
-        else -> return emptyList()
+        else -> return null
     }
-    val groups = pictures.map { (timeMs, bytes) -> PictureGroup.Picture(timeMs, withStartCodes(bytes, lengthBytes)) }
-    return looksOf(format.build(), groups, isPlaying)
+    return FileVideo(format.build(), lengthBytes).takeIf { PictureDecoder.canDecode(it.format) }
 }
 
-private suspend fun looksOf(
-    format: Format,
-    pictures: List<PictureGroup.Picture>,
-    isPlaying: () -> Boolean,
+/**
+ * What key pictures look like that were read straight out of the file. They are given as they are stored there, by
+ * their time. While a video [isPlaying], that takes longer.
+ */
+internal suspend fun looksOfKeyPictures(
+    video: VideoFormat,
+    pictures: Map<Long, ByteArray>,
+    isPlaying: () -> Boolean = { true },
 ): List<PictureLook> = withContext(Dispatchers.IO) {
-    if (!PictureDecoder.canDecode(format)) return@withContext emptyList()
-    val setUp = ByteArrayOutputStream().also { out -> format.initializationData.forEach { out.write(it) } }.toByteArray()
+    if (pictures.isEmpty()) return@withContext emptyList()
+    val file = video.forDecoder() ?: return@withContext emptyList()
     val looks = ArrayList<PictureLook>(pictures.size)
-    val decoder = PictureDecoder(format)
+    val decoder = PictureDecoder(file.format)
     try {
         // Each by itself, as they are not from one place in the video.
-        for (picture in pictures) {
-            decoder.decode(setUp, listOf(picture)) { looks.add(it) }
+        for ((timeMs, stored) in pictures) {
+            decoder.decode(file.setUp, listOf(file.picture(timeMs, stored))) { looks.add(it) }
             // Leaves most of the processor to the video.
             if (isPlaying()) delay(REST_MS)
         }
@@ -168,4 +180,30 @@ private suspend fun looksOf(
     looks
 }
 
+/**
+ * Tells what the [pictures] look like that are stored from one key picture to the next, for as long as [onLook] wants
+ * to know. Those that no other one needs are left out. While a video [isPlaying], that takes longer.
+ */
+internal suspend fun lookThrough(
+    video: VideoFormat,
+    pictures: List<StoredPicture>,
+    isPlaying: () -> Boolean = { true },
+    onLook: (PictureLook) -> Boolean,
+) = withContext(Dispatchers.IO) {
+    val file = video.forDecoder() ?: return@withContext
+    val use = PictureUse(isHevc = file.format.sampleMimeType == MimeTypes.VIDEO_H265)
+    val needed = pictures.map { file.picture(it.timeMs, it.bytes) }.filter { use.isNeededByOthers(it.bytes, 0, it.bytes.size) }
+    val decoder = PictureDecoder(file.format)
+    try {
+        var isEnough = false
+        decoder.decode(file.setUp, needed, { isEnough || !isActive }) {
+            isEnough = isEnough || !onLook(it)
+            if (isPlaying()) Thread.sleep(SHORT_REST_MS)
+        }
+    } finally {
+        decoder.release()
+    }
+}
+
 private const val REST_MS = 50L
+private const val SHORT_REST_MS = 10L

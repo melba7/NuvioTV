@@ -178,9 +178,8 @@ internal class BehindTitleCard(
     fun find(looks: PictureLooks, log: VideoPictureLog): Long? {
         if (timeMs != null) return timeMs
         val opening = looks.between(EARLIEST_MS, LATEST_MS)
-        var last = opening.indexOfFirst { cards.isOneIn(it) }
-        if (last < 0) return null
-        while (last < opening.lastIndex && cards.isOneIn(opening[last + 1])) last++
+        val firstMs = opening.firstOrNull { cards.isOneIn(it) }?.timeMs ?: return null
+        val last = opening.indexOfLast { it.timeMs <= firstMs + LONGEST_CARD_MS && cards.isOneIn(it) }
         val cardMs = opening[last].timeMs
         // It may go on as long as nothing else was seen behind it.
         val otherMs = opening.getOrNull(last + 1)?.timeMs ?: return null
@@ -212,8 +211,11 @@ internal class BehindTitleCard(
         const val EARLIEST_MS = 45_000L
         const val LATEST_MS = 230_000L
 
+        /** For how long the card can go on. */
+        const val LONGEST_CARD_MS = 8_000L
+
         /** Key pictures are not further apart than this. */
-        private const val LONGEST_GROUP_MS = 12_000L
+        const val LONGEST_GROUP_MS = 12_000L
 
         /** In the card a picture took a fifth of what the key picture takes at most, and the first one behind it more than all of that. */
         private const val CLEAR_SHARE_OF_KEY = 0.5f
