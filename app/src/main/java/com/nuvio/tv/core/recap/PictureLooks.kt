@@ -64,6 +64,10 @@ internal class PictureLooks {
         while (looks.size > MAX_LOOKS) looks.pollFirstEntry()
     }
 
+    /** All of them at once, so that nobody sees a part of them. */
+    @Synchronized
+    fun addAll(looks: List<PictureLook>) = looks.forEach(::add)
+
     /** Those of the pictures shown inside [fromMs, untilMs), in order. */
     @Synchronized
     fun between(fromMs: Long, untilMs: Long): List<PictureLook> =
@@ -73,4 +77,21 @@ internal class PictureLooks {
         /** Some 10 MB. */
         const val MAX_LOOKS = 12_000
     }
+}
+
+/**
+ * Adds what pictures look like that are looked at one after the other, up to the one at [lastMs]. What comes behind
+ * them can be known already, and a few missing pictures are no gap, as some are never looked at. So the last ones
+ * are kept back until there are all of them. Otherwise a shot behind them would seem to start before its time.
+ */
+internal class LooksInTurn(private val looks: PictureLooks, lastMs: Long) {
+    private val keptBackFromMs = lastMs - StartFinder.MAX_GAP_MS
+    private val keptBack = ArrayList<PictureLook>()
+
+    fun add(look: PictureLook) {
+        if (look.timeMs < keptBackFromMs) looks.add(look) else keptBack.add(look)
+    }
+
+    /** Told behind the last one. */
+    fun finish() = looks.addAll(keptBack)
 }

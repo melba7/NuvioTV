@@ -421,6 +421,28 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `a start is not settled as long as the last pictures before it are still to be looked at`() {
+        val start = signedPreview()
+        val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)
+        startMs(planner, part)
+        val (before, behind) = signedLooks.looks(everythingIn = planner.stretchesToSee(listOf(part)).single()).partition { it.timeMs < start }
+
+        // Those with the sign tell more, so they come first.
+        looks.addAll(behind)
+        val inTurn = LooksInTurn(looks, lastMs = before.last().timeMs)
+        for (look in before) {
+            inTurn.add(look)
+            startMs(planner, part)
+            assertEquals("with the picture at ${look.timeMs}", listOf(false), planner.seen.signed.values.toList())
+        }
+        inTurn.finish()
+
+        val sure = startMs(planner, part)
+        assertTrue("starts at $sure, not $start", sure in start - 90..start)
+        assertEquals(mapOf(sure to true), planner.seen.signed)
+    }
+
+    @Test
     fun `a start that is known from before is kept until the sign is sure`() {
         val start = signedPreview()
         val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)

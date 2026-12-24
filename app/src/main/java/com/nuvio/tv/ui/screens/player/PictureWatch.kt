@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import com.nuvio.tv.core.recap.LooksInTurn
 import com.nuvio.tv.core.recap.PictureLooks
 import com.nuvio.tv.core.recap.PictureUse
 import java.io.ByteArrayOutputStream
@@ -182,7 +183,9 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
                 }
                 val startedMs = SystemClock.elapsedRealtime()
                 val pictures = next.pictures
-                decoder.decode(group.setUp, pictures) { group.looks.add(it) }
+                val inTurn = LooksInTurn(group.looks, lastMs = pictures.maxOf { it.timeMs })
+                decoder.decode(group.setUp, pictures) { inTurn.add(it) }
+                inTurn.finish()
                 queue.onDone(next)
                 val spentMs = SystemClock.elapsedRealtime() - startedMs
                 decoded += pictures.size

@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.player
 
 import androidx.media3.common.Format
 import com.nuvio.tv.core.recap.PictureLooks
+import com.nuvio.tv.core.recap.StartFinder
 
 /** Pictures that can be decoded one after the other; the first one is a key picture. */
 internal class PictureGroup(
@@ -35,6 +36,20 @@ internal class PictureGroup(
     /** What is left to look at, in this order. */
     val steps = ArrayDeque<Step>()
 
+    /**
+     * The ones that are looked at in a [step]. When all are wanted and only a few are left behind them, it takes these
+     * as well: a few are missing nearly everywhere, so nobody could tell that there are more to come.
+     */
+    fun picturesFor(step: Step): List<Picture> {
+        val untilMs = if (step == Step.KEY) keyMs else keyMs + PictureQueue.SIGN_BEHIND_KEY_MS
+        return when {
+            step == Step.ALL || isClose && pictures.all { it.timeMs <= untilMs + StartFinder.MAX_GAP_MS } -> pictures
+            step == Step.KEY -> pictures.take(1)
+            // Up to the last one that is shown early enough, as they are not in the order they are shown.
+            else -> pictures.take(pictures.indexOfLast { it.timeMs <= untilMs } + 1)
+        }
+    }
+
     enum class Step {
         /** The key picture alone, which takes next to no time. */
         KEY,
@@ -55,12 +70,7 @@ internal class PictureGroup(
  */
 internal class PictureQueue(private val maxBytes: Int) {
     class Work(val group: PictureGroup, val step: PictureGroup.Step) {
-        val pictures: List<PictureGroup.Picture> get() = when (step) {
-            PictureGroup.Step.KEY -> group.pictures.take(1)
-            // Up to the last one that is shown early enough, as they are not in the order they are shown.
-            PictureGroup.Step.SIGN -> group.pictures.take(group.pictures.indexOfLast { it.timeMs <= group.keyMs + SIGN_BEHIND_KEY_MS } + 1)
-            PictureGroup.Step.ALL -> group.pictures
-        }
+        val pictures: List<PictureGroup.Picture> = group.picturesFor(step)
     }
 
     private val waiting = ArrayList<PictureGroup>()
@@ -80,11 +90,13 @@ internal class PictureQueue(private val maxBytes: Int) {
         // The key picture alone is better than nothing.
         if (bytes + group.bytes > maxBytes) group.keepOnlyKeyPicture()
         if (bytes + group.bytes > maxBytes + maxBytes / 4) return
-        group.steps.add(PictureGroup.Step.KEY)
-        if (group.pictures.size > 1) {
-            if (group.isAtCut || group.isClose && group.isShort) group.steps.add(PictureGroup.Step.SIGN)
-            if (group.isClose) group.steps.add(PictureGroup.Step.ALL)
-        }
+        val wanted = listOfNotNull(
+            PictureGroup.Step.KEY,
+            PictureGroup.Step.SIGN.takeIf { group.isAtCut || group.isClose && group.isShort },
+            PictureGroup.Step.ALL.takeIf { group.isClose },
+        )
+        // One that has no more pictures than the one before it would show nothing new.
+        group.steps.addAll(wanted.distinctBy { group.picturesFor(it).size })
         waiting.add(group)
         bytes += group.bytes
     }

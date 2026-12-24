@@ -48,12 +48,28 @@ class PictureQueueTest {
     @Test
     fun `a sign is looked for in the pictures shown soon after the key picture`() {
         // They are not stored in the order they are shown.
-        val group = group(10_000, isClose = true, times = listOf(10_000, 10_160, 10_080, 10_640, 10_560, 10_960, 10_800))
+        val group = group(10_000, isClose = true, times = listOf(10_000, 10_160, 10_080, 10_640, 10_560, 11_120, 10_800))
         queue.add(group)
 
         assertEquals(listOf(10_000L), next().pictures.map { it.timeMs })
         assertEquals(listOf(10_000L, 10_160L, 10_080L, 10_640L, 10_560L), next().pictures.map { it.timeMs })
         assertEquals(group.pictures, next().pictures)
+    }
+
+    @Test
+    fun `a few pictures at the end are not left for later`() {
+        val short = group(0, isClose = true, times = listOf(0, 200, 640, 960))
+        val shorter = group(1_000, isClose = true, times = listOf(1_000, 1_160, 1_080, 1_400))
+        queue.add(short)
+        queue.add(shorter)
+
+        val work = generateSequence { queue.next(everywhere)?.also { queue.onDone(it) } }.toList()
+        assertEquals(listOf(1_000L to Step.KEY, 0L to Step.KEY, 0L to Step.SIGN), work.map { it.group.keyMs to it.step })
+        assertEquals(listOf(shorter.pictures, short.pictures.take(1), short.pictures), work.map { it.pictures })
+        // Elsewhere nobody wants to know exactly.
+        queue.add(group(2_000, isAtCut = true, times = listOf(2_000, 2_200, 2_640, 2_720)))
+        assertEquals(listOf(1, 3), List(2) { next().pictures.size })
+        assertTrue(queue.isEmpty)
     }
 
     @Test
