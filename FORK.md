@@ -9,6 +9,8 @@ supported by the Nuvio team.
 - In reality shows, the opening recap and the previews around ad breaks are found from the
   subtitles and the pictures, and skipped. The switch is in Settings > Playback, "Skip Recaps and
   Previews".
+- What that finds and skips is noted in a file on the device, to check an evening of watching by
+  (`Android/data/com.melba7.nuviotv/files/recap-skip-diary/diary.txt`). It is sent nowhere.
 - A link that is slow to answer is given more time and asked again on the side, where the player
   would otherwise start over every 15 seconds.
 - A jump to a place that is not loaded yet asks for that place itself, where it would otherwise

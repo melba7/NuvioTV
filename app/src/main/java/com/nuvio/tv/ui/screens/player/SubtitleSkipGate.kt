@@ -21,7 +21,8 @@ internal class SubtitleSkipGate {
     private var skippingToMs = NOT_SEEN
 
     /** True from the moment the viewer goes back into a part until playback has left it. */
-    private var isWanted = false
+    var isWanted = false
+        private set
 
     fun reset() {
         lastPositionMs = NOT_SEEN

@@ -11,6 +11,7 @@ import com.nuvio.tv.core.recap.RecapSubtitleDownloads
 import com.nuvio.tv.core.recap.RecapSubtitleStore
 import com.nuvio.tv.core.recap.RecapVideoMark
 import com.nuvio.tv.core.recap.SeenEdges
+import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.core.recap.SubtitleCueTextParser
 import com.nuvio.tv.core.recap.ViewerWord
 import com.nuvio.tv.data.remote.api.AddonApi
@@ -120,14 +121,15 @@ class RecapSkipRepository @Inject constructor(
     }
 
     /**
-     * Adds what pictures look like, in numbers, to the file with the ones before. That file is
-     * large, so there is only one: that of the episode played last.
+     * Adds what pictures look like, in numbers, to the file with the ones before. These files are
+     * large, so there are only those of the episodes played last.
      */
     fun addLooks(showId: String, season: Int, episode: Int, rows: String) {
         try {
             val directory = context.getExternalFilesDir("recap-skip") ?: return
             val file = File(directory, reportName(showId, season, episode) + LOOKS_SUFFIX)
-            directory.listFiles().orEmpty().filter { it.name.endsWith(LOOKS_SUFFIX) && it != file }.forEach { it.delete() }
+            directory.listFiles().orEmpty().filter { it.name.endsWith(LOOKS_SUFFIX) && it != file }
+                .sortedByDescending { it.lastModified() }.drop(MAX_LOOKS_FILES - 1).forEach { it.delete() }
             if (file.length() > MAX_LOOKS_BYTES) file.delete()
             file.appendText(rows)
         } catch (_: Exception) {
@@ -229,12 +231,12 @@ class RecapSkipRepository @Inject constructor(
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
-        Log.d(TAG, "Subtitle lookup failed: ${error.javaClass.simpleName}")
+        SkipDiary.note("Subtitle lookup failed: ${error.javaClass.simpleName}")
         null
     }
 
     private companion object {
-        const val MAX_REPORTS = 16
+        const val MAX_REPORTS = 48
         const val TAG = "RecapSkip"
         const val PUBLIC_INDEX = "https://opensubtitles-v3.strem.io"
         const val INDEX_TIMEOUT_MS = 10_000L
@@ -247,6 +249,7 @@ class RecapSkipRepository @Inject constructor(
         const val RECENT_MISSES = 64
         const val LOOKS_SUFFIX = "-looks.txt"
         const val MAX_LOOKS_BYTES = 16L * 1024 * 1024
+        const val MAX_LOOKS_FILES = 3
         const val MISS_MEMORY_MS = 10 * 60_000L
     }
 }

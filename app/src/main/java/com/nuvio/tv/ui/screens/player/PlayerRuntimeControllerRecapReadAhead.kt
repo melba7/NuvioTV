@@ -1,6 +1,5 @@
 package com.nuvio.tv.ui.screens.player
 
-import android.util.Log
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
@@ -9,6 +8,7 @@ import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.PlaybackFirst
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.core.recap.TitleCards
 import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.model.Stream
@@ -44,7 +44,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
                 cards = cards,
                 looksOf = { video, pictures -> looksOfKeyPictures(video, pictures) },
                 lookThrough = { video, pictures, onLook -> lookThrough(video, pictures, onLook = onLook) },
-                note = { Log.d(RECAP_SKIP_TAG, "next episode: $it") },
+                note = { SkipDiary.note("next episode: $it") },
             )
         ) {}
         cards.ofThisEpisode?.let { RecapSkipPreferences.rememberCard(context, showId, it) }
@@ -66,7 +66,7 @@ internal suspend fun PlayerRuntimeController.keepNextEpisodeReady() {
         val link = streamsOf(next).same?.let { linkOf(it, next) }
         val head = link?.let { LinkHead.read(PlayerPlaybackNetworking.playbackHttpClient, it.url, it.headers) }
         head?.keepFor(link.url)
-        Log.d(RECAP_SKIP_TAG, if (head == null) "next episode: not ready to open" else "next episode: ready to open")
+        SkipDiary.note(if (head == null) "next episode: not ready to open" else "next episode: ready to open")
         delay(READY_FOR_MS)
     }
 }
@@ -80,7 +80,7 @@ private suspend fun PlayerRuntimeController.linkOf(stream: Stream, next: Video):
         PlayerMediaSourceFactory.normalizePlaybackRequest(it, ready.behaviorHints?.proxyHeaders?.request)
     }
     if (request == null || !isReadableInPieces(request.url)) {
-        Log.d(RECAP_SKIP_TAG, "next episode: a link that cannot be read ahead")
+        SkipDiary.note("next episode: a link that cannot be read ahead")
         return null
     }
     return PlayableLink(request.url, request.headers, ready.behaviorHints?.filename ?: streamFilenameFromUrl(request.url))
@@ -137,8 +137,7 @@ private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams 
         ?: bingeGroup?.let { StreamAutoPlaySelector.selectBingeGroupMatch(ready, it) }
         ?: ready.withFileName()
     val others = unmarked.filter { it.getStreamUrl() != null || it.isDirectDebrid() }.take(MAX_OTHER_RELEASES)
-    Log.d(
-        RECAP_SKIP_TAG,
+    SkipDiary.note(
         "next episode: ${results.size} sources, ${unmarked.size} of ${streams.size} streams ready, ${sameGroup.size} of the same group, " +
             if (same != null) "the same release is there" else "trying ${others.size} other releases"
     )

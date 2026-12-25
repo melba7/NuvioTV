@@ -2,7 +2,6 @@ package com.nuvio.tv.ui.screens.player
 
 import android.os.SystemClock
 import android.util.Base64
-import android.util.Log
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
@@ -21,6 +20,7 @@ import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
 import com.nuvio.tv.core.recap.RecapVideoMark
 import com.nuvio.tv.core.recap.SeenEdges
+import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.core.recap.TitleCards
 import com.nuvio.tv.core.recap.VideoPictureLog
 import com.nuvio.tv.core.recap.VideoPictureReport
@@ -84,6 +84,11 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val episodeName = "S${season}E$episode"
     val parts = RecapParts(showId)
     recapParts = parts
+    SkipDiary.open(context)
+    SkipDiary.note(
+        "$showId $episodeName is opened, to go on at ${pendingResumeProgress?.position ?: 0L} ms" +
+            if (readable) "" else ", cannot be read in pieces"
+    )
     val fileName = currentFilename
     val showName = contentName
     val address = { openedLink?.takeIf { it.first == url }?.second }
@@ -93,6 +98,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         launch { withoutDisturbing { watchPictures(key) } }
         launch { withoutDisturbing { reportPictures(season, episode, parts) } }
         launch { withoutDisturbing { noteSlowOpening() } }
+        launch { withoutDisturbing { notePlayback("$showId $episodeName") } }
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts, cards) } }
         launch { withoutDisturbing { followParts(parts) } }
         launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
@@ -134,13 +140,12 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     cards = cards,
                     looksOf = { video, pictures -> looksOfKeyPictures(video, pictures) { hasRenderedFirstFrame && !isStartHeld } },
                     lookThrough = { video, pictures, onLook -> lookThrough(video, pictures, { hasRenderedFirstFrame && !isStartHeld }, onLook) },
-                    note = { Log.d(RECAP_SKIP_TAG, it) },
+                    note = SkipDiary::note,
                 )
                 val done = recapSkipRepository.detect(request) { update ->
                     withContext(Dispatchers.Main.immediate) {
                         if (recapSkipKey != key) return@withContext
-                        Log.d(
-                            RECAP_SKIP_TAG,
+                        SkipDiary.note(
                             "segments=${update.segments.size} source=${update.source} " +
                                 "complete=${update.complete} earlier=${update.earlierEpisodes} " +
                                 update.segments.joinToString(" ") { it.forLog() }
@@ -166,7 +171,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                 parts.isCardAwaited = false
                 parts.isLookingCloser = false
                 parts.changed.trySend(Unit)
-                Log.d(RECAP_SKIP_TAG, "$episodeName has no subtitles to go by, attempt $attempt")
+                SkipDiary.note("$episodeName has no subtitles to go by, attempt $attempt")
                 // A link can need a moment before it plays the episode and not a clip saying so. If
                 // it did not even play that yet, it is worth another try as soon as it does.
                 val wasOnScreen = hasRenderedFirstFrame
@@ -178,15 +183,74 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     }
 }
 
-/** Tells the log what was waited for when a video takes long to open, without any addresses. */
+/** Tells the diary every few minutes how playback goes, and in the end where the viewer left the [episode]. */
+private suspend fun PlayerRuntimeController.notePlayback(episode: String) {
+    var last = "before its first picture"
+    var playedMs = 0L
+    try {
+        while (true) {
+            delay(ASK_PLAYBACK_EVERY_MS)
+            if (!hasRenderedFirstFrame) continue
+            last = describePlayback()
+            if (_uiState.value.isPlaying) playedMs += ASK_PLAYBACK_EVERY_MS
+            if (playedMs < NOTE_PLAYBACK_EVERY_MS) continue
+            playedMs = 0L
+            SkipDiary.note("playing $last")
+        }
+    } finally {
+        SkipDiary.note("$episode was left $last")
+    }
+}
+
+private fun PlayerRuntimeController.describePlayback(): String {
+    val memory = Runtime.getRuntime()
+    val usedMb = (memory.totalMemory() - memory.freeMemory()) / 1024 / 1024
+    return "at ${currentPlaybackPositionMs()} of ${currentPlaybackDurationMs()} ms, " +
+        "$usedMb of ${memory.maxMemory() / 1024 / 1024} MB in use, " +
+        "${_exoPlayer?.videoDecoderCounters?.droppedBufferCount ?: 0} pictures dropped, " +
+        "$rebufferCount times nothing was loaded, for $rebufferTotalMs ms"
+}
+
+/** Tells the diary when the viewer gets to see the episode, and what kind of video it is. */
+private fun PlayerRuntimeController.noteFirstPicture(parts: RecapParts) {
+    if (parts.isShown) return
+    parts.isShown = true
+    val video = _exoPlayer?.videoFormat
+    SkipDiary.note(
+        "the first picture is shown after ${SystemClock.elapsedRealtime() - parts.openedAtMs} ms, at ${currentPlaybackPositionMs()} ms, " +
+            "${video?.width}x${video?.height} ${video?.sampleMimeType}, ${video?.frameRate} pictures a second"
+    )
+}
+
+/** Tells the diary when a part plays all the same, for an evening on which something was not skipped. */
+private fun PlayerRuntimeController.notePlayedPart(parts: RecapParts, positionMs: Long) {
+    val part = parts.planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
+    if (part == null) parts.isPlayedPartNoted = false
+    if (part == null || !_uiState.value.isPlaying) {
+        parts.inPartSinceMs = null
+        return
+    }
+    val nowMs = SystemClock.elapsedRealtime()
+    val sinceMs = parts.inPartSinceMs ?: nowMs.also { parts.inPartSinceMs = it }
+    if (parts.isPlayedPartNoted || nowMs - sinceMs < PART_PLAYS_AFTER_MS) return
+    parts.isPlayedPartNoted = true
+    SkipDiary.note(
+        "the ${part.kind} ${part.startMs}-${part.endMs} ms is played, at $positionMs ms" +
+            if (subtitleSkipGate.isWanted) ", as the viewer went back into it" else ""
+    )
+}
+
+/** Tells the diary what was waited for when a video takes long to open, without any addresses. */
 private suspend fun PlayerRuntimeController.noteSlowOpening() {
     val startedAtMs = SystemClock.elapsedRealtime()
     while (!hasRenderedFirstFrame) delay(LOOK_EVERY_MS)
     val tookMs = SystemClock.elapsedRealtime() - startedAtMs
     if (tookMs < SLOW_OPENING_MS) return
-    Log.d(RECAP_SKIP_TAG, "opening the video took $tookMs ms")
+    SkipDiary.note("opening the video took $tookMs ms")
     for (event in PlaybackConnectionEvents.recentEvents()) {
-        Log.d(RECAP_SKIP_TAG, event.replace(Regex("host=\\S*|err=.*"), "").trim())
+        val requestMs = Regex(" total=(\\d+)ms").find(event)?.run { groupValues[1].toLong() }
+        if (requestMs != null && requestMs < SLOW_REQUEST_MS && " outcome=ok " in event) continue
+        SkipDiary.note(event.replace(Regex("host=\\S*|err=.*"), "").trim())
     }
 }
 
@@ -213,12 +277,23 @@ private suspend fun withoutDisturbing(block: suspend () -> Unit) {
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Throwable) {
-        Log.w(RECAP_SKIP_TAG, "Stopped: ${error.javaClass.simpleName}")
+        SkipDiary.note("Stopped: ${error.javaClass.simpleName}")
     }
 }
 
 /** What is known about the parts to skip in the episode being played. Only used on the main thread. */
 internal class RecapParts(val showId: String) {
+    val openedAtMs = SystemClock.elapsedRealtime()
+
+    /** True once the loading screen has gone away. */
+    var isShown = false
+
+    /** Since when one of the parts has been playing. */
+    var inPartSinceMs: Long? = null
+
+    /** True once the diary has that. */
+    var isPlayedPartNoted = false
+
     /** As the words have it. */
     var found: List<RecapSegment> = emptyList()
 
@@ -332,11 +407,10 @@ private suspend fun PlayerRuntimeController.planParts(
     cards: TitleCards,
 ) {
     val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
-    val note = { text: String -> Log.d(RECAP_SKIP_TAG, text).let {} }
-    val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), note)
+    val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), SkipDiary::note)
     var keptSigns = signs.learned
     var keptCard = cards.ofThisEpisode
-    var planner = PartPlanner(previewsEndInBlack, signs = signs, cards = cards, note = note)
+    var planner = PartPlanner(previewsEndInBlack, signs = signs, cards = cards, note = SkipDiary::note)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
@@ -347,7 +421,7 @@ private suspend fun PlayerRuntimeController.planParts(
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, note)
+            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, SkipDiary::note)
             keptCount = planner.seenCount
         }
         val found = parts.confirmed()
@@ -403,8 +477,7 @@ private fun PictureWatch.lookFor(planner: PartPlanner, parts: List<RecapSegment>
 private fun PlayerRuntimeController.showPlan(parts: RecapParts, planned: List<PlannedPart>) {
     if (planned == parts.planned) return
     for (part in planned) if (part !in parts.planned) {
-        Log.d(
-            RECAP_SKIP_TAG,
+        SkipDiary.note(
             "part: ${part.kind} ${clock(part.startMs)}-${clock(part.endMs)}, ${part.startMs}-${part.endMs} ms, " +
                 (if (part.endsInBlack) "black behind it" else "by its words") + if (part.canBeLeftOut) ", can be left out" else ""
         )
@@ -427,6 +500,7 @@ private suspend fun PlayerRuntimeController.followParts(parts: RecapParts) {
             val positionMs = currentPlaybackPositionMs() ?: 0L
             skipPartFoundFromSubtitles(positionMs)
             checkLastCut(positionMs)
+            notePlayedPart(parts, positionMs)
             val untilPartMs = parts.planned.minOfOrNull { part ->
                 (part.startMs - SubtitleSkipGate.EARLY_MS - positionMs).let { if (it > 0L) it else Long.MAX_VALUE }
             } ?: Long.MAX_VALUE
@@ -475,7 +549,11 @@ private suspend fun PlayerRuntimeController.learnFrom(
     if (skipIntervals.any { !it.isFoundFromSubtitles && abs(it.endTime * 1000 - move.toMs) < BUTTON_SLACK_MS }) return
     val before = parts.word
     val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP })
-    Log.d(RECAP_SKIP_TAG, "the viewer went from ${move.fromMs} to ${move.toMs} ms" + if (word == null) "" else ", which tells: ${word.encode().trim().replace('\n', ' ')}")
+    SkipDiary.note(
+        "the viewer went from ${move.fromMs} to ${move.toMs} ms" +
+            (move.skipped?.let { ", right after the ${it.kind} that ends at ${it.endMs} ms" } ?: "") +
+            if (word == null) "" else ", which tells: ${word.encode().trim().replace('\n', ' ')}"
+    )
     val isAboutRecap = word?.wentOn != before.wentOn
     if (word == null || (isAboutRecap && parts.isEndOfRecapSeen)) return
     parts.word = word
@@ -494,7 +572,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     val foundAgain = recapSkipRepository.findAgain(parts.showId, season, episode, showName) ?: return
     // As long as the words are being read, the search in them is still to come.
     if (foundAgain.lineCount != parts.lineCount) return
-    Log.d(RECAP_SKIP_TAG, "with that in mind: ${foundAgain.segments.joinToString(" ") { it.forLog() }}")
+    SkipDiary.note("with that in mind: ${foundAgain.segments.joinToString(" ") { it.forLog() }}")
     // They have found the place they want to go on at.
     subtitleSkipGate.stayInPart()
     parts.found = foundAgain.segments
@@ -532,8 +610,7 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     }
     val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS } ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
-    Log.d(
-        RECAP_SKIP_TAG,
+    SkipDiary.note(
         "opening at ${part.endMs} ms, past the ${part.kind} there" +
             if (ofOtherFile != null) ", if this video is ${ofOtherFile.first} ms long" else ""
     )
@@ -549,7 +626,7 @@ internal fun PlayerRuntimeController.checkGuessedStart(lengthMs: Long) {
     val guess = parts.guessedStart ?: return
     parts.guessedStart = null
     if (RecapVideoMark(guess.ifLengthIsMs, nameHash = 0).hasNearlyLength(lengthMs)) return
-    Log.d(RECAP_SKIP_TAG, "this video is $lengthMs ms long, going back to ${guess.insteadOfMs} ms")
+    SkipDiary.note("this video is $lengthMs ms long, going back to ${guess.insteadOfMs} ms")
     parts.knownForLength = null
     // A clip that says why there is no video is over before that.
     if (guess.insteadOfMs < lengthMs) parts.goBackToMs = guess.insteadOfMs
@@ -613,8 +690,7 @@ internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) 
         } finally {
             parts.holdsStart = false
         }
-        Log.d(
-            RECAP_SKIP_TAG,
+        SkipDiary.note(
             "held the first picture for ${SystemClock.elapsedRealtime() - sinceMs} ms, " +
                 if (parts.isOpeningKnown) "the opening is known" else "the opening is not known yet"
         )
@@ -669,8 +745,7 @@ private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
     goTo(endMs)
     // These were no jumps of the viewer.
     subtitleSkipGate.reset()
-    Log.d(
-        RECAP_SKIP_TAG,
+    SkipDiary.note(
         "looked for the end of the recap for ${tookMs()} ms: at $endMs ms, ${recap.endMs} ms by the words" +
             if (parts.isEndOfRecapSettled) "" else ", not seen yet"
     )
@@ -701,15 +776,17 @@ internal fun PlayerRuntimeController.isPictureToHide(isFirst: Boolean, isToPlay:
         (isAboutToMove || isInPartToSkip(positionMs) || parts.isPictureOld)
     if (!leavesAtOnce) {
         parts.coveredUntilMs = 0L
+        noteFirstPicture(parts)
         return false
     }
-    Log.d(RECAP_SKIP_TAG, "the picture at $positionMs ms stays hidden, playback goes on somewhere else")
+    SkipDiary.note("the picture at $positionMs ms stays hidden, playback goes on somewhere else")
     if (isFirst) scope.launch {
         delay(LONGEST_COVER_MS)
         // On a slow link the other place can take longer to load than that.
         while (parts.coveredUntilMs != 0L && _exoPlayer?.playbackState == Player.STATE_BUFFERING) delay(LOOK_EVERY_MS)
         if (parts.coveredUntilMs == 0L || recapParts !== parts || !hasRenderedFirstFrame) return@launch
         parts.coveredUntilMs = 0L
+        noteFirstPicture(parts)
         _uiState.update { it.copy(showLoadingOverlay = false, loadingMessage = null) }
     }
     return true
@@ -735,8 +812,7 @@ private fun PlayerRuntimeController.checkLastCut(positionMs: Long) {
         isPlaying = player.isPlaying,
     ) ?: return
     RecapSkipPreferences.noteCut(context, wentOn = verdict.goesOn)
-    Log.d(
-        RECAP_SKIP_TAG,
+    SkipDiary.note(
         "cut: ${if (verdict.goesOn) "playback goes on" else "playback hangs, jumping from now on"}, " +
             "${verdict.pictures} pictures in ${verdict.progressMs} ms, at $positionMs ms, " +
             "never still for more than ${verdict.longestStillMs} ms, ${counters?.droppedBufferCount ?: 0} dropped so far"
@@ -856,12 +932,11 @@ internal fun PlayerRuntimeController.skipPartFoundFromSubtitles(positionMs: Long
         },
     ) ?: return false
     if (seamlessCuts.made.any { positionMs * 1_000L in it.startUs until it.endUs }) {
-        Log.d(RECAP_SKIP_TAG, "cut: the clock did not go past it, jumping from now on")
+        SkipDiary.note("cut: the clock did not go past it, jumping from now on")
         RecapSkipPreferences.noteCut(context, wentOn = false)
         seamlessCutCheck.giveUp()
     }
-    Log.d(
-        RECAP_SKIP_TAG,
+    SkipDiary.note(
         "skipping ${part.type} at $positionMs to ${(part.endTime * 1000).toLong()} ms, " +
             "loaded until ${_playbackTimeline.value.bufferedPosition} ms, " +
             "subtitles ${shownSubtitle()}, delay ${state.subtitleDelayMs} ms"
@@ -884,7 +959,7 @@ internal val PlayerRuntimeController.isAutomaticSkipUnderWay: Boolean
 internal fun PlayerRuntimeController.noteAutomaticSkip(what: String, isOver: Boolean) {
     val askedAtMs = recapSkipAskedAtMs
     if (askedAtMs == 0L) return
-    Log.d(RECAP_SKIP_TAG, "skip: $what after ${SystemClock.elapsedRealtime() - askedAtMs} ms")
+    SkipDiary.note("skip: $what after ${SystemClock.elapsedRealtime() - askedAtMs} ms")
     if (isOver) recapSkipAskedAtMs = 0L
 }
 
@@ -949,7 +1024,6 @@ private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
 
 private val NO_WORDS: (blackMs: Long) -> RecapSegment? = { null }
 
-internal const val RECAP_SKIP_TAG = "RecapSkip"
 private const val MIN_TIMELINE_LINES = 40
 private const val VIDEO_IN_STORE_MS = 10_000L
 private const val PICTURE_REPORT_EVERY_MS = 30_000L
@@ -964,6 +1038,10 @@ private const val WORTH_SKIPPING_MS = 500L
 private const val ONE_PICTURE_MS = 40L
 private const val BUTTON_SLACK_MS = 1_500L
 private const val SLOW_OPENING_MS = 8_000L
+private const val SLOW_REQUEST_MS = 1_000L
+private const val ASK_PLAYBACK_EVERY_MS = 1_000L
+private const val NOTE_PLAYBACK_EVERY_MS = 300_000L
+private const val PART_PLAYS_AFTER_MS = 3_000L
 private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L
 private const val LONGEST_HOLD_MS = 3_500L

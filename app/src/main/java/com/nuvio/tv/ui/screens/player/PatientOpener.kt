@@ -2,7 +2,7 @@ package com.nuvio.tv.ui.screens.player
 
 import android.net.Uri
 import android.os.SystemClock
-import android.util.Log
+import com.nuvio.tv.core.recap.SkipDiary
 import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
@@ -59,7 +59,7 @@ internal class PatientOpener(
                 val askedAtMs = SystemClock.uptimeMillis()
                 val head = LinkHead.read(client, link, headers)
                 val tookMs = SystemClock.uptimeMillis() - askedAtMs
-                Log.i(TAG, "SLOW_LINK: request $request more ${if (head == null) "found no video" else "found the video"} after $tookMs ms")
+                SkipDiary.note("slow link: request $request more ${if (head == null) "found no video" else "found the video"} after $tookMs ms")
                 if (head == null || isOpened) return@launch
                 head.keepFor(link)
                 unanswered.forEach { it.cancel() }
@@ -69,8 +69,6 @@ internal class PatientOpener(
     }
 
     private companion object {
-        const val TAG = "PlayerMediaSource"
-
         /** Links that answer at all mostly do so sooner. */
         const val SLOW_AFTER_MS = 9_000L
         const val MORE_REQUESTS = 2
