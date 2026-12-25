@@ -15,9 +15,10 @@ internal data class ViewerWord(
 ) {
     /**
      * This and what the [move] tells, or null when it is not about the parts of the episode. [found] is what
-     * the words have, and [hasRecap] is true when the app has skipped one at the beginning.
+     * the words have, [hasRecap] is true when the app has skipped one at the beginning, and [stoppedAtMs] is
+     * where the viewer had stopped the last time.
      */
-    fun with(move: ViewerMoves.Move, found: List<RecapSegment>, hasRecap: Boolean): ViewerWord? {
+    fun with(move: ViewerMoves.Move, found: List<RecapSegment>, hasRecap: Boolean, stoppedAtMs: Long = 0L): ViewerWord? {
         val part = move.skipped
         if (move.toMs < move.fromMs) {
             if (part == null || (move.toMs < part.startMs && !move.isInsisted)) return null
@@ -30,7 +31,8 @@ internal data class ViewerWord(
             }
         }
         val movedMs = move.toMs - move.fromMs
-        if (movedMs < ENOUGH_TO_SEE_MS) return null
+        // What they have seen before, they go past for no other reason.
+        if (movedMs < ENOUGH_TO_SEE_MS || move.toMs <= stoppedAtMs + USUAL_STEP_MS) return null
         if (move.fromMs < RECAP_IS_OVER_MS && move.toMs <= RECAP_IS_OVER_MS + LONGEST_OVERSHOOT_MS) {
             // Whoever has just told that its end is not right, and goes on from there soon, tells more about that.
             val isCorrection = wentOn != null && move.fromMs - wentOn.atMs in 0..SOON_MS
@@ -81,6 +83,7 @@ internal data class ViewerWord(
         /** Who goes to its first seconds wants to see all of it. */
         private const val BEGINNING_MS = 5_000L
         private const val SHORTEST_STEP_MS = 3_000L
+        private const val USUAL_STEP_MS = 10_000L
         private const val ENOUGH_TO_SEE_MS = 8_000L
         private const val LONGEST_REACTION_MS = 20_000L
         private const val SOON_MS = 15_000L

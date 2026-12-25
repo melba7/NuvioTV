@@ -73,8 +73,10 @@ internal object SkipDiary {
 
     private fun takeWaiting(): List<String> = ArrayList<String>().also { waiting.drainTo(it) }
 
-    private fun stamped(text: String, atMs: Long = System.currentTimeMillis()): String =
-        "${timeFormat.format(Instant.ofEpochMilli(atMs).atZone(ZoneId.systemDefault()))} $text"
+    private fun stamped(text: String, atMs: Long = System.currentTimeMillis()): String = "${timeOf(atMs)} $text"
+
+    /** As the lines in it have the time. */
+    fun timeOf(ms: Long): String = timeFormat.format(Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()))
 
     private fun describeApp(): String =
         "version ${BuildConfig.VERSION_NAME} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, " +

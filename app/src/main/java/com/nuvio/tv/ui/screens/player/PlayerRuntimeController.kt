@@ -603,6 +603,8 @@ class PlayerRuntimeController(
     internal var recapSkipJob: Job? = null
     internal var recapParts: RecapParts? = null
     internal var recapSkipKey: String? = null
+    /** The episode that was last on screen in this player, from which it does not go back to a beginning by itself. */
+    internal var recapEpisodeShown: String? = null
     internal val subtitleSkipGate = SubtitleSkipGate()
     internal val seamlessCuts = SeamlessCuts(com.nuvio.tv.core.recap.SkipDiary::note)
     internal val seamlessCutCheck = SeamlessCutCheck()

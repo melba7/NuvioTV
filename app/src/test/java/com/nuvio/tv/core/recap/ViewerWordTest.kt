@@ -18,7 +18,8 @@ class ViewerWordTest {
         isInsisted: Boolean = false,
         hasRecap: Boolean = true,
         before: ViewerWord = ViewerWord(),
-    ): ViewerWord? = before.with(ViewerMoves.Move(fromMs, toMs, skipped, isInsisted), listOf(doubtful), hasRecap)
+        stoppedAtMs: Long = 0L,
+    ): ViewerWord? = before.with(ViewerMoves.Move(fromMs, toMs, skipped, isInsisted), listOf(doubtful), hasRecap, stoppedAtMs)
 
     @Test
     fun `going back into the recap tells that the new scenes begin there`() {
@@ -41,6 +42,17 @@ class ViewerWordTest {
         val before = ViewerWord(WentOn(110_000, wentBack = true))
         assertEquals(ViewerWord(WentOn(150_000, wentBack = false)), told(120_000, 150_000, before = before))
         assertNull(told(170_000, 190_000, before = before))
+    }
+
+    @Test
+    fun `going to where they had stopped the last time tells nothing`() {
+        // The episode was opened at its first new scene again, as they had hardly seen more.
+        assertNull(told(138_000, 158_000, recap, stoppedAtMs = 160_000))
+        assertNull("the steps of the remote do not end right there", told(138_000, 168_000, recap, stoppedAtMs = 160_000))
+        assertNull(told(1_508_000, 1_538_000, stoppedAtMs = 1_800_000))
+        assertEquals(ViewerWord(WentOn(178_000, wentBack = false)), told(138_000, 178_000, recap, stoppedAtMs = 160_000))
+        // Whoever goes back misses something, whether it is for the first time or not.
+        assertEquals(ViewerWord(WentOn(110_000, wentBack = true)), told(142_000, 110_000, recap, stoppedAtMs = 160_000))
     }
 
     @Test

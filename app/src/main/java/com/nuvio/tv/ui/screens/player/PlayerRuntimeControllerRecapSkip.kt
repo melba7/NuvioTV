@@ -69,7 +69,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         stopRecapSkipDetection()
         return
     }
-    val key = "$showId:$season:$episode|$url"
+    val episodeKey = "$showId:$season:$episode"
+    val key = "$episodeKey|$url"
     if (key == recapSkipKey) return
     stopRecapSkipDetection()
     recapSkipKey = key
@@ -82,7 +83,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
     val episodeName = "S${season}E$episode"
-    val parts = RecapParts(showId)
+    val parts = RecapParts(showId, episodeKey)
     recapParts = parts
     SkipDiary.open(context)
     SkipDiary.note("$showId $episodeName is opened" + if (readable) "" else ", cannot be read in pieces")
@@ -188,7 +189,7 @@ private suspend fun PlayerRuntimeController.notePlayback(episode: String) {
         while (true) {
             delay(ASK_PLAYBACK_EVERY_MS)
             if (!hasRenderedFirstFrame) continue
-            last = describePlayback()
+            last = describePlayback() ?: continue
             if (_uiState.value.isPlaying) playedMs += ASK_PLAYBACK_EVERY_MS
             if (playedMs < NOTE_PLAYBACK_EVERY_MS) continue
             playedMs = 0L
@@ -199,10 +200,12 @@ private suspend fun PlayerRuntimeController.notePlayback(episode: String) {
     }
 }
 
-private fun PlayerRuntimeController.describePlayback(): String {
+/** Null when the player is gone already. */
+private fun PlayerRuntimeController.describePlayback(): String? {
+    val positionMs = currentPlaybackPositionMs() ?: return null
     val memory = Runtime.getRuntime()
     val usedMb = (memory.totalMemory() - memory.freeMemory()) / 1024 / 1024
-    return "at ${currentPlaybackPositionMs()} of ${currentPlaybackDurationMs()} ms, " +
+    return "at $positionMs of ${currentPlaybackDurationMs()} ms, " +
         "$usedMb of ${memory.maxMemory() / 1024 / 1024} MB in use, " +
         "${_exoPlayer?.videoDecoderCounters?.droppedBufferCount ?: 0} pictures dropped, " +
         "$rebufferCount times nothing was loaded, for $rebufferTotalMs ms"
@@ -212,6 +215,7 @@ private fun PlayerRuntimeController.describePlayback(): String {
 private fun PlayerRuntimeController.noteFirstPicture(parts: RecapParts) {
     if (parts.isShown) return
     parts.isShown = true
+    recapEpisodeShown = parts.episodeKey
     val video = _exoPlayer?.videoFormat
     SkipDiary.note(
         "the first picture is shown after ${SystemClock.elapsedRealtime() - parts.openedAtMs} ms, at ${currentPlaybackPositionMs()} ms, " +
@@ -279,7 +283,7 @@ private suspend fun withoutDisturbing(block: suspend () -> Unit) {
 }
 
 /** What is known about the parts to skip in the episode being played. Only used on the main thread. */
-internal class RecapParts(val showId: String) {
+internal class RecapParts(val showId: String, val episodeKey: String) {
     val openedAtMs = SystemClock.elapsedRealtime()
 
     /** True once the loading screen has gone away. */
@@ -324,6 +328,9 @@ internal class RecapParts(val showId: String) {
     /** What was found in another file of the episode, and how long that one is. */
     @Volatile
     var knownForLength: Pair<Long, RecapSkipEngine.Update>? = null
+
+    /** Where the viewer had stopped the last time, if this is not the first time. */
+    var stoppedAtMs = 0L
 
     /** Set while the episode is opened behind a part that is only known from that other file. */
     var guessedStart: GuessedStart? = null
@@ -519,7 +526,7 @@ private suspend fun PlayerRuntimeController.followViewer(season: Int, episode: I
     var moves = ViewerMoves()
     while (true) {
         delay(LOOK_EVERY_MS)
-        if (!hasRenderedFirstFrame || isAboutToMove || isPartySynced || !recapSkipEnabled) {
+        if (!hasRenderedFirstFrame || isStartHeld || isAboutToMove || isPartySynced || !recapSkipEnabled) {
             moves = ViewerMoves()
             continue
         }
@@ -545,7 +552,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     // A button that skips something else has led there.
     if (skipIntervals.any { !it.isFoundFromSubtitles && abs(it.endTime * 1000 - move.toMs) < BUTTON_SLACK_MS }) return
     val before = parts.word
-    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP })
+    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP }, parts.stoppedAtMs)
     SkipDiary.note(
         "the viewer went from ${move.fromMs} to ${move.toMs} ms" +
             (move.skipped?.let { ", right after the ${it.kind} that ends at ${it.endMs} ms" } ?: "") +
@@ -588,7 +595,7 @@ private val PlayerRuntimeController.canLeavePartsOut: Boolean
 /**
  * Where to open an episode that is to start at [positionMs]: behind the part there, when that is
  * known from before. At the beginning that is the recap, and the viewer can have stopped inside a
- * preview.
+ * preview, or so soon after the recap that they get to see the first new scene again.
  *
  * Two files of an episode are nearly always the same video, so what was found in another file is
  * taken to be right for this one, until [checkGuessedStart] is told how long it is. Waiting for that
@@ -596,6 +603,10 @@ private val PlayerRuntimeController.canLeavePartsOut: Boolean
  */
 internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Long {
     val parts = recapParts ?: return positionMs
+    pendingResumeProgress?.let {
+        parts.stoppedAtMs = positionMs
+        SkipDiary.note("the viewer had stopped at $positionMs ms, ${SkipDiary.timeOf(it.lastWatched)}")
+    }
     if (!recapSkipEnabled || isPartySynced || (positionMs <= 0L && isAboutToMove)) return positionMs
     val ofOtherFile = parts.knownForLength.takeIf { parts.found.isEmpty() }
     val planned = parts.planned.ifEmpty {
@@ -605,13 +616,28 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
             .plan(known?.segments ?: parts.found, { null }, VideoPictureLog(), positionMs, canMissRecap = known?.canMissRecap ?: parts.canMissRecap)
             .let(parts::toSkip)
     }
-    val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS } ?: return positionMs
+    val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
+        ?: recapJustBefore(positionMs, parts, planned) ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
     SkipDiary.note(
-        "opening at ${part.endMs} ms instead of $positionMs ms, past the ${part.kind} there" +
+        "opening at ${part.endMs} ms instead of $positionMs ms, " +
+            (if (positionMs < part.endMs) "past the ${part.kind} there" else "right behind the ${part.kind} again") +
             if (ofOtherFile != null) ", if this video is ${ofOtherFile.first} ms long" else ""
     )
     return part.endMs
+}
+
+/**
+ * The recap among the [planned] parts that the viewer had only just left behind when they stopped at [positionMs]. The
+ * episode then begins at its first new scene again: they have hardly seen anything of it, or nothing at all, as the
+ * next episode begins by itself at the end of an evening.
+ *
+ * That is for opening an episode, and not for when its video is opened anew while they watch, after an error or from
+ * another source.
+ */
+private fun PlayerRuntimeController.recapJustBefore(positionMs: Long, parts: RecapParts, planned: List<PlannedPart>): PlannedPart? {
+    if (recapEpisodeShown == parts.episodeKey || _uiState.value.pendingSeekPosition != null) return null
+    return planned.firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
 }
 
 /** An episode was opened somewhere else than at [insteadOfMs], which is right if the video is about that long. */
@@ -650,7 +676,10 @@ internal fun PlayerRuntimeController.isOpeningAwaited(): Boolean {
     val parts = recapParts ?: return false
     val positionMs = currentPlaybackPositionMs() ?: 0L
     if (!recapSkipEnabled || isPartySynced || isAboutToMove || positionMs >= RECAP_IS_OVER_MS) return false
-    if (parts.isOpeningKnown) return !parts.isEndOfRecapSettled && parts.recapAt(positionMs) != null
+    if (parts.isOpeningKnown) {
+        val isToGoBack = recapJustBefore(positionMs, parts, parts.planned)?.let { positionMs - it.endMs >= ONE_PICTURE_MS } == true
+        return isToGoBack || !parts.isEndOfRecapSettled && parts.recapAt(positionMs) != null
+    }
     // What is known from another file of the episode has been used to open this one.
     return parts.knownForLength == null
 }
@@ -713,7 +742,7 @@ private suspend fun PlayerRuntimeController.holdStart(parts: RecapParts, atMostM
 private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
     if (isUsingMpvEngine() || isAboutToMove) return
     val openedAtMs = currentPlaybackPositionMs() ?: return
-    val recap = parts.recapAt(openedAtMs) ?: return
+    val recap = parts.recapAt(openedAtMs) ?: recapJustBefore(openedAtMs, parts, parts.planned) ?: return
     fun goTo(positionMs: Long) {
         if (abs(positionMs - (currentPlaybackPositionMs() ?: return)) < ONE_PICTURE_MS) return
         parts.isPictureOld = true
@@ -1034,7 +1063,7 @@ private const val SHORTEST_LOOK_MS = 15L
 private const val WORTH_SKIPPING_MS = 500L
 private const val ONE_PICTURE_MS = 40L
 private const val BUTTON_SLACK_MS = 1_500L
-private const val SLOW_OPENING_MS = 8_000L
+private const val SLOW_OPENING_MS = 5_000L
 private const val SLOW_REQUEST_MS = 1_000L
 private const val ASK_PLAYBACK_EVERY_MS = 1_000L
 private const val NOTE_PLAYBACK_EVERY_MS = 300_000L
@@ -1052,6 +1081,9 @@ private const val LONGEST_WAIT_FOR_END_MS = 3_500L
 private const val LONGEST_WAIT_FOR_CARD_MS = 6_000L
 private const val FIRST_BYTES_WITHIN_MS = 1_200L
 private const val PICTURE_COMES_WITHIN_MS = 1_000L
+
+/** Who stops this soon after a recap gets to see the episode from its first new scene the next time. */
+private const val HARDLY_BEGUN_MS = 60_000L
 
 /** No recap has been seen to go on for longer than this. */
 private const val RECAP_IS_OVER_MS = 180_000L
