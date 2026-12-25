@@ -8,7 +8,15 @@ import java.io.ByteArrayOutputStream
  */
 internal object RecapTestVideo {
     /** In the order they are stored in. */
-    class Picture(val timeMs: Long, val bytes: Int, val isKey: Boolean, /** Stored the longer way. */ val inGroup: Boolean = false) {
+    class Picture(
+        val timeMs: Long,
+        val bytes: Int,
+        val isKey: Boolean,
+        /** Stored the longer way. */
+        val inGroup: Boolean = false,
+        /** False for a key picture that the index of the file does not have. */
+        val isListed: Boolean = true,
+    ) {
         val stored: ByteArray get() = ByteArray(bytes) { (timeMs shr it % 4 * 8).toByte() }
     }
 
@@ -35,7 +43,7 @@ internal object RecapTestVideo {
                     element(0x86, "V_MPEG4/ISO/AVC".toByteArray()) + element(0x63A2, SET_UP)
             )
         )
-        class Placed(val track: Int, val startMs: Long, val cluster: ByteArray, val relative: Int)
+        class Placed(val track: Int, val startMs: Long, val cluster: ByteArray, val relative: Int, val isListed: Boolean = true)
 
         val placed = tracks.flatMapIndexed { index, cues ->
             cues.map { cue ->
@@ -50,13 +58,15 @@ internal object RecapTestVideo {
                 val time = element(0xE7, number(group[0].timeMs - 7))
                 // Sound in between, which is not to be taken for a picture.
                 val sound = element(0xA3, byteArrayOf(0x8F.toByte(), 0, 0, 0x80.toByte()) + ByteArray(1_500))
-                Placed(VIDEO_TRACK.toInt() - 1, group[0].timeMs, element(0x1F43B675, time + group.map { sound + block(it, group[0].timeMs - 7) }.join()), time.size + sound.size)
+                val cluster = element(0x1F43B675, time + group.map { sound + block(it, group[0].timeMs - 7) }.join())
+                Placed(VIDEO_TRACK.toInt() - 1, group[0].timeMs, cluster, time.size + sound.size, group[0].isListed)
             }
         ).sortedBy { it.startMs }
 
         fun cues(positions: List<Long>) = element(
             0x1C53BB6B,
-            placed.mapIndexed { i, line ->
+            placed.indices.filter { placed[it].isListed }.map { i ->
+                val line = placed[i]
                 element(
                     0xBB,
                     element(0xB3, number(line.startMs)) + element(

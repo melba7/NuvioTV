@@ -223,20 +223,24 @@ internal class OpeningPictures(
     /** Finds the first picture behind the title card that is up at [cardMs]. The next ones may be on their way already, in [reading]. */
     private suspend fun CoroutineScope.seeBehind(cardMs: Long, reading: Reading?) {
         var lastMs = cardMs
-        for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + BehindTitleCard.LONGEST_CARD_MS)) {
+        for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + BehindTitleCard.LONGEST_CARD_MS + BehindTitleCard.LONGEST_GROUP_MS)) {
+            if (timeMs - lastMs > BehindTitleCard.LONGEST_GROUP_MS) return
             if (isCard(timeMs)) {
                 lastMs = timeMs
                 continue
             }
             // It is most likely one of those between these two, so they are read while this one is looked at.
             val fromMs = lastMs
-            val between = async { areRead(fromMs, timeMs) || readAll(fromMs, timeMs - 1) }
+            val keysBetween = LinkedHashMap<Long, ByteArray>()
+            val between = async { areRead(fromMs, timeMs) || readAll(fromMs, timeMs - 1, onKeyPicture = keysBetween::put) }
             if (!isLookedAt(timeMs)) {
                 val keys = (reading?.takeIf { timeMs in it.timesMs } ?: read(listOf(timeMs))).keys.await()
                 look(keys.filterKeys { it == timeMs })
             }
             if (!isCard(timeMs)) {
                 between.await()
+                // Not every file has all of them in its index.
+                lookAt(keysBetween.filterKeys { !isLookedAt(it) })
                 plan(fromMs, emptyList())
                 return
             }

@@ -185,6 +185,8 @@ internal class BehindTitleCard(
         val otherMs = opening.getOrNull(last + 1)?.timeMs ?: return null
         val pictures = log.between(cardMs - LONGEST_GROUP_MS, otherMs + 1)
         if (!pictures.areLoaded(cardMs, otherMs)) return null
+        // After a jump back, what comes later was looked at first. The card can still be in the one that is about to be.
+        if (pictures.any { it.isKey && it.timeMs > cardMs && it.timeMs < otherMs }) return null
         timeMs = firstBehind(cardMs, pictures) ?: otherMs
         note("a title card at $cardMs ms, new scenes from $timeMs ms on")
         return timeMs

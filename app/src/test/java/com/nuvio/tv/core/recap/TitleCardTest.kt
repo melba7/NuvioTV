@@ -225,6 +225,27 @@ class TitleCardTest {
     }
 
     @Test
+    fun `a picture that nobody has looked at yet can show the card as well`() {
+        val film = SizeFilm()
+        film.scene(until = 118_000)
+        film.card(until = 124_800)
+        val newSceneMs = film.scene(until = 150_000)
+        val seen = LookFilm()
+        seen.scene(untilMs = 118_000, place = 1)
+        seen.card(newSceneMs, TitleCard.KNOWN.first())
+        seen.scene(untilMs = 150_000, place = 2)
+        val looks = PictureLooks()
+        // The viewer had stopped at 138 seconds, so playback began there and then went back.
+        val all = seen.looks(everythingIn = 0L..0L)
+        val behind = BehindTitleCard(null, TitleCards())
+        for (look in all.filter { it.timeMs > 138_000 } + all.filter { it.timeMs < 138_000 }) {
+            looks.add(look)
+            val behindMs = behind.find(looks, film.log)
+            if (look.timeMs in newSceneMs..138_000) assertEquals(newSceneMs, behindMs) else assertNull(behindMs)
+        }
+    }
+
+    @Test
     fun `the first new picture can come right behind the last one that was looked at`() {
         // The key pictures come every 2.002 seconds, so the card goes on for another one, two or more pictures.
         for (cardUntilMs in listOf(122_165L, 122_210L, 122_250L, 122_300L, 122_500L, 123_900L, 124_090L)) {

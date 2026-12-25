@@ -1003,6 +1003,8 @@ class RecapSubtitleSourcesTest {
         /** Key pictures are six seconds apart, and none shows the card. */
         isWide: Boolean,
         card: TitleCard = TitleCard.KNOWN.first(),
+        /** The index of the file has only every second key picture. */
+        isIndexThin: Boolean = false,
     ) {
         private val keysApart = if (isWide) 144 else 48
         private val firstKey = if (isWide) (firstNewMs * 24 / 1_001 - 80).toInt() % keysApart else 0
@@ -1015,7 +1017,7 @@ class RecapSubtitleSourcesTest {
                 timeMs == firstNewMs -> 8_000
                 else -> 2_000 + index % 7 * 100
             }
-            RecapTestVideo.Picture(timeMs, bytes, isKey)
+            RecapTestVideo.Picture(timeMs, bytes, isKey, isListed = !isIndexThin || index / keysApart % 2 == 0)
         }
         private val film = LookFilm().apply {
             scene(untilMs = cardMs, place = 1)
@@ -1043,9 +1045,9 @@ class RecapSubtitleSourcesTest {
     }
 
     /** An episode whose file has no subtitles, with a title card in it. */
-    private inner class Silent(cardMs: Long, lengthMs: Long? = null, isWide: Boolean = false) {
+    private inner class Silent(cardMs: Long, lengthMs: Long? = null, isWide: Boolean = false, isIndexThin: Boolean = false) {
         val firstNewMs = (cardMs + 5_300) * 24 / 1_001 * 1_001 / 24
-        val film = CardFilm(cardMs, firstNewMs, isWide)
+        val film = CardFilm(cardMs, firstNewMs, isWide, isIndexThin = isIndexThin)
         private val file = RecapTestVideo.build(pictures = film.pictures, lengthMs = lengthMs ?: 2_600_000)
         val source: ByteRangeSource get() = source(file)
         var isWaitedFor = false
@@ -1089,6 +1091,18 @@ class RecapSubtitleSourcesTest {
         }
         for (request in listOf(Silent(118_000).request(episode = 1), Silent(118_000).request(positionMs = 100_000))) {
             RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(request) { error("There is nothing to tell") }
+        }
+    }
+
+    @Test
+    fun `the title card can be in a key picture that the index of the file does not have`() = runBlocking {
+        for (cardMs in listOf(116_000L, 118_000L)) {
+            val episode = Silent(cardMs, isIndexThin = true)
+            val updates = ArrayList<RecapSkipEngine.Update>()
+
+            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(episode.request()) { updates += it }
+
+            assertEquals(episode.firstNewMs, updates.single().seenBefore?.behindCardMs)
         }
     }
 
