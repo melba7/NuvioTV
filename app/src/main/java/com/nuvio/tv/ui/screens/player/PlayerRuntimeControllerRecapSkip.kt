@@ -85,10 +85,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val parts = RecapParts(showId)
     recapParts = parts
     SkipDiary.open(context)
-    SkipDiary.note(
-        "$showId $episodeName is opened, to go on at ${pendingResumeProgress?.position ?: 0L} ms" +
-            if (readable) "" else ", cannot be read in pieces"
-    )
+    SkipDiary.note("$showId $episodeName is opened" + if (readable) "" else ", cannot be read in pieces")
     val fileName = currentFilename
     val showName = contentName
     val address = { openedLink?.takeIf { it.first == url }?.second }
@@ -611,7 +608,7 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS } ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
     SkipDiary.note(
-        "opening at ${part.endMs} ms, past the ${part.kind} there" +
+        "opening at ${part.endMs} ms instead of $positionMs ms, past the ${part.kind} there" +
             if (ofOtherFile != null) ", if this video is ${ofOtherFile.first} ms long" else ""
     )
     return part.endMs
