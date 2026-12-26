@@ -69,7 +69,7 @@ internal class TitleCard(
             return if (numbers.size == FIELDS) TitleCard(numbers.toIntArray()) else null
         }
 
-        /** The ones that have been seen so far, so that nothing has to be learned to know them. */
+        /** Those of the shows in [OpeningHabits.MEASURED] that have been seen so far, so that nothing has to be learned to know them. */
         val KNOWN = listOf(
             // Orange, with a sky behind the letters.
             TitleCard(intArrayOf(
@@ -121,6 +121,8 @@ internal class TitleCards(
     seen: List<Seen> = emptyList(),
     private val season: Int = 0,
     private val episode: Int = 0,
+    /** Those the app comes with, see [OpeningHabits.cards]. The pictures of another show can only look like one of them by chance. */
+    known: List<TitleCard> = TitleCard.KNOWN,
 ) {
     class Seen(val season: Int, val episode: Int, val card: TitleCard) {
         fun isOfSameEpisodeAs(other: Seen): Boolean = season == other.season && episode == other.episode
@@ -137,11 +139,18 @@ internal class TitleCards(
     }
 
     /** What is the same in two episodes is no scene from either of them. */
-    private val cards: List<TitleCard> = TitleCard.KNOWN +
+    private val cards: List<TitleCard> = known +
         seen.filter { one -> seen.any { !it.isOfSameEpisodeAs(one) && it.card.isSameAs(one.card) } }.map { it.card }
+
+    /** False when it makes no sense to look for one. */
+    val isAnyKnown: Boolean get() = cards.isNotEmpty()
 
     /** True when another episode of the season has shown its card, so that this one will do so as well. */
     val isOneExpected: Boolean = seen.any { it.season == season && it.episode != episode && cards.any { card -> card.isIn(it.card) } }
+
+    /** The length of a video of this episode that shows none of them, once all of its opening has been searched. */
+    @Volatile
+    var isNoneInVideoOfMs: Long? = null
 
     /** What stands right before the first new scene of this episode, once that is known. */
     @Volatile

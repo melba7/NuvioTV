@@ -5,6 +5,7 @@ import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
+import com.nuvio.tv.core.recap.OpeningHabits
 import com.nuvio.tv.core.recap.PlaybackFirst
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
@@ -30,7 +31,7 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
     val streams = streamsOf(next)
     for (stream in if (streams.same != null) listOf(streams.same) else streams.others) {
         val link = linkOf(stream, next) ?: continue
-        val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode)
+        val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, OpeningHabits.of(contentName).cards)
         val done = recapSkipRepository.detect(
             RecapSkipEngine.Request(
                 showId = showId,

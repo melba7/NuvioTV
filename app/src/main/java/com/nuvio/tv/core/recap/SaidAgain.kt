@@ -19,11 +19,19 @@ internal class SaidAgain(
     /** How much the talk before the line and the talk at that place have in common, 0 to 1. */
     val sameStory: Float,
 ) {
+    /**
+     * In how many other places it is said: the one further on, the next one in which the line there is said again,
+     * and so on, and those before it. One of the latter does not count, as the opening can show the same as a preview.
+     */
+    var otherPlaces = 0
+        private set
+
     companion object {
         /** One for every line, null for those without words. */
         fun find(lines: List<Line>, stream: RecapWordStream, vocabulary: RecapVocabulary): List<SaidAgain?> {
             val out = ArrayList<SaidAgain?>(lines.size)
             val stories = Stories(lines, stream)
+            val copies = IntArray(lines.size) { -1 }
             var spokenBefore = -1
             var copyOfThat = -1
             var farEnough = 0
@@ -42,6 +50,7 @@ internal class SaidAgain(
                 val match = RecapMatcher.find(words, stream, vocabulary, from)
                 val copy = if (match != null) stream.lineOfWord[match.position] else -1
                 val isFound = match != null && match.score >= FOUND_SCORE
+                if (isFound) copies[i] = copy
                 val goesOn = copyOfThat >= 0 && line.startMs - lines[spokenBefore].endMs < SAME_CLIP_PAUSE_MS &&
                     goesOn(lines, i, spokenBefore, copyOfThat)
                 out.add(
@@ -56,6 +65,11 @@ internal class SaidAgain(
                 spokenBefore = i
                 copyOfThat = if (match != null && match.score >= FOLLOWED_SCORE) copy else -1
             }
+            val after = IntArray(lines.size)
+            val before = IntArray(lines.size)
+            for (i in lines.indices.reversed()) if (copies[i] >= 0) after[i] = after[copies[i]] + 1
+            for (i in lines.indices) if (copies[i] >= 0) before[copies[i]] = max(before[copies[i]], before[i] + 1)
+            for (i in lines.indices) out[i]?.otherPlaces = after[i] + max(0, before[i] - 1)
             return out
         }
 

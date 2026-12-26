@@ -54,19 +54,19 @@ class RecapSubtitleStore(
         }
     }
 
-    /** What was found in [text], the saved words of an episode, or null when that is not known. */
+    /** What was found in [text], the saved words of an episode, or null when that is not known, or was found with other [habits]. */
     @Synchronized
-    internal fun loadFound(showId: String, season: Int, episode: Int, text: RecapEpisodeText): RecapFoundParts? = try {
+    internal fun loadFound(showId: String, season: Int, episode: Int, text: RecapEpisodeText, habits: OpeningHabits): RecapFoundParts? = try {
         foundFileFor(showId, season, episode).takeIf { it.exists() }
             ?.let { RecapFoundParts.decode(it.readText()) }
-            ?.takeIf { it.lineCount == text.lineCount }
+            ?.takeIf { it.lineCount == text.lineCount && it.habits == habits.version }
     } catch (_: Exception) {
         null
     }
 
-    /** What was found in the episodes of a season, by their number. */
+    /** What was found with these [habits] in the episodes of a season, by their number. */
     @Synchronized
-    internal fun loadFoundInSeason(showId: String, season: Int): Map<Int, RecapFoundParts> =
+    internal fun loadFoundInSeason(showId: String, season: Int, habits: OpeningHabits): Map<Int, RecapFoundParts> =
         showDirectory(showId).listFiles().orEmpty().mapNotNull { file ->
             val (_, episode) = parseName(file.name, FOUND_SUFFIX)?.takeIf { it.first == season } ?: return@mapNotNull null
             val found = try {
@@ -74,7 +74,7 @@ class RecapSubtitleStore(
             } catch (_: Exception) {
                 null
             }
-            found?.let { episode to it }
+            found?.takeIf { it.habits == habits.version }?.let { episode to it }
         }.toMap()
 
     /** Keeps what the pictures of [video] have shown about the parts of an episode. */
@@ -86,6 +86,7 @@ class RecapSubtitleStore(
         } catch (_: Exception) {
             // The pictures show it again the next time.
         }
+        if (seen.behindCardMs != null) saveOpening(showId, season, episode, hasRecap = true)
     }
 
     /** What the pictures of [video] have shown before, if it was played before. */
@@ -110,6 +111,50 @@ class RecapSubtitleStore(
     @Synchronized
     internal fun loadWord(showId: String, season: Int, episode: Int): ViewerWord? = try {
         wordFileFor(showId, season, episode).takeIf { it.exists() }?.let { ViewerWord.decode(it.readText()) }
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Keeps whether an episode opens with a recap, once that can be told. */
+    @Synchronized
+    fun saveOpening(showId: String, season: Int, episode: Int, hasRecap: Boolean) {
+        val row = "$season $episode "
+        val before = loadOpenings(showId)
+        val now = (listOf(row + if (hasRecap) WITH_RECAP else WITHOUT_RECAP) + before.filterNot { it.startsWith(row) }).take(MAX_OPENINGS)
+        if (now == before) return
+        try {
+            showDirectory(showId).mkdirs()
+            openingsFileFor(showId).writeText(now.joinToString("\n"))
+        } catch (_: Exception) {
+            // The next episode tells it as well.
+        }
+    }
+
+    /** True when any of the episodes of a show that were opened last had a recap, false when none had, and null when that is not known of one. */
+    @Synchronized
+    fun hadRecaps(showId: String): Boolean? = loadOpenings(showId).takeIf { it.isNotEmpty() }?.any { it.endsWith(WITH_RECAP) }
+
+    private fun loadOpenings(showId: String): List<String> = try {
+        openingsFileFor(showId).takeIf { it.exists() }?.readLines().orEmpty()
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /** Keeps the name of a show. What its recaps are like goes by it. */
+    @Synchronized
+    fun saveName(showId: String, name: String) {
+        if (name == loadName(showId)) return
+        try {
+            showDirectory(showId).mkdirs()
+            nameFileFor(showId).writeText(name)
+        } catch (_: Exception) {
+            // It is given again the next time.
+        }
+    }
+
+    @Synchronized
+    fun loadName(showId: String): String? = try {
+        nameFileFor(showId).takeIf { it.exists() }?.readText()
     } catch (_: Exception) {
         null
     }
@@ -162,6 +207,10 @@ class RecapSubtitleStore(
     private fun seenFileFor(showId: String, season: Int, episode: Int): File =
         File(showDirectory(showId), "s${season}e$episode$SEEN_SUFFIX")
 
+    private fun nameFileFor(showId: String): File = File(showDirectory(showId), NAME_FILE)
+
+    private fun openingsFileFor(showId: String): File = File(showDirectory(showId), OPENINGS_FILE)
+
     private fun wordFileFor(showId: String, season: Int, episode: Int): File =
         File(showDirectory(showId), "s${season}e$episode$WORD_SUFFIX")
 
@@ -178,6 +227,11 @@ class RecapSubtitleStore(
         const val FOUND_SUFFIX = ".parts"
         const val SEEN_SUFFIX = ".edges"
         const val WORD_SUFFIX = ".viewer"
+        const val NAME_FILE = "name"
+        const val OPENINGS_FILE = "openings"
+        const val MAX_OPENINGS = 8
+        const val WITH_RECAP = "recap"
+        const val WITHOUT_RECAP = "none"
         val NAME = Regex("s(\\d+)e(\\d+)")
     }
 }

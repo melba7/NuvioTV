@@ -27,9 +27,10 @@ object RecapDetector {
         val segments: List<RecapSegment>,
         private val lines: List<Line>,
         private val previews: PreviewFinder?,
+        private val isCareful: Boolean,
     ) {
         /** The preview that ends where the screen goes black at [blackMs], if the words before it are those of one. */
-        internal fun previewEndingAt(blackMs: Long): RecapSegment? = previews?.endingAt(blackMs)?.let { preview(lines, it) }
+        internal fun previewEndingAt(blackMs: Long): RecapSegment? = previews?.endingAt(blackMs)?.let { preview(lines, it, isCareful) }
     }
 
     internal fun search(
@@ -47,7 +48,7 @@ object RecapDetector {
         current: RecapEpisodeText,
         earlierEpisodes: List<EarlierEpisode>,
         private val options: Options = Options(),
-        hints: OpeningHints = OpeningHints(),
+        private val hints: OpeningHints = OpeningHints(),
     ) {
         private val lines = current.lines
         private val isWorthIt = lines.size >= MIN_LINES_TO_JUDGE
@@ -62,11 +63,12 @@ object RecapDetector {
         } else null
 
         fun finish(): Result {
-            val finder = if (isWorthIt && options.findPreviews) PreviewFinder(lines, stream, vocabulary) else null
-            val previews = finder?.find().orEmpty().map { preview(lines, it) }
+            val isCareful = hints.habits.isCareful
+            val finder = if (isWorthIt && options.findPreviews) PreviewFinder(lines, stream, vocabulary, isCareful) else null
+            val previews = finder?.find().orEmpty().map { preview(lines, it, isCareful) }
             // A recap can show a line that is said again in this episode; that part is covered already.
             val segments = listOfNotNull(opening) + previews.filter { opening == null || it.startMs >= opening.endMs }
-            return Result(segments, lines, finder)
+            return Result(segments, lines, finder, isCareful)
         }
     }
 
@@ -83,11 +85,11 @@ object RecapDetector {
         )
     }
 
-    private fun preview(lines: List<Line>, found: PreviewFinder.Found): RecapSegment {
+    private fun preview(lines: List<Line>, found: PreviewFinder.Found, isCareful: Boolean): RecapSegment {
         val talk = talkAround(lines, found.first, found.last)
         return RecapSegment(
             startMs = RecapSegment.Start(talk.beforeEndMs, talk.firstWordMs, 0f).usualMs,
-            endMs = end(talk, PREVIEW_TAIL_MS),
+            endMs = end(talk, if (isCareful) SHORT_TAIL_MS else PREVIEW_TAIL_MS),
             kind = RecapSegmentKind.PREVIEW,
             matchedLines = found.matched,
             judgedLines = found.judged,
@@ -126,6 +128,9 @@ object RecapDetector {
 
     /** Measured on the pictures of an episode: how long they go on after the last word. */
     private const val PREVIEW_TAIL_MS = 6_000L
+
+    /** Where that is not known: a moment of the preview is better than to miss the next scene. */
+    private const val SHORT_TAIL_MS = 1_500L
     private const val OPENING_TAIL_MS = 5_000L
 
     private const val LEAD_IN_MS = 1_000L

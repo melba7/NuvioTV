@@ -97,6 +97,10 @@ internal class OpeningPictures(
     /** What they have shown. */
     val seen: SeenEdges get() = planner.seen
 
+    /** True once all key pictures of the opening have been looked at, and none of them shows a card. */
+    var isWithoutCard = false
+        private set
+
     /**
      * Looks for the title card, which stands right before the first new scene whatever the words say. That there
      * is one tells that there is a recap. It looks at the likely places until it has seen [most] key pictures,
@@ -119,6 +123,7 @@ internal class OpeningPictures(
             look(keys)
             cardMs = keys.keys.firstOrNull(::isCard)
         }
+        isWithoutCard = everywhere && canLook && cardMs == null && reading == null && tried.isNotEmpty() && tried.all(::isLookedAt)
         if (cardMs != null) seeBehind(cardMs, reading)
         if (reading != null) {
             reading.keys.cancel()
@@ -257,8 +262,9 @@ internal class OpeningPictures(
     private class Reading(val timesMs: List<Long>, val keys: Deferred<Map<Long, ByteArray>>)
 
     private fun CoroutineScope.read(timesMs: List<Long>, isGuess: Boolean = false): Reading {
-        // The start waits for the first ones, so the player has no use for the connection.
-        val isUrgent = request.isPlaying && (if (isGuess) guessed else aimedAt) < if (request.cards.isOneExpected) MOST_URGENT else LIKELIEST
+        // Where the start waits for the first ones, the player has no use for the connection.
+        val isUrgent = request.isPlaying && request.isAwaited &&
+            (if (isGuess) guessed else aimedAt) < if (request.cards.isOneExpected) MOST_URGENT else LIKELIEST
         tried += timesMs
         if (isGuess) guessed += timesMs.size
         return Reading(timesMs, async {

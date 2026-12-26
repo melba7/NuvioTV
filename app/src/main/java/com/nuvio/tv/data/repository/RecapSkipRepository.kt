@@ -54,6 +54,9 @@ class RecapSkipRepository @Inject constructor(
     suspend fun isReady(showId: String, season: Int, episode: Int, showName: String?): Boolean =
         engine.isReady(showId, season, episode, showName)
 
+    /** False when the start of an episode does not have to wait for a recap, as the ones before had none. */
+    suspend fun canOpenWithRecap(showId: String, showName: String?): Boolean = engine.canOpenWithRecap(showId, showName)
+
     /** To be called when the app starts, as an update of it can find other parts than before. */
     suspend fun renewParts() {
         try {

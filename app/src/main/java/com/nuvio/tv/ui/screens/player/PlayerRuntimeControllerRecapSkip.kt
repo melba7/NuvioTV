@@ -9,6 +9,7 @@ import androidx.media3.extractor.ExtractorsFactory
 import com.nuvio.tv.core.recap.HardCuts
 import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
+import com.nuvio.tv.core.recap.OpeningHabits
 import com.nuvio.tv.core.recap.PartPlanner
 import com.nuvio.tv.core.recap.PlannedPart
 import com.nuvio.tv.core.recap.PlaybackFirst
@@ -91,19 +92,22 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val showName = contentName
     val address = { openedLink?.takeIf { it.first == url }?.second }
     // What the search looks at tells of the card as well as what the player loads.
-    val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode)
+    val habits = OpeningHabits.of(showName)
+    val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, habits.cards)
     recapSkipJob = scope.launch {
         launch { withoutDisturbing { watchPictures(key) } }
         launch { withoutDisturbing { reportPictures(season, episode, parts) } }
         launch { withoutDisturbing { noteSlowOpening() } }
         launch { withoutDisturbing { notePlayback("$showId $episodeName") } }
-        launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts, cards) } }
+        launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts, cards, habits.isCareful) } }
         launch { withoutDisturbing { followParts(parts) } }
         launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
         launch { withoutDisturbing { keepNextEpisodeReady() } }
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
+            parts.canHaveRecap = recapSkipRepository.canOpenWithRecap(showId, showName)
+            if (!parts.canHaveRecap) SkipDiary.note("the episodes before had no recap, so the start does not wait for one")
             for (attempt in 1..MAX_ATTEMPTS) {
                 val request = RecapSkipEngine.Request(
                     showId = showId,
@@ -132,6 +136,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     isOnScreen = { hasRenderedFirstFrame },
                     shownTrackNumber = { shownSubtitleTrackNumber() },
                     playbackFirst = PlaybackFirst { hasVideoInStore() },
+                    isAwaited = parts.canHaveRecap,
                     onKeyPictures = { parts.keyPictures = it },
                     onReadingBeginning = { parts.isBeginningRead = true },
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
@@ -310,6 +315,9 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
     /** What the viewer has come back for, so that it is not to be skipped the next time. */
     var insistedOn: PlannedPart? = null
 
+    /** False when the episodes before this one had no recap, so that nobody has to wait for the one of this one. */
+    var canHaveRecap = true
+
     /** True when there can be a recap although the words tell of none. */
     var canMissRecap = false
 
@@ -409,12 +417,13 @@ private suspend fun PlayerRuntimeController.planParts(
     fileName: String?,
     parts: RecapParts,
     cards: TitleCards,
+    isCareful: Boolean,
 ) {
     val previewsEndInBlack = RecapSkipPreferences.previewsEndInBlack(context, showId)
     val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), SkipDiary::note)
     var keptSigns = signs.learned
     var keptCard = cards.ofThisEpisode
-    var planner = PartPlanner(previewsEndInBlack, signs = signs, cards = cards, note = SkipDiary::note)
+    var planner = PartPlanner(previewsEndInBlack, null, signs, cards, isCareful, SkipDiary::note)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
@@ -425,7 +434,7 @@ private suspend fun PlayerRuntimeController.planParts(
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, SkipDiary::note)
+            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, isCareful, SkipDiary::note)
             keptCount = planner.seenCount
         }
         val found = parts.confirmed()
@@ -670,7 +679,8 @@ private fun PlayerRuntimeController.goBack(parts: RecapParts) {
  * True when an episode has been opened near its beginning, and the words that tell whether there is a
  * recap are still being read, or the pictures that show where it ends. That takes a second or two for
  * an episode nothing was known about. Until then the player does not load far ahead: that would be the
- * recap, and it would take the connection from what is to be found out.
+ * recap, and it would take the connection from what is to be found out. Where the episodes before had
+ * no recap, nothing is waited for.
  */
 internal fun PlayerRuntimeController.isOpeningAwaited(): Boolean {
     val parts = recapParts ?: return false
@@ -681,7 +691,7 @@ internal fun PlayerRuntimeController.isOpeningAwaited(): Boolean {
         return isToGoBack || !parts.isEndOfRecapSettled && parts.recapAt(positionMs) != null
     }
     // What is known from another file of the episode has been used to open this one.
-    return parts.knownForLength == null
+    return parts.canHaveRecap && parts.knownForLength == null
 }
 
 /** Some decoders give no picture as long as [player] does not play. This one is given a moment to do so. */

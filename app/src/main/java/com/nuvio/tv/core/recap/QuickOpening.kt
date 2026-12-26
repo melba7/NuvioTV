@@ -16,9 +16,8 @@ import com.nuvio.tv.core.recap.RecapEpisodeText.LineKind
  */
 internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : MatroskaSubtitleTextReader.Order {
     private val vocabulary = RecapVocabulary()
-    private val length = RecapLength(hints.lengths)
     private val earlier = ArrayList<Pair<RecapWordStream, Int>>()
-    private var foundAgain = FoundAgain(emptyList())
+    private var foundAgain = FoundAgain(emptyList(), vocabulary, hints.habits)
     private var lines: MutableList<Line> = ArrayList()
     private var words = emptyArray<IntArray>()
     private var isRead = BooleanArray(0)
@@ -58,7 +57,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
     fun compareWith(episode: EarlierEpisode) {
         if (episode.text.lines.isEmpty()) return
         earlier.add(RecapWordStream(episode.text, vocabulary) to episode.episodesBack)
-        foundAgain = FoundAgain(earlier.map { it.second })
+        foundAgain = FoundAgain(earlier.toList(), vocabulary, hints.habits)
         for (index in lines.indices) if (isRead[index]) judge(index)
         look()
     }
@@ -78,8 +77,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
     }
 
     private fun judge(index: Int) {
-        if (earlier.isEmpty() || !RecapMatcher.isJudged(words[index], vocabulary)) return
-        score[index] = earlier.maxOf { RecapMatcher.find(words[index], it.first, vocabulary)?.score ?: 0f }
+        score[index] = foundAgain.scoreOf(words[index])
     }
 
     private fun look() {
@@ -89,9 +87,11 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         val scores = FloatArray(spoken.size) { score[spoken[it]] }
         val telling = LinkedHashSet<Int>()
         val firstLines = lines.indices.take(ANNOUNCED_WITHIN_LINES)
-        val first = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints) ?: when {
+        val announced = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints)
+        val mayBeAnnounced = announced != null || firstLines.any { !isRead[it] }
+        val first = announced ?: when {
             // Until the announcement has been read, it is taken to be there.
-            firstLines.any { !isRead[it] } -> 0.also { telling.addAll(firstLines) }
+            mayBeAnnounced -> 0.also { telling.addAll(firstLines) }
             // Some recaps are not announced, but their first lines have been said before.
             earlier.isEmpty() -> return
             else -> OpeningFinder.firstRepeated(lines, spoken, scores, foundAgain) ?: run {
@@ -100,7 +100,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
             }
         }
         if (first !in spoken.indices) return
-        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, length, hints.wentOn) { isRead[it] }
+        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, hints, mayBeAnnounced) { isRead[it] }
         val likeliest = ends.likeliest ?: return
         val best = ends.best ?: likeliest
         val rivals = ends.all.filter { it !== best && it.mostTotal > likeliest.total - CLEARLY }.sortedByDescending { it.mostTotal }
@@ -110,7 +110,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         }
         wanted = telling.filter { !isRead[it] }
         // The other lines would change nothing any more.
-        if (wanted.isEmpty() && best.isFounded) found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged)
+        if (wanted.isEmpty() && best === ends.best) found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged)
     }
 
     /** The last words before the pause, the first ones after it, and what is in between. */

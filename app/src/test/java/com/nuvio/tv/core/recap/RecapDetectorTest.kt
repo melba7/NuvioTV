@@ -8,16 +8,25 @@ import org.junit.Test
 
 class RecapDetectorTest {
 
-    /** Compares with the [earlier] episodes, of which the last one was on right before this one. */
+    /**
+     * Compares with the [earlier] episodes, of which the last one was on right before this one. The parts have to be
+     * the same whatever recaps of the show are usually like, unless the [hints] tell that.
+     */
     private fun detect(
         current: RecapTestEpisode,
         vararg earlier: RecapTestEpisode,
-        hints: OpeningHints = OpeningHints(),
-    ): List<RecapSegment> = RecapDetector.search(
-        current.text(),
-        earlier.mapIndexed { index, episode -> EarlierEpisode(episode.text(), earlier.size - index) },
-        hints = hints,
-    ).segments
+        hints: OpeningHints? = null,
+    ): List<RecapSegment> {
+        val found = (hints?.let(::listOf) ?: ALL_HABITS.map { OpeningHints(habits = it) }).map {
+            RecapDetector.search(
+                current.text(),
+                earlier.mapIndexed { index, episode -> EarlierEpisode(episode.text(), earlier.size - index) },
+                hints = it,
+            ).segments
+        }
+        assertEquals("not the same with other habits", 1, found.map { parts -> parts.map { it.kind to it.talk } }.distinct().size)
+        return found.first()
+    }
 
     @Test
     fun `opening recap built from two earlier episodes is found and ends before new material`() {
@@ -79,15 +88,17 @@ class RecapDetectorTest {
     }
 
     @Test
-    fun `no recap is reported without earlier episodes when nothing shows its end`() {
+    fun `without earlier episodes a pause ends the recap only where one of the show can be over`() {
         val script = RecapTestScript(3)
         val current = RecapTestEpisode()
         current.say("Previously on the show")
-        current.montage(script.sentences(12))
+        val last = current.montage(script.sentences(12)).last()
         current.silence(6_000)
         current.sayAll(script.sentences(200))
 
-        assertTrue(detect(current).isEmpty())
+        // Some shows have long recaps with such pauses in them, others hardly ever have either.
+        assertTrue(detect(current, hints = OpeningHints(habits = OpeningHabits.MEASURED)).isEmpty())
+        assertEquals(last.endMs, detect(current, hints = OpeningHints(habits = OpeningHabits.OTHERS)).single().talk!!.lastWordMs)
     }
 
     @Test
@@ -121,7 +132,8 @@ class RecapDetectorTest {
         current.silence(20_000)
         val newLines = current.sayAll(script.sentences(200))
 
-        val found = RecapDetector.search(current.text(), listOf(EarlierEpisode(fourBack.text(), 4))).segments.single()
+        val hints = OpeningHints(habits = OpeningHabits.MEASURED)
+        val found = RecapDetector.search(current.text(), listOf(EarlierEpisode(fourBack.text(), 4)), hints = hints).segments.single()
 
         assertTrue("ends at ${found.endMs}, after the last line at ${last.endMs}", found.endMs >= last.endMs)
         assertTrue(found.endMs <= newLines.first().startMs)
@@ -156,13 +168,15 @@ class RecapDetectorTest {
         val second = current.montage(script.sentences(24)).last()
         current.silence(20_000)
         current.sayAll(script.sentences(200))
-        fun endIn(seasonOf: RecapCue): Long {
-            val lengths = List(3) { RecapLength.Known(seasonOf.endMs - current.cues.first().startMs, isSure = true) }
-            return detect(current, hints = OpeningHints(lengths = lengths)).single().talk!!.lastWordMs
-        }
+        for (habits in ALL_HABITS) {
+            fun endIn(seasonOf: RecapCue): Long {
+                val lengths = List(3) { RecapLength.Known(seasonOf.endMs - current.cues.first().startMs, isSure = true) }
+                return detect(current, hints = OpeningHints(lengths = lengths, habits = habits)).single().talk!!.lastWordMs
+            }
 
-        assertEquals(first.endMs, endIn(first))
-        assertEquals(second.endMs, endIn(second))
+            assertEquals(first.endMs, endIn(first))
+            assertEquals(second.endMs, endIn(second))
+        }
     }
 
     @Test
@@ -188,7 +202,7 @@ class RecapDetectorTest {
             silence(20_000)
             sayAll(script.sentences(200))
         }
-        val hints = OpeningHints(showName = "The Long Way: Caf\u00E9 Edition")
+        val hints = OpeningHints(showName = "The Long Way: Caf\u00E9 Edition", habits = OpeningHabits.MEASURED)
 
         assertEquals(RecapSegmentKind.RECAP, detect(episode("..The Long Way..."), hints = hints).single().kind)
         assertEquals(RecapSegmentKind.RECAP, detect(episode("CAFE EDITION"), hints = hints).single().kind)
@@ -208,6 +222,85 @@ class RecapDetectorTest {
         current.sayAll(script.sentences(200))
 
         assertEquals(last.endMs, detect(current, earlier).single().talk!!.lastWordMs)
+    }
+
+    @Test
+    fun `an episode that goes on with the last scene of the one before it is not cut`() {
+        val script = RecapTestScript(43)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.sayAll((286..299).map { earlier.cues[it].text })
+        current.sayAll(script.sentences(14))
+        // The first long pause comes when the scene has gone on for a while.
+        current.silence(9_000)
+        current.sayAll(script.sentences(200))
+
+        assertTrue(detect(current, earlier, hints = OpeningHints()).isEmpty())
+    }
+
+    @Test
+    fun `an old scene that is over before the new ones begin is a recap whether it is announced or not`() {
+        val script = RecapTestScript(44)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        for (announcement in listOf("Previously on the show", "Last time at the lodge", null)) {
+            val current = RecapTestEpisode()
+            announcement?.let(current::say)
+            val last = current.montage((270..285).map { earlier.cues[it].text }).last()
+            current.silence(4_000)
+            current.sayAll(script.sentences(14))
+            // The title comes only now.
+            current.silence(20_000)
+            current.sayAll(script.sentences(200))
+
+            assertEquals("$announcement", last.endMs, detect(current, earlier, hints = OpeningHints()).single().talk!!.lastWordMs)
+        }
+    }
+
+    @Test
+    fun `new scenes that begin without a pause are not skipped with the recap`() {
+        val script = RecapTestScript(45)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val clips = listOf(40..49, 120..129).map { lines -> current.montage(lines.map { earlier.cues[it].text }).also { current.silence(3_500) } }
+        current.montage((200..203).map { earlier.cues[it].text })
+        val firstNew = current.sayAll(script.sentences(25)).first()
+        current.silence(20_000)
+        current.sayAll(script.sentences(200))
+
+        val found = detect(current, earlier, hints = OpeningHints()).firstOrNull()
+
+        // What is left of the recap is a few seconds. Those of the new scene would be missed.
+        assertEquals(clips.last().last().endMs, found?.talk?.lastWordMs)
+        assertTrue(found!!.endMs <= firstNew.startMs)
+    }
+
+    @Test
+    fun `what is said at the beginning of every episode is no recap`() {
+        val script = RecapTestScript(46)
+        val rules = script.sentences(16)
+        val earlier = Array(3) { RecapTestEpisode().apply { montage(rules); silence(5_000); sayAll(script.sentences(200)) } }
+        val current = RecapTestEpisode()
+        current.montage(rules)
+        current.silence(5_000)
+        current.sayAll(script.sentences(200))
+
+        assertTrue(detect(current, *earlier, hints = OpeningHints()).isEmpty())
+    }
+
+    @Test
+    fun `a viewer who goes past the beginning tells of a recap that nobody announces`() {
+        val script = RecapTestScript(47)
+        val current = RecapTestEpisode()
+        val last = current.montage(script.sentences(30)).last()
+        current.silence(8_000)
+        current.sayAll(script.sentences(200))
+        val wentOn = WentOn(last.endMs + 9_000, wentBack = false)
+
+        for (habits in ALL_HABITS) {
+            assertTrue(detect(current, hints = OpeningHints(habits = habits)).isEmpty())
+            assertEquals(last.endMs, detect(current, hints = OpeningHints(wentOn = wentOn, habits = habits)).single().talk!!.lastWordMs)
+        }
     }
 
     @Test
@@ -352,6 +445,67 @@ class RecapDetectorTest {
     }
 
     @Test
+    fun `one preview alone has to be announced or confirmed where they are not known to come before every break`() {
+        for ((announcement, isAnnounced) in listOf(null to false, "Coming up on 30 seconds" to false, "Coming up" to true)) {
+            val script = RecapTestScript(48)
+            val scene = script.sentences(60)
+            val episode = RecapTestEpisode()
+            episode.sayAll(script.sentences(200))
+            episode.silence(6_000)
+            announcement?.let(episode::say)
+            val last = episode.montage(scene.subList(10, 14)).last()
+            episode.silence(9_000)
+            episode.sayAll(script.sentences(40))
+            episode.sayAll(scene)
+
+            for (habits in ALL_HABITS) {
+                val found = detect(episode, hints = OpeningHints(habits = habits)).single()
+                assertEquals(last.endMs, found.talk!!.lastWordMs)
+                assertEquals("$announcement", isAnnounced || !habits.isCareful, found.isCertain)
+            }
+        }
+    }
+
+    @Test
+    fun `what is said time and again is a ceremony`() {
+        val script = RecapTestScript(49)
+        val vote = script.sentences(8)
+        val episode = RecapTestEpisode()
+        val votes = List(6) {
+            episode.sayAll(script.sentences(200))
+            episode.silence(6_000)
+            episode.montage(vote).last().also { episode.silence(9_000) }
+        }
+
+        val found = RecapDetector.search(episode.text(), emptyList(), hints = OpeningHints())
+
+        // The last ones are not said again that often.
+        val held = votes.dropLast(3)
+        assertTrue(found.segments.none { part -> held.any { it.startMs in part.startMs..part.endMs } })
+        for (last in held) assertNull(found.previewEndingAt(last.endMs + 4_000))
+    }
+
+    @Test
+    fun `before a black screen a single line that comes again is only enough in a show that is known for previews`() {
+        for (comingAgain in listOf(1, 3)) {
+            val script = RecapTestScript(50)
+            val scene = script.sentences(60)
+            val episode = RecapTestEpisode()
+            episode.sayAll(script.sentences(200))
+            episode.silence(3_000)
+            val last = episode.montage(script.sentences(3) + scene.subList(10, 10 + comingAgain)).last()
+            episode.silence(5_000)
+            episode.sayAll(script.sentences(40))
+            episode.sayAll(scene)
+
+            for (habits in ALL_HABITS) {
+                val found = RecapDetector.search(episode.text(), emptyList(), hints = OpeningHints(habits = habits)).previewEndingAt(last.endMs + 2_000)
+                assertEquals(last.endMs.takeIf { comingAgain > 1 || !habits.isCareful }, found?.talk?.lastWordMs)
+            }
+        }
+    }
+
+    @Test
     fun `a scene that was in the teaser at the start is kept`() {
         val script = RecapTestScript(35)
         val scene = script.sentences(8)
@@ -409,5 +563,9 @@ class RecapDetectorTest {
         assertEquals(original.lineCount, restored!!.lineCount)
         assertEquals(original.encode(), restored.encode())
         assertNull(RecapEpisodeText.decode("something else"))
+    }
+
+    private companion object {
+        val ALL_HABITS = listOf(OpeningHabits.MEASURED, OpeningHabits.OTHERS)
     }
 }

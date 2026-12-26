@@ -27,23 +27,18 @@ internal class OpeningFinder(
         val spoken = lines.indices.filter { lines[it].isSpoken && lines[it].startMs <= SEARCH_MS }
         if (spoken.size < MIN_LINES) return null
 
-        // How well each telling line is found in an earlier episode; NaN when it tells nothing.
-        val score = FloatArray(spoken.size) { Float.NaN }
-        if (earlier.isNotEmpty()) for (k in spoken.indices) {
-            val words = stream.lineWords[spoken[k]]
-            if (!RecapMatcher.isJudged(words, vocabulary)) continue
-            score[k] = earlier.maxOf { RecapMatcher.find(words, it.first, vocabulary)?.score ?: 0f }
-        }
-        val foundAgain = FoundAgain(earlier.map { it.second })
-        val first = announcement(lines, spoken, hints) ?: firstRepeated(lines, spoken, score, foundAgain)
-            ?: if (hints.wentOn?.wentBack == false && earlier.none { it.second == 1 }) 0 else return null
-        val end = OpeningEnds(lines, spoken, first, score, foundAgain, RecapLength(hints.lengths), hints.wentOn).best ?: return null
+        val foundAgain = FoundAgain(earlier, vocabulary, hints.habits)
+        val score = FloatArray(spoken.size) { foundAgain.scoreOf(stream.lineWords[spoken[it]]) }
+        val announced = announcement(lines, spoken, hints)
+        val first = announced ?: firstRepeated(lines, spoken, score, foundAgain)
+            ?: if (hints.isTold && earlier.none { it.second == 1 }) 0 else return null
+        val end = OpeningEnds(lines, spoken, first, score, foundAgain, hints, isAnnounced = announced != null).best ?: return null
         return Found(spoken[first], spoken[end.at], end.matched, end.judged)
     }
 
     companion object {
         private val MARKERS = listOf(
-            "previously on", "previous on", "previously in", "last time on", "last week on", "last season on",
+            "previously on", "previous on", "previously in", "last time on", "last time at", "last time in", "last week on", "last season on",
         )
 
         /** Which of the [spoken] lines announces a recap. */

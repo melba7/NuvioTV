@@ -12,10 +12,14 @@ internal class RecapFoundParts(
     val earlierEpisodes: Int,
     /** Number of lines in the words, which tells whether they are still the same ones. */
     val lineCount: Int,
+    /** The [OpeningHabits.version] of those that the end of the recap was found with. */
+    val habits: Int,
 ) {
     fun encode(): String {
         val out = StringBuilder()
-        out.append(HEADER).append('\t').append(earlierEpisodes).append('\t').append(lineCount).append('\n')
+        out.append(HEADER).append('\t').append(earlierEpisodes).append('\t').append(lineCount)
+        if (habits > 0) out.append('\t').append(habits)
+        out.append('\n')
         for (segment in segments) {
             val talk = segment.talk ?: continue
             out.append(segment.kind.name)
@@ -33,7 +37,7 @@ internal class RecapFoundParts(
     }
 
     companion object {
-        /** Goes up whenever the search finds other parts in the same words than before. */
+        /** Goes up whenever the search finds other parts in the same words than before, unless only [OpeningHabits] have changed. */
         private const val HEADER = "recap-parts-6"
 
         /** A row of its own for every place the part before it can start at. */
@@ -43,7 +47,7 @@ internal class RecapFoundParts(
         fun decode(encoded: String): RecapFoundParts? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
             val head = rows.firstOrNull() ?: return null
-            if (head.size != 3 || head[0] != HEADER) return null
+            if (head.size !in 3..4 || head[0] != HEADER) return null
             val segments = ArrayList<RecapSegment>()
             for (row in rows.drop(1)) {
                 val numbers = row.drop(1).map { it.toLongOrNull() ?: return null }
@@ -65,7 +69,12 @@ internal class RecapFoundParts(
                     talk = RecapSegment.Talk(numbers[2], numbers[3], numbers[4], numbers[5]),
                 )
             }
-            return RecapFoundParts(segments, head[1].toIntOrNull() ?: return null, head[2].toIntOrNull() ?: return null)
+            return RecapFoundParts(
+                segments,
+                earlierEpisodes = head[1].toIntOrNull() ?: return null,
+                lineCount = head[2].toIntOrNull() ?: return null,
+                habits = if (head.size == 3) 0 else head[3].toIntOrNull() ?: return null,
+            )
         }
     }
 }

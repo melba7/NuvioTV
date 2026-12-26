@@ -8,9 +8,9 @@ import kotlin.math.min
 
 /**
  * Weighs every pause in which a recap can end: by the pause itself, by how long the recap is then, and
- * by the words on both sides of it.
+ * by the words on both sides of it. How much each of these says is in [OpeningHabits].
  *
- * The figures come from the subtitles of 129 reality show episodes, each of them tried out with fifteen
+ * The figures come from the subtitles of 317 reality show episodes, each of them tried out with several
  * choices of earlier episodes to compare it with, from none at all to the four before it.
  */
 internal class OpeningEnds(
@@ -22,8 +22,9 @@ internal class OpeningEnds(
     /** How well each of those is found in an earlier episode; NaN when it tells nothing. */
     private val score: FloatArray,
     private val foundAgain: FoundAgain,
-    private val length: RecapLength,
-    private val wentOn: WentOn? = null,
+    private val hints: OpeningHints,
+    /** False when only its words tell that there is a recap. */
+    private val isAnnounced: Boolean,
     /** False for a line of which nothing but the time is known yet. */
     private val isRead: (line: Int) -> Boolean = { true },
 ) {
@@ -44,6 +45,14 @@ internal class OpeningEnds(
         val isFounded: Boolean get() = hasTitle || (matched >= MIN_MATCHED && matched * 10 >= judged * MIN_MATCHED_TENTHS)
     }
 
+    private val habits = hints.habits
+
+    /**
+     * Where the new scenes may begin without a pause, with how likely that is, as a natural logarithm. The first one
+     * is the beginning itself, for when there is no recap.
+     */
+    private val hidden = ArrayList<Pair<Long, Float>>()
+
     /** In the order of the lines. */
     val all: List<End> = weigh()
 
@@ -52,18 +61,24 @@ internal class OpeningEnds(
     /**
      * The one to go by, if any has something to show for it. When the recap goes on behind it, the viewer
      * sees a bit of an old scene. When it is over before, they miss a new one, which is worse. So of two
-     * likely ends it is the earlier one.
+     * likely ends it is the earlier one, and with [OpeningHabits.isCareful] none when that is better still.
      */
     val best: End? = likeliest?.let { likeliest ->
         val chance = FloatArray(all.size) { exp(all[it].total - likeliest.total) }
-        all.filter { it.isFounded }.minByOrNull { end ->
+        fun harmOf(end: End): Float {
             var harm = 0f
             for (i in all.indices) {
                 val apart = end.timeMs - all[i].timeMs
                 harm += chance[i] * if (apart > 0) TOO_LATE * min(1f, apart / FULL_HARM_MS) else min(1f, -apart / FULL_HARM_MS)
             }
-            harm
+            if (habits.isCareful) for ((timeMs, total) in hidden) {
+                if (end.timeMs > timeMs) harm += exp(total - likeliest.total) * TOO_LATE * min(1f, (end.timeMs - timeMs) / FULL_HARM_MS)
+            }
+            return harm
         }
+        // To skip nothing shows the whole recap, wherever it ends.
+        val most = if (habits.isCareful) chance.sum() else Float.MAX_VALUE
+        all.filter { it.isFounded }.map { it to harmOf(it) }.filter { it.second < most }.minByOrNull { it.second }?.first
     }
 
     private fun weigh(): List<End> {
@@ -79,6 +94,7 @@ internal class OpeningEnds(
             if (score[k] >= OpeningFinder.HIT) sampledHits++
         }
         val evidence = foundAgain.evidence(sampledHits, sampled)
+        hidden.add(startMs to if (isAnnounced || hints.isTold) NONE_THOUGH_ANNOUNCED else NONE_UNLESS_SURE)
 
         val out = ArrayList<End>()
         var bestTotal = Float.NEGATIVE_INFINITY
@@ -98,14 +114,13 @@ internal class OpeningEnds(
             val hasCredit = next != null && (spoken[k] + 1 until next).any { lines[it].kind == LineKind.CREDIT }
             val lengthMs = line.endMs - startMs
             if (lengthMs > MAX_LENGTH_MS) break
-            if (lengthMs >= MIN_LENGTH_MS) {
+            if (lengthMs >= habits.shortestMs) {
                 val nextMs = if (next != null) lines[next].startMs else Long.MAX_VALUE
-                val byViewer = wentOn?.fitOf(line.endMs, nextMs) ?: 0f
-                val fit = length.fitOf(lengthMs) + byViewer
-                val shape = when {
-                    pauseMs < MIN_PAUSE_MS && !hasCredit -> Float.NEGATIVE_INFINITY
-                    else -> fit + of(pauseMs, TITLE_PAUSE) + if (hasCredit) CREDIT else 0f
-                }
+                val byViewer = hints.wentOn?.fitOf(line.endMs, nextMs) ?: 0f
+                val fit = hints.length.fitOf(lengthMs) + byViewer
+                val canEnd = pauseMs >= MIN_PAUSE_MS || hasCredit
+                val shape = if (canEnd) fit + habits.ofEnd(pauseMs) + (if (hasCredit) CREDIT else 0f) else Float.NEGATIVE_INFINITY
+                if (!canEnd) hidden.add(line.endMs to words + pauses + fit + habits.ofEnd(pauseMs))
                 val total = words + pauses + shape
                 val most = max(total, words + pauses + fit + likeliestPauseBehind(k))
                 if (most > Float.NEGATIVE_INFINITY) {
@@ -113,7 +128,7 @@ internal class OpeningEnds(
                     bestTotal = max(bestTotal, total)
                 }
             }
-            pauses += of(pauseMs, INNER_PAUSE)
+            pauses += habits.ofInside(pauseMs)
             // Far into the new scenes by now; an old scene shown again there is no recap.
             if (bestTotal - words - pauses > GIVE_UP_DROP) break
         }
@@ -126,19 +141,13 @@ internal class OpeningEnds(
         for (sounds in 1..MAX_SOUNDS) {
             if (k + sounds + 1 > spoken.lastIndex || isRead(spoken[k + sounds])) break
             val pauseMs = lines[spoken[k + sounds + 1]].startMs - lines[spoken[k]].endMs
-            if (pauseMs >= MIN_PAUSE_MS) best = max(best, of(pauseMs, TITLE_PAUSE))
+            if (pauseMs >= MIN_PAUSE_MS) best = max(best, habits.ofEnd(pauseMs))
         }
         return best
     }
 
-    private fun of(pauseMs: Long, weights: FloatArray): Float {
-        for (i in PAUSES.indices) if (pauseMs < PAUSES[i]) return weights[i]
-        return weights[PAUSES.size]
-    }
-
     private companion object {
         const val SAMPLE_MS = 45_000L
-        const val MIN_LENGTH_MS = 25_000L
         const val MAX_LENGTH_MS = 225_000L
         const val MIN_PAUSE_MS = 3_000L
         const val GIVE_UP_DROP = 14f
@@ -157,9 +166,11 @@ internal class OpeningEnds(
         /** The caption credit is shown over the title card. */
         const val CREDIT = 6f
 
-        // Upper limits of the classes of pause the figures below are for; the last class has none.
-        val PAUSES = longArrayOf(6_000, 8_000, 10_000, 12_000, 15_000, 18_000, 22_000, 30_000)
-        val TITLE_PAUSE = floatArrayOf(-5.5f, -3.6f, -2.7f, -1.4f, 0f, 0.9f, 1.6f, 2.8f, 3.4f)
-        val INNER_PAUSE = floatArrayOf(0f, 0f, 0f, 0f, 0f, -0.4f, -0.6f, -1f, -2f)
+        /**
+         * How likely it is that there is no recap, as a natural logarithm, when one is announced and when none is. Many
+         * episodes begin with the last scene of the one before it, and go on with it.
+         */
+        const val NONE_THOUGH_ANNOUNCED = -5f
+        const val NONE_UNLESS_SURE = 10f
     }
 }

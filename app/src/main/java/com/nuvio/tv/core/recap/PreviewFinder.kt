@@ -24,9 +24,10 @@ internal class PreviewFinder(
     private val lines: List<Line>,
     /** For every line of speech where it is said again later, null for the other lines. */
     saidAgain: List<SaidAgain?>,
+    private val isCareful: Boolean = false,
 ) {
-    constructor(lines: List<Line>, stream: RecapWordStream, vocabulary: RecapVocabulary) :
-        this(lines, SaidAgain.find(lines, stream, vocabulary))
+    constructor(lines: List<Line>, stream: RecapWordStream, vocabulary: RecapVocabulary, isCareful: Boolean = false) :
+        this(lines, SaidAgain.find(lines, stream, vocabulary), isCareful)
 
     /** Lines [first] to [last] are a preview; [matched] of the [judged] lines in it come again later. */
     class Found(
@@ -61,6 +62,9 @@ internal class PreviewFinder(
     /** ... and when they go on with it. They are shown again in one place. */
     private val goesOnAgain = FloatArray(spoken.size) { SHOWN_AGAIN_LINE }
 
+    /** The lines that announce a preview. */
+    private val announces = BooleanArray(spoken.size) { isCareful && isAnnouncement(lines[spoken[it]].words) }
+
     init {
         var before = -1
         for (k in spoken.indices) {
@@ -68,6 +72,8 @@ internal class PreviewFinder(
             val line = lines[spoken[k]]
             var weight = EVIDENCE[classOf(said.information, INFORMATION_CLASSES)][classOf(said.score, SCORE_CLASSES)]
             if (line.words.size < RecapMatcher.MIN_LINE_WORDS) weight = weight.coerceIn(-1f, 1.5f)
+            // What a preview shows comes once. What is said time and again belongs to a vote, a countdown or a ceremony.
+            if (isCareful && said.otherPlaces > 1) weight = minOf(weight, if (said.otherPlaces > 2) 0f else 1.5f)
             evidence[k] = weight
             if (weight < TELLING) continue
             nearness[k] = NEARNESS[classOf(said.copyMs - line.startMs, DISTANCE_CLASSES)]
@@ -105,9 +111,6 @@ internal class PreviewFinder(
         if (spoken.size < 2) return emptyList()
         val clear = ArrayList<Stretch>()
         val early = ArrayList<Stretch>()
-        val divided = divide()
-        // An episode without a single clear preview has none, so a faint one is a coincidence.
-        val hasPreviews = divided.count { it.gain >= CLEAR_GAIN } >= MIN_CLEAR
         for (stretch in divided) {
             val pauseAfterMs = pauseBefore(stretch.last + 1)
             val accepted = when {
@@ -119,7 +122,7 @@ internal class PreviewFinder(
             }
             if (!accepted) continue
             // The first scenes go on for longer, but the end of a recap can look like a preview.
-            if (startOf(stretch) < FIRST_AFTER_MS) {
+            if (startOf(stretch) < if (announces[stretch.first]) FIRST_ANNOUNCED_AFTER_MS else FIRST_AFTER_MS) {
                 early.add(stretch)
                 continue
             }
@@ -134,8 +137,11 @@ internal class PreviewFinder(
             clear.add(stretch)
         }
         val guesses = if (clear.count { it.gain >= CLEAR_GAIN } >= MIN_CLEAR) guesses(clear) else emptyList()
-        return (clear.map { found(it, certain = true) } + (early + guesses).map { found(it, certain = false) }).sortedBy { it.first }
+        return (clear.map { found(it, certain = isProven(it)) } + (early + guesses).map { found(it, certain = false) }).sortedBy { it.first }
     }
+
+    /** One preview alone can be a vote or a countdown that comes again, unless it is announced. */
+    private fun isProven(stretch: Stretch): Boolean = !isCareful || hasPreviews || announces[stretch.first]
 
     private fun found(stretch: Stretch, certain: Boolean) = Found(
         first = spoken[stretch.first],
@@ -217,7 +223,13 @@ internal class PreviewFinder(
                 }
             }
         }
-        return found?.takeIf { it.gain >= MIN_GAIN_BEFORE_BLACK }?.let { found(it, certain = true) }
+        return found?.takeIf { it.gain >= leastBeforeBlack(it) }?.let { found(it, certain = true) }
+    }
+
+    private fun leastBeforeBlack(stretch: Stretch): Float = when {
+        !isCareful -> MIN_GAIN_BEFORE_BLACK
+        isProven(stretch) -> MIN_CAREFUL_GAIN_BEFORE_BLACK
+        else -> FAINT_GAIN
     }
 
     /** Goes on line by line from a preview's [first] one, with what speaks for all of it until there. */
@@ -242,6 +254,11 @@ internal class PreviewFinder(
     }
 
     private class Stretch(val first: Int, val last: Int, val gain: Float)
+
+    private val divided: List<Stretch> by lazy { divide() }
+
+    /** An episode without a single clear preview has none, so a faint one is a coincidence. */
+    private val hasPreviews: Boolean by lazy { divided.count { it.gain >= CLEAR_GAIN } >= MIN_CLEAR }
 
     /**
      * How well it fits, up to the line before each one, that a scene ends there with lines that are
@@ -299,7 +316,12 @@ internal class PreviewFinder(
     private fun better(a: Division?, b: Division?) = if (a == null || (b != null && b.fit > a.fit)) b else a
 
     private fun entering(k: Int): Float =
-        START + PAUSE_BEFORE[classOf(pauseBefore(k), PAUSE_CLASSES)] + sentenceBreak(k)
+        if (announces[k]) ANNOUNCED else START + PAUSE_BEFORE[classOf(pauseBefore(k), PAUSE_CLASSES)] + sentenceBreak(k)
+
+    /** "Coming up", but not on a number: that is a countdown. */
+    private fun isAnnouncement(words: List<String>): Boolean =
+        words.size >= 2 && words[0] == "coming" && words[1] == "up" &&
+            !(words.getOrNull(2) == "on" && words.drop(3).any { word -> word.all { it.isDigit() } || word == "seconds" || word == "minutes" })
 
     private fun leaving(k: Int): Float =
         END + PAUSE_AFTER[classOf(pauseBefore(k), PAUSE_CLASSES)] + sentenceBreak(k)
@@ -339,6 +361,7 @@ internal class PreviewFinder(
         const val MAX_WITHOUT_MS = 750_000L
         const val MAX_WITHOUT_AT_START_MS = 1_260_000L
         const val FIRST_AFTER_MS = 480_000L
+        const val FIRST_ANNOUNCED_AFTER_MS = 180_000L
 
         const val MAX_LENGTH_MS = 100_000L
 
@@ -355,12 +378,14 @@ internal class PreviewFinder(
 
         /** All of 923 known previews get at least this much, and 2 in 100 of the other pauses. */
         const val MIN_GAIN_BEFORE_BLACK = -2f
+        const val MIN_CAREFUL_GAIN_BEFORE_BLACK = 3f
         const val MIN_GUESS_GAIN = -0.5f
         const val GUESS_PAUSE_BEFORE_MS = 3_000L
         const val GUESS_PAUSE_AFTER_MS = 8_000L
 
         // Natural logarithms of how often a preview starts, goes on and ends from line to line.
         const val START = -5.12f
+        const val ANNOUNCED = 5f
         const val STAY = -0.16f
         const val END = -1.92f
         const val MID_SENTENCE = -2.4f

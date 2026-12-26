@@ -1,0 +1,75 @@
+package com.nuvio.tv.core.recap
+
+/**
+ * What the recaps of a show are usually like. Their ends are weighed by it, so it matters most when
+ * there is no earlier episode to compare the words with. The previews go by [isCareful] as well.
+ */
+internal class OpeningHabits private constructor(
+    /** How long they are, from the first word to the last one. */
+    val usualMs: Float,
+    /** How far the usual length of a season is from that, and a recap from the usual length of its season. */
+    val betweenSeasonsMs: Float,
+    val withinSeasonMs: Float,
+    /** There are more that are much longer than usual than there are much shorter ones, by this factor. */
+    val longer: Float,
+    val shortestMs: Long,
+    /** What a pause of each class in [PAUSES] says for being the end of the recap, as a natural logarithm. */
+    private val endPause: FloatArray,
+    /** The same for being inside of it. */
+    private val innerPause: FloatArray,
+    /**
+     * Neighbouring lines are found in an earlier episode together or not at all, so each one counts for less
+     * than it seems to.
+     */
+    val hitCountsFor: Float,
+    val missCountsFor: Float,
+    /** Whether something is only skipped when that is better than to skip nothing, as the show itself was not measured. */
+    val isCareful: Boolean,
+    /** Whether all episodes but the first of a season open with one. */
+    val isInEveryEpisode: Boolean,
+    /** What stands behind them, as far as that was seen when this was measured. */
+    val cards: List<TitleCard>,
+    /** Goes up whenever these figures, or what is made of them, change. What was found with others is not used again. */
+    val version: Int,
+) {
+    fun ofEnd(pauseMs: Long): Float = endPause[classOf(pauseMs)]
+
+    fun ofInside(pauseMs: Long): Float = innerPause[classOf(pauseMs)]
+
+    private fun classOf(pauseMs: Long): Int = PAUSES.indexOfFirst { pauseMs < it }.let { if (it >= 0) it else PAUSES.size }
+
+    companion object {
+        /** Upper limits of the classes of pause; the last class has none. */
+        private val PAUSES = longArrayOf(3_000, 6_000, 8_000, 10_000, 12_000, 15_000, 18_000, 22_000, 30_000)
+
+        /**
+         * Of the shows that this was first made for, measured in 129 episodes. Nobody talks for a long time while
+         * their title is up, but their recaps have long pauses as well.
+         */
+        val MEASURED = OpeningHabits(
+            usualMs = 116_000f, betweenSeasonsMs = 18_000f, withinSeasonMs = 20_000f, longer = 1.25f, shortestMs = 25_000L,
+            endPause = floatArrayOf(-5.5f, -5.5f, -3.6f, -2.7f, -1.4f, 0f, 0.9f, 1.6f, 2.8f, 3.4f),
+            innerPause = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, -0.4f, -0.6f, -1f, -2f),
+            hitCountsFor = 0.8f, missCountsFor = 0.3f, isCareful = false, isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
+        )
+
+        /**
+         * Of all others, measured in 188 episodes of 25 shows. Their recaps are shorter and hardly pause, and some go
+         * straight on into a new scene. Those of one season are much alike, but one show differs a lot from the next.
+         */
+        val OTHERS = OpeningHabits(
+            usualMs = 75_000f, betweenSeasonsMs = 36_000f, withinSeasonMs = 15_000f, longer = 1.5f, shortestMs = 18_000L,
+            endPause = floatArrayOf(-7.5f, -2.5f, -0.8f, -0.6f, -0.3f, 0f, 0.8f, 0.8f, 0.8f, 2f),
+            innerPause = floatArrayOf(0f, -0.4f, -1f, -1f, -1.4f, -1.4f, -2f, -2f, -2f, -2f),
+            hitCountsFor = 0.8f, missCountsFor = 0.5f, isCareful = true, isInEveryEpisode = false, cards = emptyList(), version = 1,
+        )
+
+        /** Two words in a row that the names of the measured shows have in them, as their hash. */
+        private val NAMES = setOf(1_677_243_155, 454_930_368, 33_154_765, -608_205_963)
+
+        fun of(showName: String?): OpeningHabits {
+            val words = showName?.let(RecapText::words).orEmpty()
+            return if (words.windowed(2).any { RecapText.join(it).hashCode() in NAMES }) MEASURED else OTHERS
+        }
+    }
+}

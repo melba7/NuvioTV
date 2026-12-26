@@ -22,11 +22,18 @@ internal class EarlierEpisode(
 internal class OpeningHints(
     showName: String? = null,
     /** How long the recaps in other episodes of the season are. */
-    val lengths: List<RecapLength.Known> = emptyList(),
+    lengths: List<RecapLength.Known> = emptyList(),
     /** Where the viewer went on watching, if they did not leave that to the app. */
     val wentOn: WentOn? = null,
+    /** What recaps of the show are like. */
+    val habits: OpeningHabits = OpeningHabits.of(showName),
 ) {
     private val showName = showName?.let(RecapText::words).orEmpty()
+
+    val length: RecapLength = RecapLength(lengths, habits)
+
+    /** True when the viewer has gone past something at the beginning, and so has told that there is a recap. */
+    val isTold: Boolean get() = wentOn?.wentBack == false
 
     /** The narrator says it, and sometimes that is all that the subtitles have of the announcement. */
     fun isShowName(words: List<String>): Boolean =
@@ -38,13 +45,27 @@ internal class OpeningHints(
 }
 
 /**
- * How likely a line is found in one of the episodes that are known, when it belongs to a recap and when
- * it belongs to a new scene. Recaps are mostly made of the two episodes before them. So with only older
- * ones to go by, a line that is not found says next to nothing.
+ * Looks for lines in the episodes that are known, and tells how likely one is found there when it belongs to
+ * a recap and when it belongs to a new scene. Recaps are mostly made of the two episodes before them. So with
+ * only older ones to go by, a line that is not found says next to nothing.
  */
-internal class FoundAgain(episodesBack: Collection<Int>) {
-    private val inRecap = oneOf(episodesBack, IN_RECAP)
-    private val inNewScene = oneOf(episodesBack, IN_NEW_SCENE)
+internal class FoundAgain(
+    /** The words of earlier episodes, and how many episodes back each of them is. */
+    private val earlier: List<Pair<RecapWordStream, Int>>,
+    private val vocabulary: RecapVocabulary,
+    private val habits: OpeningHabits,
+) {
+    private val inRecap = oneOf(earlier.map { it.second }, IN_RECAP)
+    private val inNewScene = oneOf(earlier.map { it.second }, IN_NEW_SCENE)
+
+    /** How well a line of these [words] is found in one of them; NaN when that tells nothing. */
+    fun scoreOf(words: IntArray): Float {
+        if (earlier.isEmpty() || !RecapMatcher.isJudged(words, vocabulary)) return Float.NaN
+        val scores = earlier.map { RecapMatcher.find(words, it.first, vocabulary)?.score ?: 0f }
+        // What the host says every time, or the cast in the title sequence, is not said again.
+        if (habits.isCareful && scores.count { it >= OpeningFinder.HIT } >= IN_EVERY_EPISODE) return Float.NaN
+        return scores.max()
+    }
 
     /** What a line that is found, and one that is not, says for the recap, as a natural logarithm. */
     class Evidence(val ofHit: Float, val ofMiss: Float)
@@ -53,10 +74,9 @@ internal class FoundAgain(episodesBack: Collection<Int>) {
     fun evidence(hits: Int, sampled: Int): Evidence {
         if (inRecap == 0f) return Evidence(0f, 0f)
         val share = ((hits + USUAL_COUNTS_FOR * inRecap) / (sampled + USUAL_COUNTS_FOR)).coerceIn(MIN_SHARE, MAX_SHARE)
-        // Neighbouring lines are found together or not at all, so each one counts for less than it seems to.
         return Evidence(
-            ofHit = HIT_COUNTS_FOR * max(0f, ln(share / inNewScene)),
-            ofMiss = MISS_COUNTS_FOR * min(0f, ln((1 - share) / (1 - inNewScene))),
+            ofHit = habits.hitCountsFor * max(0f, ln(share / inNewScene)),
+            ofMiss = habits.missCountsFor * min(0f, ln((1 - share) / (1 - inNewScene))),
         )
     }
 
@@ -72,11 +92,11 @@ internal class FoundAgain(episodesBack: Collection<Int>) {
         val IN_RECAP = floatArrayOf(0.73f, 0.37f, 0.12f, 0.07f, 0.06f, 0.06f, 0.02f)
         val IN_NEW_SCENE = floatArrayOf(0.05f, 0.023f, 0.019f, 0.022f, 0.015f, 0.012f, 0.012f)
 
+        /** A scene is shown again in one episode after it or in two, but hardly ever in three. */
+        const val IN_EVERY_EPISODE = 3
         const val USUAL_COUNTS_FOR = 4f
         const val MIN_SHARE = 0.06f
         const val MAX_SHARE = 0.95f
-        const val HIT_COUNTS_FOR = 0.8f
-        const val MISS_COUNTS_FOR = 0.3f
     }
 }
 
@@ -111,7 +131,7 @@ internal data class WentOn(val atMs: Long, val wentBack: Boolean) {
 }
 
 /** How long the recap of an episode is likely to be, from its first word to its last. */
-internal class RecapLength(others: List<Known>) {
+internal class RecapLength(others: List<Known>, private val habits: OpeningHabits) {
     /** The length of the recap in another episode of the season; [isSure] when its words prove where it ends. */
     class Known(val lengthMs: Long, val isSure: Boolean)
 
@@ -119,17 +139,17 @@ internal class RecapLength(others: List<Known>) {
     private val spreadMs: Float
 
     init {
-        // The usual length of all seasons counts for as much as a few episodes of this one.
-        val prior = WITHIN_SEASON_MS * WITHIN_SEASON_MS / (BETWEEN_SEASONS_MS * BETWEEN_SEASONS_MS)
+        // The usual length of all seasons counts for as much as a few episodes of this one, or as part of one.
+        val prior = habits.withinSeasonMs * habits.withinSeasonMs / (habits.betweenSeasonsMs * habits.betweenSeasonsMs)
         var weight = prior
-        var sum = prior * USUAL_MS
+        var sum = prior * habits.usualMs
         for (other in others) {
             val counts = if (other.isSure) 1f else UNSURE_COUNTS_FOR
             weight += counts
             sum += counts * other.lengthMs
         }
         usualMs = sum / weight
-        spreadMs = WITHIN_SEASON_MS * sqrt(1f + 1f / weight)
+        spreadMs = habits.withinSeasonMs * sqrt(1f + 1f / weight)
     }
 
     /** Where the title card behind the recap is likely to be, when that is all there is to go by. */
@@ -137,17 +157,11 @@ internal class RecapLength(others: List<Known>) {
 
     /** As a natural logarithm. */
     fun fitOf(lengthMs: Long): Float {
-        val apart = (lengthMs - usualMs) / if (lengthMs < usualMs) spreadMs else spreadMs * LONGER
+        val apart = (lengthMs - usualMs) / if (lengthMs < usualMs) spreadMs else spreadMs * habits.longer
         return -0.5f * COUNTS_FOR * apart * apart
     }
 
     private companion object {
-        const val USUAL_MS = 116_000f
-        const val WITHIN_SEASON_MS = 20_000f
-        const val BETWEEN_SEASONS_MS = 18_000f
-
-        /** There are more recaps that are much longer than usual than there are much shorter ones. */
-        const val LONGER = 1.25f
         const val COUNTS_FOR = 1.3f
         const val UNSURE_COUNTS_FOR = 0.5f
 

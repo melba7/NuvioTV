@@ -38,6 +38,8 @@ internal class PartPlanner(
     private val signs: PreviewSigns = PreviewSigns(),
     /** Those that can stand behind its recap. They are learned as well. */
     private val cards: TitleCards = TitleCards(),
+    /** True when nobody has measured how long the previews of this show go on after their last word. */
+    private val isCareful: Boolean = false,
     private val note: (String) -> Unit = {},
 ) {
     // What the pictures have settled. It stays when those pictures are long gone.
@@ -50,6 +52,9 @@ internal class PartPlanner(
     private val judgedTooEarly = HashSet<RecapSegment.Talk>()
     private val scenes = HashSet<RecapSegment.Talk>()
     private val ends = HashMap<RecapSegment.Talk, Long>()
+
+    /** Where the shots of the last words of previews end, see [endOfShot]. */
+    private val shotEnds = HashMap<RecapSegment.Talk, Long>()
 
     /** Previews that begin with a sign, whether the words know of them or not. */
     private val signed = SignedStarts(seenBefore?.signed.orEmpty(), signs, note)
@@ -224,7 +229,7 @@ internal class PartPlanner(
                 planned.add(planned(part, now, endOfRecap(part, pictures), endsInBlack = false))
             } else {
                 val blinkEndMs = endInBlink(part, pictures)
-                planned.add(planned(part, now, blinkEndMs ?: part.endMs, endsInBlack = blinkEndMs != null))
+                planned.add(planned(part, now, blinkEndMs ?: endOfShot(part, pictures) ?: part.endMs, endsInBlack = blinkEndMs != null))
             }
         }
         if (looks != null) learnCard(behindCardMs ?: ends[recap?.talk], looks)
@@ -291,6 +296,19 @@ internal class PartPlanner(
         val blink = BlackScreens.findBlinks(pictures, talk.lastWordMs - WORDS_SLACK_MS, untilMs).lastOrNull() ?: return null
         if (pictures.areLoaded(blink.untilMs, untilMs)) ends[talk] = blink.untilMs
         return blink.untilMs
+    }
+
+    /**
+     * The first picture behind the shot in which the last word of a preview is said, when nothing else tells where the
+     * preview ends. What comes there can be its next shot, but the next scene as well.
+     */
+    private fun endOfShot(part: RecapSegment, pictures: List<Picture>): Long? {
+        val talk = part.talk?.takeIf { isCareful } ?: return null
+        shotEnds[talk]?.let { return it }
+        val fromMs = talk.lastWordMs - FIRST_WORD_SLACK_MS
+        val untilMs = min(talk.nextMs, talk.lastWordMs + LONGEST_SHOT_MS)
+        if (!pictures.areLoaded(fromMs - HardCuts.NEEDS_BEFORE_MS, untilMs + HardCuts.NEEDS_AFTER_MS)) return null
+        return HardCuts.find(pictures, fromMs, untilMs).firstOrNull { it.strength >= CLEAR }?.timeMs?.also { shotEnds[talk] = it }
     }
 
     /**
@@ -484,6 +502,9 @@ internal class PartPlanner(
         /** A preview shows pictures for at most this long before its first word. */
         private const val LONGEST_LEAD_MS = 5_500L
         private const val FIRST_WORD_SLACK_MS = 100L
+
+        /** A preview shows nothing for longer than this after its last word. */
+        private const val LONGEST_SHOT_MS = 6_000L
         private const val NEARLY_AS_CLEAR = 0.7f
 
         /** Two cuts closer together than this are one change of scene. */

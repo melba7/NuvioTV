@@ -19,12 +19,17 @@ class QuickOpeningTest {
         return cues.size - left.size
     }
 
-    private fun recapOf(cues: List<RecapCue>, vararg earlier: RecapTestEpisode): RecapSegment? =
-        RecapDetector.search(RecapEpisodeText.from(cues), earlier.map { EarlierEpisode(it.text(), 1) }).segments
+    private fun recapOf(cues: List<RecapCue>, vararg earlier: RecapTestEpisode, hints: OpeningHints): RecapSegment? =
+        RecapDetector.search(RecapEpisodeText.from(cues), earlier.map { EarlierEpisode(it.text(), 1) }, hints = hints).segments
             .firstOrNull { it.kind == RecapSegmentKind.RECAP }
 
+    /** Whatever recaps of the show are usually like. */
+    private fun withAllHabits(test: (OpeningHints) -> Unit) {
+        for (habits in listOf(OpeningHabits.MEASURED, OpeningHabits.OTHERS)) test(OpeningHints(habits = habits))
+    }
+
     @Test
-    fun `the end of a recap is clear long before all of its lines have been read`() {
+    fun `the end of a recap is clear long before all of its lines have been read`() = withAllHabits { hints ->
         val script = RecapTestScript(51)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode()
@@ -35,7 +40,7 @@ class QuickOpeningTest {
         val last = current.montage((200..222).map { earlier.cues[it].text }).last()
         current.silence(12_000)
         current.sayAll(script.sentences(40))
-        val quick = QuickOpening().apply {
+        val quick = QuickOpening(hints).apply {
             compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
@@ -44,11 +49,11 @@ class QuickOpeningTest {
 
         assertTrue("$reads of ${current.cues.size} lines read", reads <= 20)
         assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
-        assertEquals(recapOf(current.cues, earlier)!!.talk, quick.opening!!.talk)
+        assertEquals(recapOf(current.cues, earlier, hints = hints)!!.talk, quick.opening!!.talk)
     }
 
     @Test
-    fun `sounds over the title card do not hide the pause`() {
+    fun `sounds over the title card do not hide the pause`() = withAllHabits { hints ->
         val script = RecapTestScript(52)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode()
@@ -58,7 +63,7 @@ class QuickOpeningTest {
         current.say("[dramatic music]", pauseAfterMs = 4_000)
         current.say("[crowd cheering]", pauseAfterMs = 5_000)
         current.sayAll(script.sentences(40))
-        val quick = QuickOpening().apply {
+        val quick = QuickOpening(hints).apply {
             compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
@@ -67,18 +72,18 @@ class QuickOpeningTest {
 
         assertTrue("$reads of ${current.cues.size} lines read", reads <= 25)
         assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
-        assertEquals(recapOf(current.cues, earlier)!!.talk, quick.opening!!.talk)
+        assertEquals(recapOf(current.cues, earlier, hints = hints)!!.talk, quick.opening!!.talk)
     }
 
     @Test
-    fun `a recap that nobody announces is told by what is said in it`() {
+    fun `a recap that nobody announces is told by what is said in it`() = withAllHabits { hints ->
         val script = RecapTestScript(53)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode()
         val last = current.montage((40..90).map { earlier.cues[it].text }).last()
         current.silence(12_000)
         current.sayAll(script.sentences(40))
-        val quick = QuickOpening().apply {
+        val quick = QuickOpening(hints).apply {
             compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
@@ -90,14 +95,14 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `an episode that begins with a scene has no recap`() {
+    fun `an episode that begins with a scene has no recap`() = withAllHabits { hints ->
         val script = RecapTestScript(54)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode()
         current.sayAll(script.sentences(30))
         current.silence(12_000)
         current.sayAll(script.sentences(40))
-        val quick = QuickOpening().apply {
+        val quick = QuickOpening(hints).apply {
             compareWith(EarlierEpisode(earlier.text(), 1))
             begin(current.cues)
         }
@@ -107,7 +112,7 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `without earlier episodes the pauses alone have to tell`() {
+    fun `without earlier episodes the pauses alone have to tell`() = withAllHabits { hints ->
         val script = RecapTestScript(55)
         val sentences = script.sentences(90)
         for (secondPauseMs in listOf(500L, 16_000L)) {
@@ -118,13 +123,13 @@ class QuickOpeningTest {
             current.montage(sentences.subList(42, 50))
             current.silence(secondPauseMs)
             current.sayAll(sentences.drop(50))
-            val quick = QuickOpening().apply { begin(current.cues) }
+            val quick = QuickOpening(hints).apply { begin(current.cues) }
 
             val reads = quick.readUntilClear(current.cues)
 
             assertTrue("$reads lines read", reads <= 15)
             assertEquals("the earlier one of two", last.endMs, quick.opening!!.talk!!.lastWordMs)
-            assertEquals(recapOf(current.cues)!!.talk, quick.opening!!.talk)
+            assertEquals(recapOf(current.cues, hints = hints)!!.talk, quick.opening!!.talk)
         }
     }
 
@@ -136,7 +141,7 @@ class QuickOpeningTest {
         current.montage(script.sentences(12))
         current.silence(6_000)
         current.sayAll(script.sentences(80))
-        val quick = QuickOpening().apply { begin(current.cues) }
+        val quick = QuickOpening(OpeningHints(habits = OpeningHabits.MEASURED)).apply { begin(current.cues) }
 
         quick.readUntilClear(current.cues)
 
@@ -144,7 +149,7 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `an earlier episode that arrives late still settles it`() {
+    fun `an earlier episode that arrives late still settles it`() = withAllHabits { hints ->
         val script = RecapTestScript(56)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
         val current = RecapTestEpisode()
@@ -154,7 +159,7 @@ class QuickOpeningTest {
         val last = current.montage((200..208).map { earlier.cues[it].text }).last()
         current.silence(16_000)
         current.sayAll(script.sentences(40))
-        val quick = QuickOpening().apply { begin(current.cues) }
+        val quick = QuickOpening(hints).apply { begin(current.cues) }
         val left = current.cues.indices.toMutableSet()
         quick.readUntilClear(current.cues, left)
         assertTrue("two pauses are about as likely", quick.opening!!.talk!!.lastWordMs < last.endMs)

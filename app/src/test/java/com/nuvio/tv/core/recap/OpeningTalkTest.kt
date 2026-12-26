@@ -5,7 +5,7 @@ import org.junit.Test
 
 class OpeningTalkTest {
 
-    private val usual = RecapLength(emptyList())
+    private val usual = RecapLength(emptyList(), OpeningHabits.MEASURED)
 
     /** Lines of 1.5 seconds every 2 seconds, but none in the [pauses]. All in seconds. */
     private fun talk(vararg pauses: IntRange, lastWordOfRecapMs: Long? = null) = OpeningTalk(
@@ -20,7 +20,7 @@ class OpeningTalkTest {
         // The key picture behind the card is needed as well.
         assertEquals(listOf(109_500L..122_500L, 179_500L..190_500L, 59_500L..68_500L), talk.placesOfCard(usual))
         // Where the other recaps of the season are longer, the later one is more likely.
-        val long = RecapLength(List(3) { RecapLength.Known(180_000, isSure = true) })
+        val long = RecapLength(List(3) { RecapLength.Known(180_000, isSure = true) }, OpeningHabits.MEASURED)
         assertEquals(179_500L..190_500L, talk.placesOfCard(long).first())
     }
 

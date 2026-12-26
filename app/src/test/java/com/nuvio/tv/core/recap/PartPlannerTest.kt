@@ -272,6 +272,30 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `without a black screen a preview of a show that nobody has measured ends with the shot of its last word`() {
+        film.scene(until = 58_000)
+        film.shot(until = 90_400)
+        val next = film.shot(until = 93_000)
+        film.scene(until = 130_000)
+        val part = preview(beforeEndMs = 58_000, firstWordMs = 58_600, lastWordMs = 90_000, nextMs = 104_000)
+
+        // Up to three seconds of the next scene would be missed.
+        assertEquals(part.endMs, plan(listOf(part)).single().endMs)
+        planner = PartPlanner(isCareful = true)
+        val planned = plan(listOf(part)).single()
+
+        assertEquals(next, planned.endMs)
+        assertFalse(planned.endsInBlack)
+        // Still so when those pictures are out of sight.
+        assertEquals(next, plan(listOf(part), positionMs = 390_000).single().endMs)
+
+        film.black(2_045)
+        val newScene = film.scene(until = 160_000)
+        val ending = preview(beforeEndMs = 100_000, firstWordMs = 108_000, lastWordMs = 128_000, nextMs = 140_000)
+        assertEquals(newScene, plan(listOf(ending), positionMs = 100_000).single().endMs)
+    }
+
+    @Test
     fun `what the pictures showed is known the next time`() {
         val previews = ArrayList<RecapSegment>()
         repeat(3) {
