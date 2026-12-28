@@ -129,6 +129,14 @@ class RecapSkipEngine(
         store.loadSeen(showId, season, episode, text.video ?: return@withContext true)?.isEndSureOf(recap) == true
     }
 
+    /** The parts of an episode that has yet to be opened, as it will begin with them. Null when its words are not known. */
+    internal suspend fun known(showId: String, season: Int, episode: Int, showName: String?): Update? = withContext(Dispatchers.IO) {
+        val text = store.load(showId, season, episode, isPlayed = false)?.takeIf { it.isCurrentFormat } ?: return@withContext null
+        val found = store.loadFound(showId, season, episode, text, OpeningHabits.of(nameOf(showId, showName))) ?: return@withContext null
+        val seen = text.video?.let { store.loadSeen(showId, season, episode, it) }
+        Update(found.segments, TextSource.SAVED, false, found.earlierEpisodes, text, seen, canMissRecap = episode > 1)
+    }
+
     /**
      * False when none of the episodes of the show that were opened last had a recap, as far as that could be told. Then the
      * next one does not have to wait for what its words or its pictures say. When it has one after all, that is jumped over
@@ -785,13 +793,14 @@ class RecapSkipEngine(
 
     /**
      * Reads the video's index. A server can take a while before it answers a new link. The player
-     * waits for it as well then, so the time counts from the first picture on.
+     * waits for it as well then, so the time counts from the first picture on. Nobody waits for an
+     * episode that is only going to be played later.
      */
     private suspend fun open(reader: MatroskaSubtitleTextReader, request: Request): Boolean = coroutineScope {
         val opening = async { quietly { reader.open() } }
         val limit = launch {
             if (request.isPlaying) waitUntil(PLAYER_PATIENCE_MS, request.isOnScreen)
-            delay(openPatienceMs)
+            delay(if (request.isPlaying) openPatienceMs else OPEN_PATIENCE_AHEAD_MS)
             opening.cancel()
         }
         opening.join()
@@ -867,6 +876,7 @@ class RecapSkipEngine(
         /** So many of a recap's lines have to be found again to be sure of it whatever follows. */
         const val MIN_PROVING_LINES = 5
         const val OPEN_PATIENCE_MS = 8_000L
+        const val OPEN_PATIENCE_AHEAD_MS = 60_000L
         const val DOWNLOAD_PATIENCE_MS = 6_000L
         const val EARLIER_PATIENCE_MS = 3_000L
 

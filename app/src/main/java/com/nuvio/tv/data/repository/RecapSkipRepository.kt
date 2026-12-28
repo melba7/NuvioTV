@@ -54,6 +54,10 @@ class RecapSkipRepository @Inject constructor(
     suspend fun isReady(showId: String, season: Int, episode: Int, showName: String?): Boolean =
         engine.isReady(showId, season, episode, showName)
 
+    /** What an episode that has yet to be opened will begin with, or null as long as its words are not known. */
+    internal suspend fun known(showId: String, season: Int, episode: Int, showName: String?): RecapSkipEngine.Update? =
+        engine.known(showId, season, episode, showName)
+
     /** False when the start of an episode does not have to wait for a recap, as the ones before had none. */
     suspend fun canOpenWithRecap(showId: String, showName: String?): Boolean = engine.canOpenWithRecap(showId, showName)
 

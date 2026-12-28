@@ -102,7 +102,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         launch { withoutDisturbing { planParts(showId, season, episode, fileName, parts, cards, habits.isCareful) } }
         launch { withoutDisturbing { followParts(parts) } }
         launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
-        launch { withoutDisturbing { keepNextEpisodeReady() } }
+        launch { withoutDisturbing { keepNextEpisodeReady(showId) } }
+        launch { withoutDisturbing { letGoOfStart(url) } }
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
@@ -230,7 +231,7 @@ private fun PlayerRuntimeController.noteFirstPicture(parts: RecapParts) {
 
 /** Tells the diary when a part plays all the same, for an evening on which something was not skipped. */
 private fun PlayerRuntimeController.notePlayedPart(parts: RecapParts, positionMs: Long) {
-    val part = parts.planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
+    val part = parts.planned.at(positionMs)
     if (part == null) parts.isPlayedPartNoted = false
     if (part == null || !_uiState.value.isPlaying) {
         parts.inPartSinceMs = null
@@ -619,14 +620,11 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     if (!recapSkipEnabled || isPartySynced || (positionMs <= 0L && isAboutToMove)) return positionMs
     val ofOtherFile = parts.knownForLength.takeIf { parts.found.isEmpty() }
     val planned = parts.planned.ifEmpty {
-        // The edges of a part can be known before any picture is loaded.
         val known = ofOtherFile?.second
-        PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, parts.showId), if (known != null) known.seenBefore else parts.seenBefore)
-            .plan(known?.segments ?: parts.found, { null }, VideoPictureLog(), positionMs, canMissRecap = known?.canMissRecap ?: parts.canMissRecap)
-            .let(parts::toSkip)
+        val before = if (known != null) known.seenBefore else parts.seenBefore
+        parts.toSkip(planBefore(parts.showId, known?.segments ?: parts.found, before, known?.canMissRecap ?: parts.canMissRecap, positionMs))
     }
-    val part = planned.firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
-        ?: recapJustBefore(positionMs, parts, planned) ?: return positionMs
+    val part = planned.at(positionMs) ?: recapJustBefore(positionMs, parts, planned) ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
     SkipDiary.note(
         "opening at ${part.endMs} ms instead of $positionMs ms, " +
@@ -634,6 +632,25 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
             if (ofOtherFile != null) ", if this video is ${ofOtherFile.first} ms long" else ""
     )
     return part.endMs
+}
+
+/** The parts of an episode before any of its pictures are loaded. Those that were [seenBefore] tell where they begin and end. */
+private fun PlayerRuntimeController.planBefore(
+    showId: String,
+    found: List<RecapSegment>,
+    seenBefore: SeenEdges?,
+    canMissRecap: Boolean,
+    positionMs: Long,
+): List<PlannedPart> = PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, showId), seenBefore)
+    .plan(found, { null }, VideoPictureLog(), positionMs, canMissRecap = canMissRecap)
+
+private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
+    firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
+
+/** Where an episode that is played next is going to begin, as far as that is known by now. */
+internal suspend fun PlayerRuntimeController.startOf(showId: String, season: Int, episode: Int): Long {
+    val known = recapSkipRepository.known(showId, season, episode, contentName) ?: return 0L
+    return planBefore(showId, known.segments, known.seenBefore, known.canMissRecap, positionMs = 0L).at(0L)?.endMs ?: 0L
 }
 
 /**

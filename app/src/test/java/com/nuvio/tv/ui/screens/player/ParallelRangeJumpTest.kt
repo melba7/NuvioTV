@@ -28,7 +28,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
 
-/** Jumps to places that are being loaded already, or are about to be. */
+/** Jumps to places that are being loaded already, or are about to be, or that were kept from before. */
 class ParallelRangeJumpTest {
 
     private val file = Random(3).nextBytes(5 * CHUNK)
@@ -75,6 +75,7 @@ class ParallelRangeJumpTest {
 
     /** Ends what is still being loaded. Everything that was given up has to return its memory. */
     private fun releaseAll() {
+        KeptWindows.letGo("$fileUri")
         ParallelRangeDataSource.releaseRetainedSession()
         val sinceNs = System.nanoTime()
         do {
@@ -139,6 +140,45 @@ class ParallelRangeJumpTest {
         source.readAt(CHUNK + 300_000, 1_000)
 
         assertEquals("$asked", 0, asked.count { it == CHUNK + 300_000 })
+    }
+
+    private fun keep(from: Int, until: Int) = KeptWindow(from.toLong(), file.copyOfRange(from, until))
+
+    @Test
+    fun `a video opens from what was kept of it, and asks for what is behind that at once`() {
+        val index = file.size - 50_000
+        val start = CHUNK * 2 - 300_000
+        // Kept in several pieces, which end in the middle of the third chunk.
+        val end = CHUNK * 2 + 700_000
+        for (isNative in listOf(false, true)) {
+            asked.clear()
+            KeptWindows.keep("$fileUri", listOf(keep(index, file.size), keep(start, start + 400_000), keep(start + 400_000, end)))
+            val source = source(isNative)
+            source.readAt(0, 1_000)
+
+            source.readAt(index, 50_000)
+            source.readAt(start + 1_000, end - start - 1_000)
+            // The first chunk goes on being loaded, and the one behind the kept part is loaded ahead.
+            assertEquals("no request for what is there", emptyList<Int>(), asked.filter { it / CHUNK !in listOf(0, 3) })
+            val tookMs = source.readAt(start + 1_000, end - start + 200_000)
+
+            assertEquals("$asked", listOf(end), asked.filter { it / CHUNK !in listOf(0, 3) })
+            assertTrue("$tookMs ms", tookMs < 2_000)
+            releaseAll()
+        }
+    }
+
+    @Test
+    fun `what is behind a kept part is taken from its chunk when that is loaded`() {
+        val source = source(isNative = false)
+        source.readAt(0, CHUNK + 1)
+        source.readAt(CHUNK + 1, CHUNK - 1)
+        asked.clear()
+        KeptWindows.keep("$fileUri", listOf(keep(CHUNK + 1_000, CHUNK + 500_000)))
+
+        source.readAt(CHUNK + 1_000, 900_000)
+
+        assertEquals("$asked", 0, asked.count { it / CHUNK == 1 })
     }
 
     private companion object {

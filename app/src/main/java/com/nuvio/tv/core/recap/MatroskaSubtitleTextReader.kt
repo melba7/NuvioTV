@@ -58,7 +58,12 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     internal class Entry(val timeMs: Long, val durationMs: Long, val clusterPosition: Long, val relativePosition: Long)
 
     /** A place where the picture can be started from, and where in the file it is stored. */
-    class KeyPicture internal constructor(val timeMs: Long, val position: Long)
+    class KeyPicture internal constructor(
+        val timeMs: Long,
+        val position: Long,
+        /** Where the cluster begins that it is stored in, which is where a player begins to read. */
+        internal val clusterAt: Long = position,
+    )
 
     /** All that is stored from one key picture up to the next. */
     internal class Group(val fromMs: Long, val untilMs: Long, bytes: Long) {
@@ -260,7 +265,8 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 }
                 if (cluster < 0) return@children
                 if (trackNumber == videoTrackNumber) {
-                    pictures.add(KeyPicture(ticksToMs(time), segmentDataStart + cluster + maxOf(relative, 0L)))
+                    val clusterAt = segmentDataStart + cluster
+                    pictures.add(KeyPicture(ticksToMs(time), clusterAt + maxOf(relative, 0L), clusterAt))
                 }
                 val track = byNumber[trackNumber] ?: return@children
                 track.entries.add(
@@ -356,6 +362,17 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     internal suspend fun timesOfKeyPictures(within: LongRange): List<Long> {
         findKeyPictures()
         return keyPictures.map { it.timeMs }.filter { it in within }
+    }
+
+    /**
+     * Where in the file that is stored which a player reads to begin at [positionMs] and to play for [lengthMs]. Null when
+     * the index does not tell. The end can be behind that of the file.
+     */
+    internal suspend fun bytesToPlay(positionMs: Long, lengthMs: Long): LongRange? {
+        findKeyPictures()
+        val first = keyPictures.lastOrNull { it.timeMs <= positionMs } ?: keyPictures.firstOrNull() ?: return null
+        val behind = keyPictures.firstOrNull { it.timeMs >= positionMs + lengthMs && it.clusterAt > first.clusterAt }
+        return first.clusterAt until (behind?.clusterAt ?: Long.MAX_VALUE)
     }
 
     /** The groups that are shown in this stretch, at least in part. How much they take is known from the index alone. */
@@ -650,15 +667,18 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return source.read(start, length)?.takeIf { it.isNotEmpty() }
     }
 
-    /** Returns the whole element that starts at [at], reusing the first read when it is inside it. */
+    /**
+     * Returns the whole element that starts at [at], reusing the first read when it is inside it. How long it is shows
+     * only at its beginning. More than that is read at once, as a server can take seconds to answer each time.
+     */
     private suspend fun fetchElement(probe: ByteArray, at: Long, maxBytes: Int): ByteArray? {
-        val head = if (at + 12 <= probe.size) probe.copyOfRange(at.toInt(), at.toInt() + 12) else fetch(at, 12)
-        val element = head?.let { Ebml.element(it, 0) } ?: return null
+        val bytes = if (at + 12 <= probe.size) probe.copyOfRange(at.toInt(), probe.size) else fetch(at, ELEMENT_READ_BYTES) ?: return null
+        val element = Ebml.element(bytes, 0) ?: return null
         if (element.size < 0 || element.end > maxBytes) return null
         val total = element.end.toInt()
-        if (at + total <= probe.size) return probe.copyOfRange(at.toInt(), at.toInt() + total)
-        val bytes = fetch(at, total) ?: return null
-        return if (bytes.size >= total) bytes else null
+        if (total <= bytes.size) return bytes.copyOf(total)
+        val rest = fetch(at + bytes.size, total - bytes.size) ?: return null
+        return if (bytes.size + rest.size >= total) bytes + rest else null
     }
 
     companion object {
@@ -698,6 +718,9 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         }
 
         private const val PROBE_BYTES = 256 * 1024
+
+        /** The index of most videos takes less. */
+        private const val ELEMENT_READ_BYTES = 256 * 1024
         private const val LINE_READ_BYTES = 768
         private const val MAX_LINE_BYTES = 64 * 1024
         private const val MAX_INFO_BYTES = 1024 * 1024

@@ -564,6 +564,9 @@ internal class ParallelRangeDataSource(
 
     private var pendingContinuationOpen: Boolean = false
 
+    /** True while [bootstrapChunk] is one of the [KeptWindows]. */
+    private var isInKeptWindow: Boolean = false
+
     private val transferListeners = mutableListOf<TransferListener>()
 
     private var fallbackSource: OkHttpDataSource? = null
@@ -659,6 +662,7 @@ internal class ParallelRangeDataSource(
             bootstrapPrefetchDeferred = true
 
             val cachedTail = PrefetchWindowStore.peekTail(dataSpec.uri, position)
+            val keptWindow = if (cachedTail == null) KeptWindows.at(dataSpec.uri.toString(), position) else null
             if (cachedTail != null) {
                 bootstrapChunk = DownloadedChunk(
                     PooledBuffer(null, ByteBuffer.wrap(cachedTail.bootstrapData)),
@@ -666,6 +670,10 @@ internal class ParallelRangeDataSource(
                 )
                 bootstrapStartPosition = cachedTail.startPosition
                 pendingContinuationOpen = false
+            } else if (keptWindow != null) {
+                bootstrapChunk = DownloadedChunk(PooledBuffer(null, ByteBuffer.wrap(keptWindow.bytes)), keptWindow.bytes.size)
+                bootstrapStartPosition = keptWindow.startPosition
+                isInKeptWindow = true
             } else {
 
                 pendingContinuationOpen = allowContinuationReopen && !isAtHand(attachedSession)
@@ -823,12 +831,13 @@ internal class ParallelRangeDataSource(
         }
 
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        leaveKeptWindowAtItsEnd()
 
         val toRead = minOf(length.toLong(), bytesRemaining).toInt()
 
         val chunkIndex = position / chunkSize
         val bootstrap = bootstrapChunk
-        if (currentChunk == null &&
+        if ((currentChunk == null || currentChunk === bootstrap) &&
             bootstrap != null &&
             position >= bootstrapStartPosition &&
             position < bootstrapStartPosition + bootstrap.size
@@ -963,6 +972,14 @@ internal class ParallelRangeDataSource(
         val neededBytes = if (useNativeMemory) minOf(chunkSize, totalFileLength - chunkIndex * chunkSize) else position % chunkSize
         val loadedBytes = activeSession.inFlight[chunkIndex]?.watermark ?: 0
         return neededBytes - loadedBytes <= WORTH_WAITING_FOR_BYTES
+    }
+
+    /** What is behind a kept window comes sooner by a request of its own than with the whole chunk that it is in. */
+    private fun leaveKeptWindowAtItsEnd() {
+        val window = bootstrapChunk
+        if (!isInKeptWindow || window == null || position < bootstrapStartPosition + window.size) return
+        resetLocalReadState()
+        pendingContinuationOpen = allowContinuationReopen && session?.let { !isAtHand(it) } == true
     }
 
     private fun materialisePendingContinuation() {
@@ -1139,6 +1156,9 @@ internal class ParallelRangeDataSource(
         val currentChunkIdx =
             if (continuationSource != null && continuationEndPositionExclusive != C.TIME_UNSET && position < continuationEndPositionExclusive) {
                 (continuationEndPositionExclusive + chunkSize - 1L) / chunkSize
+            } else if (isInKeptWindow) {
+                // The rest of the one that the window ends in comes by a request of its own.
+                (bootstrapStartPosition + (bootstrapChunk?.size ?: 0)) / chunkSize + 1L
             } else {
                 position / chunkSize
             }
@@ -1557,6 +1577,7 @@ internal class ParallelRangeDataSource(
         currentChunkReadOffset = 0
         bootstrapChunk = null
         bootstrapStartPosition = C.TIME_UNSET
+        isInKeptWindow = false
         inFlightServeLogged = false
     }
 
@@ -1603,12 +1624,13 @@ internal class ParallelRangeDataSource(
         }
 
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        leaveKeptWindowAtItsEnd()
 
         val toRead = minOf(length.toLong(), bytesRemaining).toInt()
 
         val chunkIndex = position / chunkSize
         val bootstrap = bootstrapChunk
-        if (currentChunk == null &&
+        if ((currentChunk == null || currentChunk === bootstrap) &&
             bootstrap != null &&
             position >= bootstrapStartPosition &&
             position < bootstrapStartPosition + bootstrap.size

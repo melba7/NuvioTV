@@ -1,9 +1,12 @@
 package com.nuvio.tv.ui.screens.player
 
+import android.os.SystemClock
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.recap.ByteRangeSource
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.OpeningHabits
 import com.nuvio.tv.core.recap.PlaybackFirst
@@ -16,7 +19,9 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.flattenInSearchOrder
 import com.nuvio.tv.domain.model.scraperIdFromPluginBingeGroup
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Reads the words of the next episode while this one is playing. The recap it opens with is then
@@ -31,13 +36,15 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
     val streams = streamsOf(next)
     for (stream in if (streams.same != null) listOf(streams.same) else streams.others) {
         val link = linkOf(stream, next) ?: continue
+        // An add-on can take longer to find a video than the small reads would wait for it.
+        val head = LinkHead.read(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers)
         val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, OpeningHabits.of(contentName).cards)
         val done = recapSkipRepository.detect(
             RecapSkipEngine.Request(
                 showId = showId,
                 season = season,
                 episode = episode,
-                video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers),
+                video = videoBehind(link, head),
                 fileName = link.fileName,
                 showName = contentName,
                 isPlaying = false,
@@ -57,7 +64,8 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
  * Gets the beginning of the next episode when this one is about to end. An add-on can need most of a minute to find a
  * video, and the next episode then opens without waiting for that.
  */
-internal suspend fun PlayerRuntimeController.keepNextEpisodeReady() {
+internal suspend fun PlayerRuntimeController.keepNextEpisodeReady(showId: String) {
+    var isStartKept = false
     while (true) {
         delay(LOOK_FOR_END_EVERY_MS)
         val timeline = _playbackTimeline.value
@@ -66,9 +74,61 @@ internal suspend fun PlayerRuntimeController.keepNextEpisodeReady() {
         if (timeline.duration <= 0L || timeline.duration - timeline.currentPosition > READY_BEFORE_END_MS) continue
         val link = streamsOf(next).same?.let { linkOf(it, next) }
         val head = link?.let { LinkHead.read(PlayerPlaybackNetworking.playbackHttpClient, it.url, it.headers) }
+        val sinceMs = SystemClock.uptimeMillis()
         head?.keepFor(link.url)
         SkipDiary.note(if (head == null) "next episode: not ready to open" else "next episode: ready to open")
-        delay(READY_FOR_MS)
+        if (head != null) withContext(Dispatchers.Default) {
+            isStartKept = isStartKept && KeptWindows.renew(link.url, head.bytes) || keepStart(showId, next, link, head)
+        }
+        delay(READY_FOR_MS - (SystemClock.uptimeMillis() - sinceMs))
+    }
+}
+
+/**
+ * Gets what the player reads after the beginning of the file: the index of the video, and the place that the episode
+ * begins at, which is behind its recap. A server can take seconds before it answers each of these requests. Returns
+ * false when some of it is missing.
+ */
+private suspend fun PlayerRuntimeController.keepStart(showId: String, next: Video, link: PlayableLink, head: LinkHead): Boolean {
+    val startMs = startOf(showId, next.season ?: return false, next.episode ?: return false)
+    val video = videoBehind(link, head)
+    val read = ArrayList<KeptWindow>()
+    val reader = MatroskaSubtitleTextReader { start, length ->
+        video.read(start, length)?.also { read.add(KeptWindow(start, it)) }
+    }
+    try {
+        val bytes = (if (reader.open()) reader.bytesToPlay(startMs, KEPT_VIDEO_MS) else null) ?: return false
+        val playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() }
+        var at = bytes.first
+        val end = minOf(bytes.last + 1, at + MOST_KEPT_BYTES, head.totalBytes)
+        while (at < end) {
+            playbackFirst.await()
+            val piece = video.read(at, minOf(end - at, KEPT_READ_BYTES).toInt()) ?: return false
+            read.add(KeptWindow(at, piece))
+            at += piece.size
+        }
+        return true
+    } finally {
+        // The next episode can be played before all of it is there.
+        KeptWindows.keep(link.url, read)
+        SkipDiary.note("next episode: ${read.sumOf { it.bytes.size } / 1024} KB are there to begin at $startMs ms")
+    }
+}
+
+/** What an episode was opened with is of no use any longer once it plays. */
+internal suspend fun PlayerRuntimeController.letGoOfStart(link: String) {
+    while (!hasRenderedFirstFrame) delay(LOOK_FOR_END_EVERY_MS)
+    delay(LET_GO_AFTER_MS)
+    KeptWindows.letGo(link)
+}
+
+/** Reads the video behind the [link], of which the [head] is there already if there is one. */
+private fun videoBehind(link: PlayableLink, head: LinkHead?): ByteRangeSource {
+    val address: (() -> String?)? = head?.let { { it.servedFrom } }
+    val video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers, knownAddress = address)
+    return ByteRangeSource { start, length ->
+        if (head != null && start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
+        else video.read(start, length)
     }
 }
 
@@ -155,3 +215,10 @@ private const val READ_AHEAD_PATIENCE_MS = 60_000L
 private const val READY_FOR_MS = 270_000L
 private const val READY_BEFORE_END_MS = 270_000L
 private const val LOOK_FOR_END_EVERY_MS = 5_000L
+
+private const val LET_GO_AFTER_MS = 30_000L
+
+/** Enough for the player to begin with, and to go on until the server has answered its next request. */
+private const val KEPT_VIDEO_MS = 10_000L
+private const val MOST_KEPT_BYTES = 16L * 1024 * 1024
+private const val KEPT_READ_BYTES = 2L * 1024 * 1024

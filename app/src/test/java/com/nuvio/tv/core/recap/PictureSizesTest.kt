@@ -106,11 +106,47 @@ class PictureSizesTest {
         val times = reader.timesOfKeyPictures(6_000L..12_000L)
         assertEquals(listOf(6_006L, 8_008L, 10_010L), times)
         assertEquals(times, reader.readKeyPictures(times).keys.toList())
-        // Two for the index, which is not asked for again.
-        assertEquals(requests + 2 + 3, reader.requests)
+        // One for the index, which is not asked for again.
+        assertEquals(requests + 1 + 3, reader.requests)
         val log = VideoPictureLog()
         assertTrue(reader.readPictureSizes(6_006, 7_900, log))
         assertEquals(48, log.size)
+    }
+
+    @Test
+    fun `tells which part of the file a player reads to begin at a place`() = runBlocking {
+        val pictures = List(480) { Picture(it * 1_001L / 24, if (it % 48 == 0) 90_000 else 9_000, isKey = it % 48 == 0) }
+        val file = RecapTestVideo.build(pictures = pictures)
+        val reader = MatroskaSubtitleTextReader { start, length -> file.copyOfRange(start.toInt(), minOf(file.size, start.toInt() + length)) }
+        assertTrue(reader.open())
+
+        /** The time of the cluster that begins there. It is a little before that of its first picture. */
+        fun clusterAt(position: Long): Long {
+            assertEquals(0x1F43B675, java.nio.ByteBuffer.wrap(file, position.toInt(), 4).getInt())
+            return position
+        }
+        val keys = pictures.filter { it.isKey }.map { it.timeMs }
+        val clusters = keys.map { clusterAt(reader.bytesToPlay(it, 1)!!.first) }
+        assertEquals(clusters.sorted().distinct(), clusters)
+        // From the last key picture before that place to the first one that is not needed any more.
+        assertEquals(clusters[3] until clusters[6], reader.bytesToPlay(keys[3], 5_000))
+        assertEquals(clusters[2] until clusters[6], reader.bytesToPlay(keys[3] - 1, 5_001))
+        assertEquals(clusters[2] until clusters[5], reader.bytesToPlay(keys[3] - 1, 4_005))
+        assertEquals(clusters[0] until clusters[1], reader.bytesToPlay(0, 1))
+        assertEquals(clusters.last() until Long.MAX_VALUE, reader.bytesToPlay(keys.last() + 1_000, 1))
+        assertNull(MatroskaSubtitleTextReader { _, _ -> null }.bytesToPlay(0, 1_000))
+    }
+
+    @Test
+    fun `an index that is longer than most takes one read more`() = runBlocking {
+        val lines = List(14_000) { RecapCue(1_000L + it * 300, 1_250L + it * 300, "Line $it") }
+        val file = RecapTestVideo.build(lines)
+        val reader = MatroskaSubtitleTextReader { start, length -> file.copyOfRange(start.toInt(), minOf(file.size, start.toInt() + length)) }
+
+        assertTrue(reader.open())
+
+        assertEquals(lines.size, reader.tracks.single().lineCount)
+        assertEquals(2, reader.requests)
     }
 
     @Test

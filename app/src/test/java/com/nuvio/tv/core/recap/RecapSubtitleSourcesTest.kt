@@ -545,6 +545,21 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
+    fun `an episode that is read ahead gets more time`() = runBlocking {
+        val video = source(resource("sample-subtitles.mkv"))
+        val slow = ByteRangeSource { start, length ->
+            if (start == 0L) delay(600)
+            video.read(start, length)
+        }
+        val store = RecapSubtitleStore(folder.newFolder("store"))
+        val engine = RecapSkipEngine(store, openPatienceMs = 200) { _, _, _ -> null }
+
+        assertTrue(engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, slow, isPlaying = false)) {})
+
+        assertEquals(sampleCues.size, store.load("tt0000001", 1, 5)?.lineCount)
+    }
+
+    @Test
     fun `a server that does not answer is not waited for once the video plays`() = runBlocking {
         val silent = ByteRangeSource { _, _ -> delay(30_000).let { null } }
         val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store")), openPatienceMs = 200) { _, _, episode ->
@@ -951,9 +966,13 @@ class RecapSubtitleSourcesTest {
         }
 
         assertFalse(engine.isReady("tt0000001", 1, 5))
+        assertNull(engine.known("tt0000001", 1, 5, null))
         assertTrue(readAhead("Show.S01E05.mkv", video))
         assertTrue(engine.isReady("tt0000001", 1, 5))
         assertEquals(firstNewMs, opensAt("Show.S01E05.mkv"))
+        val known = engine.known("tt0000001", 1, 5, null)!!
+        val start = PartPlanner(seenBefore = known.seenBefore).plan(known.segments, { null }, VideoPictureLog(), positionMs = 0L).first()
+        assertEquals("known before it is opened", firstNewMs, start.endMs)
 
         // Another release with the same words has the same pictures.
         assertEquals(firstNewMs, opensAt("Show.S01E05.Other.mkv"))
