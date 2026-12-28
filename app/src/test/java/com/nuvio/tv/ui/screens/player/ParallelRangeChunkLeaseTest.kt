@@ -370,6 +370,64 @@ class ParallelRangeChunkLeaseTest {
         assertAllMemoryReturned()
     }
 
+    private fun futuresOf(reader: Reader) = field(field(reader.source, "session")!!, "futures") as Map<*, *>
+
+    private fun letGoUnderReader(viaByteBuffer: Boolean) {
+        serve()
+        val reader = Reader(source(), viaByteBuffer)
+        holdChunkOne(reader)
+        futuresOf(reader).values.forEach { (it as CompletableFuture<*>).get(10, TimeUnit.SECONDS) }
+        val before = memory.allocated.get()
+        assertEquals(before * CHUNK, ParallelRangeDataSource.letGoOfLoadedChunks())
+        assertEquals("all of it is given back", before, memory.freed.get())
+        assertEquals("nothing is left to give back", 0L, ParallelRangeDataSource.letGoOfLoadedChunks())
+        reader.readTo(3 * CHUNK)
+        reader.close()
+        assertEquals("bytes read from freed chunk memory, ${reader.stats()}", 0, reader.mismatches)
+        assertEquals("the reader just goes on, ${reader.stats()}", 0, reader.reopens)
+        assertEquals(3 * CHUNK, reader.position)
+        assertAllMemoryReturned()
+    }
+
+    @Test
+    fun `all that is loaded can be let go of, and a reader loads it again`() {
+        letGoUnderReader(viaByteBuffer = false)
+    }
+
+    @Test
+    fun `all that is loaded can be let go of, and a byte buffer reader loads it again`() {
+        letGoUnderReader(viaByteBuffer = true)
+    }
+
+    @Test
+    fun `a chunk that is on its way is let go of as well`() {
+        serve()
+        val reader = Reader(source())
+        holdChunkOne(reader)
+        futuresOf(reader).values.forEach { (it as CompletableFuture<*>).get(10, TimeUnit.SECONDS) }
+        val answers = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                answers.dispatch(request).throttleBody(CHUNK / 4, 200, TimeUnit.MILLISECONDS)
+        }
+        val before = memory.allocated.get()
+        ParallelRangeDataSource.letGoOfLoadedChunks()
+        // Goes on with another chunk on its way behind this one.
+        reader.readTo(CHUNK + 6_000)
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (memory.allocated.get() == before && System.nanoTime() < end) Thread.sleep(1)
+        // What was on its way comes back a little later.
+        while (memory.freed.get() < memory.allocated.get() && System.nanoTime() < end) {
+            ParallelRangeDataSource.letGoOfLoadedChunks()
+            Thread.sleep(10)
+        }
+        assertEquals(memory.allocated.get(), memory.freed.get())
+        reader.readTo(3 * CHUNK)
+        reader.close()
+        assertEquals("bytes read from freed chunk memory, ${reader.stats()}", 0, reader.mismatches)
+        assertAllMemoryReturned()
+    }
+
     private companion object {
         const val CHUNK = 64L * 1024L
         const val POISON: Byte = 0x5A

@@ -287,6 +287,7 @@ internal fun PlayerRuntimeController.pauseForLifecycle() {
  * the decoder it only turns a screensaver or a quick app switch into a full player rebuild.
  */
 internal fun PlayerRuntimeController.releaseForBackground() {
+    letGoOfLoadedVideo()
     if (!releaseDecoderOnBackground || isUsingMpvEngine() || pendingBackgroundCrashRecovery) return
     val player = _exoPlayer ?: return
     if (currentStreamUrl.isEmpty()) return
@@ -310,6 +311,7 @@ internal fun isAppBackgroundStop(
     !hostState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
 
 internal fun PlayerRuntimeController.resumeForLifecycle() {
+    noteReturn()
     isInBackground = false
 
     // If the codec crashed while in background, the player was released to free

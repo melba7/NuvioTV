@@ -17,6 +17,7 @@ supported by the Nuvio team.
   wait for the whole piece of the file around it.
 - Shortly before an episode ends, the next one is prepared: its link is asked for, and the index of
   the file and the place behind its recap are loaded. It then begins there at once.
+- While the app is off the screen, it gives the memory of the video that was loaded ahead back.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
   big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists

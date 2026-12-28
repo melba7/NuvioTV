@@ -412,6 +412,25 @@ internal class ParallelRangeDataSource(
             }
         }
 
+        /**
+         * Gives the memory of all that is loaded ahead back while nobody watches. Whoever reads on loads it again.
+         * Returns how many bytes that were.
+         */
+        internal fun letGoOfLoadedChunks(): Long = synchronized(sessionLock) {
+            var bytes = 0L
+            for (session in listOfNotNull(currentChunkSession, pendingChunkSession)) {
+                for ((index, future) in session.futures) {
+                    if (future.isDone && !future.isCompletedExceptionally) bytes += session.chunkSize
+                    evictFuture(session, index, poolCap = 0)
+                }
+            }
+            for ((size, idle) in globalBufferPool) {
+                bytes += idle.size * size
+                drainIdleBuffers(size)
+            }
+            bytes
+        }
+
         private fun obtainPendingSession(
             requestUri: Uri,
             requestHeaders: Map<String, String>,
