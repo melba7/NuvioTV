@@ -59,6 +59,9 @@ internal class ParallelRangeDataSource(
         // More than this is not there sooner than the answer to a new request.
         private const val WORTH_WAITING_FOR_BYTES = 1L * 1024L * 1024L
 
+        // The player gets through this much in some seconds.
+        private const val SOON_READ_BYTES = 4L * 1024L * 1024L
+
         private const val HEDGE_MIN_OPEN_MS = 1_500L
         private const val HEDGE_WINDOW_MS = 2_000L
         private const val HEDGE_STALL_RATE_BPS = 256L * 1024L
@@ -990,6 +993,8 @@ internal class ParallelRangeDataSource(
         val end = minOf(boundary, position + bytesRemaining)
         val length = end - position
         if (length <= 0L) return
+        // What is behind a near boundary is read soon, and the server can take seconds to answer each request.
+        if (length < SOON_READ_BYTES && boundary < totalFileLength) ensureChunkScheduled(position / chunkSize + 1L)
         val source = upstreamFactory.createDataSource()
         transferListeners.forEach { source.addTransferListener(it) }
         try {

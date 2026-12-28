@@ -37,6 +37,10 @@ class ParallelRangeJumpTest {
     /** Where in the file each answer began. */
     private val asked = ConcurrentLinkedQueue<Int>()
     private val buffersInUse = AtomicInteger()
+
+    /** How long the server takes for each answer. */
+    @Volatile
+    private var answerMs = 0L
     private val allocateBefore = ParallelRangeDataSource.allocateChunk
     private val freeBefore = ParallelRangeDataSource.freeChunk
 
@@ -57,6 +61,7 @@ class ParallelRangeJumpTest {
                     .setHeader("Accept-Ranges", "bytes")
                     .setHeader("Content-Range", "bytes $from-$last/${file.size}")
                     .setBody(Buffer().write(file, from, last - from + 1))
+                    .setHeadersDelay(answerMs, TimeUnit.MILLISECONDS)
                     // All chunks but the first one take 8 seconds.
                     .apply { if (from >= CHUNK && from % CHUNK == 0) throttleBody(CHUNK / 80L, 100, TimeUnit.MILLISECONDS) }
             }
@@ -140,6 +145,18 @@ class ParallelRangeJumpTest {
         source.readAt(CHUNK + 300_000, 1_000)
 
         assertEquals("$asked", 0, asked.count { it == CHUNK + 300_000 })
+    }
+
+    @Test
+    fun `a jump to shortly before the end of a chunk asks for the next one at the same time`() {
+        val source = source(isNative = false)
+        source.readAt(0, 1_000)
+        answerMs = 2_000L
+
+        val tookMs = source.readAt(CHUNK * 3 - 1_000, 2_000)
+
+        assertTrue("$tookMs ms", tookMs in 2_000..3_500)
+        answerMs = 0L
     }
 
     private fun keep(from: Int, until: Int) = KeptWindow(from.toLong(), file.copyOfRange(from, until))
