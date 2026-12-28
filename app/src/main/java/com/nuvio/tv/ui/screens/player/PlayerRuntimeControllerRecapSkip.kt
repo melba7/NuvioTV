@@ -191,30 +191,38 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
 private suspend fun PlayerRuntimeController.notePlayback(episode: String) {
     var last = "before its first picture"
     var playedMs = 0L
+    val waits = PlaybackWaits { tookMs -> SkipDiary.note("the video stopped by itself for $tookMs ms, at ${currentPlaybackPositionMs()} ms") }
+    var heard: Player? = null
     try {
         while (true) {
             delay(ASK_PLAYBACK_EVERY_MS)
             if (!hasRenderedFirstFrame) continue
-            last = describePlayback() ?: continue
+            val player = _exoPlayer
+            if (player !== heard) {
+                heard?.removeListener(waits)
+                player?.addListener(waits)
+                heard = player
+            }
+            last = describePlayback(waits) ?: continue
             if (_uiState.value.isPlaying) playedMs += ASK_PLAYBACK_EVERY_MS
             if (playedMs < NOTE_PLAYBACK_EVERY_MS) continue
             playedMs = 0L
             SkipDiary.note("playing $last")
         }
     } finally {
+        heard?.removeListener(waits)
         SkipDiary.note("$episode was left $last")
     }
 }
 
 /** Null when the player is gone already. */
-private fun PlayerRuntimeController.describePlayback(): String? {
+private fun PlayerRuntimeController.describePlayback(waits: PlaybackWaits): String? {
     val positionMs = currentPlaybackPositionMs() ?: return null
     val memory = Runtime.getRuntime()
     val usedMb = (memory.totalMemory() - memory.freeMemory()) / 1024 / 1024
     return "at $positionMs of ${currentPlaybackDurationMs()} ms, " +
         "$usedMb of ${memory.maxMemory() / 1024 / 1024} MB in use, " +
-        "${_exoPlayer?.videoDecoderCounters?.droppedBufferCount ?: 0} pictures dropped, " +
-        "$rebufferCount times nothing was loaded, for $rebufferTotalMs ms"
+        "${_exoPlayer?.videoDecoderCounters?.droppedBufferCount ?: 0} pictures dropped, $waits"
 }
 
 /** Tells the diary when the viewer gets to see the episode, and what kind of video it is. */
