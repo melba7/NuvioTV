@@ -70,4 +70,16 @@ class UpdateBannerPolicyTest {
             )
         )
     }
+
+    @Test
+    fun `an update that installs itself is downloaded although its banner was closed`() {
+        assertTrue(UpdateBannerPolicy.shouldDownload(installsByItself = true, dismissedTag = "v1.2.0", updateTag = "v1.2.0"))
+    }
+
+    @Test
+    fun `an update that only the banner installs is left alone once that was closed`() {
+        assertFalse(UpdateBannerPolicy.shouldDownload(installsByItself = false, dismissedTag = "v1.2.0", updateTag = "v1.2.0"))
+        assertTrue(UpdateBannerPolicy.shouldDownload(installsByItself = false, dismissedTag = "v1.2.0", updateTag = "v1.3.0"))
+        assertTrue(UpdateBannerPolicy.shouldDownload(installsByItself = false, dismissedTag = null, updateTag = "v1.2.0"))
+    }
 }

@@ -9,6 +9,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.core.util.hasPendingJob
 import com.nuvio.tv.core.util.scheduleSafely
 import dagger.hilt.EntryPoint
@@ -49,6 +50,8 @@ class UpdateJobService : JobService() {
     private var jobScope: CoroutineScope? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
+        // Nobody is there to see how an update goes, so it is written down.
+        SkipDiary.open(applicationContext)
         val entryPoint = EntryPointAccessors.fromApplication(applicationContext, UpdateJobEntryPoint::class.java)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         jobScope = scope
@@ -66,6 +69,7 @@ class UpdateJobService : JobService() {
                 Log.d(TAG, e.message.orEmpty())
             } catch (e: Exception) {
                 Log.w(TAG, "Update job ${params.jobId} failed", e)
+                SkipDiary.note("update: job ${params.jobId} failed, ${e.javaClass.simpleName}")
                 retry = true
             } finally {
                 jobFinished(params, retry)
@@ -75,6 +79,7 @@ class UpdateJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
+        SkipDiary.note("update: job ${params.jobId} was stopped by the system")
         jobScope?.cancel()
         return true // reschedule on stop
     }
@@ -90,19 +95,19 @@ class UpdateJobService : JobService() {
         val update = entryPoint.updateRepository().getLatestUpdate(channel).getOrThrow()
         preferences.setLastCheckAtMs(System.currentTimeMillis())
         if (!VersionUtils.isRemoteNewer(update.tag, BuildConfig.VERSION_NAME)) return
-        if (update.tag == preferences.ignoredTag.first()) return
+        val installsByItself = autoInstallEnabled && canInstallSilently(applicationContext)
+        if (!UpdateBannerPolicy.shouldDownload(installsByItself, preferences.ignoredTag.first(), update.tag)) return
 
         downloadStore.download(update).getOrThrow()
-        Log.d(TAG, "Downloaded ${update.tag} in the background")
-        if (autoInstallEnabled) scheduleIdleInstall(applicationContext)
+        SkipDiary.note("update: ${update.tag} is downloaded, " + if (installsByItself) "for when the TV is idle" else "for the banner")
+        if (installsByItself) scheduleIdleInstall(applicationContext)
     }
 
     private suspend fun installDownloaded(entryPoint: UpdateJobEntryPoint) {
         val preferences = entryPoint.updatePreferences()
         if (!canInstallSilently(applicationContext) || !preferences.autoInstallEnabled.first()) return
         val (tag, apkFile) = entryPoint.updateDownloadStore().pendingInstall() ?: return
-        if (tag == preferences.ignoredTag.first()) return
-        Log.d(TAG, "Installing $tag while the device is idle")
+        SkipDiary.note("update: installing $tag while the TV is idle")
         preferences.setAutoInstalledTag(tag)
         ApkInstaller.install(applicationContext, apkFile, background = true)
     }

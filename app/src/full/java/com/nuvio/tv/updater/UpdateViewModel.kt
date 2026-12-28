@@ -130,7 +130,12 @@ class UpdateViewModel @Inject constructor(
                     val installedUpdate = _uiState.value.installedUpdate?.let { installed ->
                         if (installed.tag == update.tag) update else installed
                     }
-                    if (remoteNewer && downloadedFile == null && update.tag != dismissedTag && !BuildConfig.IS_DEBUG_BUILD) {
+                    val shouldDownload = UpdateBannerPolicy.shouldDownload(
+                        installsByItself = _uiState.value.autoInstallEnabled && UpdateJobService.canInstallSilently(context),
+                        dismissedTag = dismissedTag,
+                        updateTag = update.tag
+                    )
+                    if (remoteNewer && downloadedFile == null && shouldDownload && !BuildConfig.IS_DEBUG_BUILD) {
                         UpdateJobService.scheduleCheckNow(context)
                     }
                     val shouldShow = UpdateBannerPolicy.shouldShow(

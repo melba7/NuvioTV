@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
 import android.util.Log
+import com.nuvio.tv.core.recap.SkipDiary
 import java.io.File
 
 private const val TAG = "UpdateInstall"
@@ -27,6 +28,10 @@ class UpdateInstallResultReceiver : BroadcastReceiver() {
         val apkFile = intent.getStringExtra(EXTRA_APK_PATH)?.let(::File)
         val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         Log.i(TAG, "Session $sessionId status=$status background=$background dm=$withDexMetadata message=$message")
+        if (status != PackageInstaller.STATUS_SUCCESS) {
+            SkipDiary.open(context)
+            SkipDiary.note("update: the install ended with status $status, $message")
+        }
 
         when (status) {
             PackageInstaller.STATUS_SUCCESS -> Unit
