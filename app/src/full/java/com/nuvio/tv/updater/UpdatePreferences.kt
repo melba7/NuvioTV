@@ -42,6 +42,8 @@ class UpdatePreferences @Inject constructor(
     private val autoInstallNoticeEnabledKey = booleanPreferencesKey("auto_install_notice_enabled")
     private val optimizeDuringInstallKey = booleanPreferencesKey("optimize_during_install")
     private val optimizedInstallNoticeShownKey = booleanPreferencesKey("optimized_install_notice_shown")
+    private val outdatedVersionKey = stringPreferencesKey("outdated_version")
+    private val outdatedSinceKey = longPreferencesKey("outdated_since_ms")
 
     val ignoredTag: Flow<String?> = dataStore.data.map { prefs ->
         prefs[ignoredTagKey]
@@ -129,6 +131,21 @@ class UpdatePreferences @Inject constructor(
         dataStore.edit { prefs ->
             prefs[lastCheckAtKey] = value
         }
+    }
+
+    /** How long it is known that there is a newer release than the installed version. The first call says so. */
+    suspend fun outdatedForMs(nowMs: Long = System.currentTimeMillis()): Long {
+        var sinceMs = nowMs
+        dataStore.edit { prefs ->
+            val knownSinceMs = prefs[outdatedSinceKey]?.takeIf { prefs[outdatedVersionKey] == BuildConfig.VERSION_NAME }
+            if (knownSinceMs != null) {
+                sinceMs = knownSinceMs
+            } else {
+                prefs[outdatedVersionKey] = BuildConfig.VERSION_NAME
+                prefs[outdatedSinceKey] = nowMs
+            }
+        }
+        return nowMs - sinceMs
     }
 
     suspend fun setUpdateBannerEnabled(enabled: Boolean) {

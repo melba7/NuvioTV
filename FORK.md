@@ -36,8 +36,10 @@ supported by the Nuvio team.
 2. The app looks for a new release when it opens and every 12 hours, and downloads it in the
    background.
 3. The update installs once the TV has been idle for a while. This needs Android 12 or later, and
-   the "Install unknown apps" permission for Nuvio Skip. Closing the note about an update only puts
-   the note away; the update still installs. The diary has a line for each of these steps.
+   the "Install unknown apps" permission for Nuvio Skip. The app shows no note about it then, unless
+   it has been outdated for three days. Closing that note only puts it away; the update still
+   installs. Looking for updates in the settings offers one at once. The diary has a line for each
+   of these steps.
 
 ## Things to leave alone
 

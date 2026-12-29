@@ -72,6 +72,30 @@ class UpdateBannerPolicyTest {
     }
 
     @Test
+    fun `nobody is asked about an update that is going to install itself`() {
+        fun shouldShow(force: Boolean) = UpdateBannerPolicy.shouldShow(
+            isRemoteNewer = true,
+            force = force,
+            bannerEnabled = true,
+            dismissedTag = null,
+            updateTag = "v1.2.0",
+            willInstallItself = true
+        )
+        assertFalse(shouldShow(force = false))
+        // Whoever looks for updates in the settings can install it right away.
+        assertTrue(shouldShow(force = true))
+    }
+
+    @Test
+    fun `an update that should have installed itself days ago is offered`() {
+        val dayMs = 24 * 60 * 60_000L
+        assertTrue(UpdateBannerPolicy.willInstallItself(installsByItself = true, outdatedForMs = 0L))
+        assertTrue(UpdateBannerPolicy.willInstallItself(installsByItself = true, outdatedForMs = 2 * dayMs))
+        assertFalse(UpdateBannerPolicy.willInstallItself(installsByItself = true, outdatedForMs = 3 * dayMs))
+        assertFalse(UpdateBannerPolicy.willInstallItself(installsByItself = false, outdatedForMs = 0L))
+    }
+
+    @Test
     fun `an update that installs itself is downloaded although its banner was closed`() {
         assertTrue(UpdateBannerPolicy.shouldDownload(installsByItself = true, dismissedTag = "v1.2.0", updateTag = "v1.2.0"))
     }

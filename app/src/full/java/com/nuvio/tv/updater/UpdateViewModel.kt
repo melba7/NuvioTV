@@ -130,11 +130,8 @@ class UpdateViewModel @Inject constructor(
                     val installedUpdate = _uiState.value.installedUpdate?.let { installed ->
                         if (installed.tag == update.tag) update else installed
                     }
-                    val shouldDownload = UpdateBannerPolicy.shouldDownload(
-                        installsByItself = _uiState.value.autoInstallEnabled && UpdateJobService.canInstallSilently(context),
-                        dismissedTag = dismissedTag,
-                        updateTag = update.tag
-                    )
+                    val installsByItself = _uiState.value.autoInstallEnabled && UpdateJobService.canInstallSilently(context)
+                    val shouldDownload = UpdateBannerPolicy.shouldDownload(installsByItself, dismissedTag, update.tag)
                     if (remoteNewer && downloadedFile == null && shouldDownload && !BuildConfig.IS_DEBUG_BUILD) {
                         UpdateJobService.scheduleCheckNow(context)
                     }
@@ -143,13 +140,16 @@ class UpdateViewModel @Inject constructor(
                         force = force,
                         bannerEnabled = _uiState.value.updateBannerEnabled,
                         dismissedTag = dismissedTag,
-                        updateTag = update.tag
+                        updateTag = update.tag,
+                        willInstallItself = remoteNewer &&
+                            UpdateBannerPolicy.willInstallItself(installsByItself, updatePreferences.outdatedForMs())
                     )
 
                     _uiState.update { state ->
                         state.copy(
                             isChecking = false,
-                            update = update.takeIf { remoteNewer },
+                            // One that is not to be shown must not take the banner from the release that was just installed.
+                            update = update.takeIf { remoteNewer && (shouldShow || installedUpdate == null) },
                             isUpdateAvailable = remoteNewer,
                             isDownloading = false,
                             downloadProgress = null,

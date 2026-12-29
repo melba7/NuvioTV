@@ -95,6 +95,8 @@ class UpdateJobService : JobService() {
         val update = entryPoint.updateRepository().getLatestUpdate(channel).getOrThrow()
         preferences.setLastCheckAtMs(System.currentTimeMillis())
         if (!VersionUtils.isRemoteNewer(update.tag, BuildConfig.VERSION_NAME)) return
+        // The time that the banner is held back for counts from here on, also when the app is not opened again for days.
+        preferences.outdatedForMs()
         val installsByItself = autoInstallEnabled && canInstallSilently(applicationContext)
         if (!UpdateBannerPolicy.shouldDownload(installsByItself, preferences.ignoredTag.first(), update.tag)) return
 
