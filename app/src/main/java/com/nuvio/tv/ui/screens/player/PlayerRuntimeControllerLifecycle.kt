@@ -118,6 +118,7 @@ internal fun PlayerRuntimeController.releasePlayer(
         runCatching { player.release() }
     }
     _exoPlayer = null
+    stopAskingLink() // Recap skip hook
     activeAssVideoEffect = null
     _loadControl = null
     currentBitrateAwareLoadControl = null

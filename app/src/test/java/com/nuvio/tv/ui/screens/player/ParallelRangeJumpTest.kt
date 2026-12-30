@@ -19,13 +19,18 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 /** Jumps to places that are being loaded already, or are about to be, or that were kept from before. */
@@ -36,6 +41,9 @@ class ParallelRangeJumpTest {
 
     /** Where in the file each answer began. */
     private val asked = ConcurrentLinkedQueue<Int>()
+
+    /** Which address was asked for each of them. */
+    private val askedPaths = ConcurrentLinkedQueue<String>()
     private val buffersInUse = AtomicInteger()
 
     /** How long the server takes for each answer. */
@@ -57,6 +65,7 @@ class ParallelRangeJumpTest {
                 val (from, to) = request.getHeader("Range")!!.removePrefix("bytes=").split("-").map { it.toInt() }
                 val last = minOf(to, file.size - 1)
                 asked += from
+                askedPaths += request.path!!
                 return MockResponse().setResponseCode(206)
                     .setHeader("Accept-Ranges", "bytes")
                     .setHeader("Content-Range", "bytes $from-$last/${file.size}")
@@ -81,6 +90,7 @@ class ParallelRangeJumpTest {
     /** Ends what is still being loaded. Everything that was given up has to return its memory. */
     private fun releaseAll() {
         KeptWindows.letGo("$fileUri")
+        AwaitedAddress.forget()
         ParallelRangeDataSource.releaseRetainedSession()
         val sinceNs = System.nanoTime()
         do {
@@ -116,6 +126,12 @@ class ParallelRangeJumpTest {
         close()
         assertArrayEquals(file.copyOfRange(position, position + length), bytes)
         return (System.nanoTime() - sinceNs) / 1_000_000
+    }
+
+    /** What the player is told about where the video is served from. */
+    private fun ParallelRangeDataSource.addressAt(position: Int): String {
+        open(DataSpec.Builder().setUri(fileUri).setPosition(position.toLong()).build())
+        return uri.toString().also { close() }
     }
 
     @Test
@@ -196,6 +212,90 @@ class ParallelRangeJumpTest {
         source.readAt(CHUNK + 1_000, 900_000)
 
         assertEquals("$asked", 0, asked.count { it / CHUNK == 1 })
+    }
+
+    /** Has the player open the file with these [windows] of it, while its link is still being asked. */
+    private fun keepOnDevice(vararg windows: KeptWindow) {
+        AwaitedAddress.ask("$fileUri")
+        KeptWindows.keep("$fileUri", windows.toList())
+        val beginning = windows.first().bytes
+        PrefetchWindowStore.putHead(
+            ParallelRangeDataSource.BootstrapCacheEntry(
+                requestUri = fileUri, startPosition = 0L, resolvedUri = null, openLength = file.size.toLong(), totalFileLength = file.size.toLong(),
+                bootstrapData = beginning, bootstrapSize = beginning.size, createdAtUptimeMs = SystemClock.uptimeMillis(),
+            )
+        )
+    }
+
+    @Test
+    fun `a video plays from the device while its link is being asked, and goes on where that leads`() {
+        val index = file.size - 50_000
+        val start = CHUNK * 2 - 300_000
+        val end = CHUNK * 2 + 700_000
+        for (isNative in listOf(false, true)) {
+            asked.clear()
+            askedPaths.clear()
+            keepOnDevice(keep(0, 200_000), keep(index, file.size), keep(start, end))
+            val source = source(isNative)
+
+            source.readAt(0, 100_000)
+            source.readAt(index, 50_000)
+            source.readAt(start, end - start)
+            assertEquals("nobody is asked for what is there", emptyList<Int>(), asked.toList())
+            assertEquals("$fileUri", source.addressAt(start))
+
+            // The link answers half a second after the player has got to the end of what is there.
+            val served = server.url("/served").toString()
+            val answer = thread { Thread.sleep(500); AwaitedAddress.answer("$fileUri", served) }
+            val tookMs = source.readAt(end - 1_000, 200_000)
+
+            assertTrue("$tookMs ms", tookMs in 450..2_000)
+            assertEquals("$asked", 1, asked.count { it == end })
+            assertEquals("only where the link leads", setOf("/served"), askedPaths.toSet())
+            assertEquals("whoever opens it from now on knows", served, source.addressAt(end))
+            answer.join()
+            AwaitedAddress.forget()
+            releaseAll()
+        }
+    }
+
+    @Test
+    fun `a jump takes the player away from waiting for the link`() {
+        keepOnDevice(keep(0, 200_000), keep(CHUNK, CHUNK + 400_000))
+        val source = source(isNative = false)
+        source.readAt(0, 1_000)
+        source.open(DataSpec.Builder().setUri(fileUri).setPosition(199_000L).build())
+        var failure: Throwable? = null
+        val loader = thread {
+            val bytes = ByteArray(10_000)
+            failure = runCatching { while (true) source.read(bytes, 0, bytes.size) }.exceptionOrNull()
+        }
+        Thread.sleep(500)
+        assertTrue(loader.isAlive)
+
+        // The player does this when the viewer goes somewhere else.
+        loader.interrupt()
+        loader.join(2_000)
+
+        assertTrue("$failure", failure is IOException)
+        source.close()
+        source.readAt(CHUNK, 400_000)
+        assertEquals(emptyList<Int>(), asked.toList())
+    }
+
+    @Test
+    fun `the video stops where its link turns out to lead nowhere`() {
+        keepOnDevice(keep(0, 200_000))
+        val source = source(isNative = false)
+        val failure = CompletableFuture.supplyAsync { runCatching { source.readAt(0, 300_000) }.exceptionOrNull() }
+        Thread.sleep(300)
+        assertFalse(failure.isDone)
+
+        AwaitedAddress.forget()
+
+        // From then on the link is used as it is, as if nothing had been there.
+        assertNull("${failure.get(5, TimeUnit.SECONDS)}", failure.get())
+        assertEquals(setOf("/file"), askedPaths.toSet())
     }
 
     private companion object {

@@ -325,6 +325,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                 headers = headers
             )
             resolveClipPlaylist(url = url, headers = headers, engine = effectiveInternalPlayerEngine)
+            // Recap skip hook
+            if (effectiveInternalPlayerEngine != InternalPlayerEngine.MVP_PLAYER && playerSettings.parallelNetworkEnabled && playerSettings.useParallelConnections) {
+                openWithKeptStart(url, headers)
+            }
 
             val afrJob = async {
                 runAfrPreflightIfEnabled(

@@ -46,7 +46,8 @@ private suspend fun PlayerRuntimeController.readNextEpisode(showId: String): Kno
     val season = next.season ?: return Known.NOTHING
     val episode = next.episode ?: return Known.NOTHING
     suspend fun isReady() = recapSkipRepository.isReady(showId, season, episode, contentName)
-    if (isReady()) return Known.ALL
+    val wasReady = isReady()
+    if (wasReady && isStartOnDevice(showId, season, episode)) return Known.ALL
     val streams = streamsOf(next)
     for (stream in if (streams.same != null) listOf(streams.same) else streams.others) {
         val link = linkOf(stream, next) ?: continue
@@ -57,7 +58,7 @@ private suspend fun PlayerRuntimeController.readNextEpisode(showId: String): Kno
             continue
         }
         val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, OpeningHabits.of(contentName).cards)
-        val isRead = recapSkipRepository.detect(
+        val isRead = wasReady || recapSkipRepository.detect(
             RecapSkipEngine.Request(
                 showId = showId,
                 season = season,
@@ -74,7 +75,9 @@ private suspend fun PlayerRuntimeController.readNextEpisode(showId: String): Kno
             )
         ) {}
         cards.ofThisEpisode?.let { RecapSkipPreferences.rememberCard(context, showId, it) }
-        if (isRead) return if (isReady()) Known.ALL else Known.WORDS
+        if (!isRead) continue
+        if (!isStartOnDevice(showId, season, episode)) storeStart(showId, season, episode, link, head)
+        return if (isReady()) Known.ALL else Known.WORDS
     }
     SkipDiary.note("next episode: its words could not be read")
     return Known.NOTHING
@@ -105,33 +108,76 @@ internal suspend fun PlayerRuntimeController.keepNextEpisodeReady(showId: String
 }
 
 /**
- * Gets what the player reads after the beginning of the file: the index of the video, and the place that the episode
- * begins at, which is behind its recap. A server can take seconds before it answers each of these requests. Returns
- * false when some of it is missing.
+ * Gets what the player reads before it can show the first picture of the next episode, as a server can take seconds to
+ * answer each of its requests. Returns false when some of it is missing.
  */
 private suspend fun PlayerRuntimeController.keepStart(showId: String, next: Video, link: PlayableLink, head: LinkHead): Boolean {
-    val startMs = startOf(showId, next.season ?: return false, next.episode ?: return false)
-    val video = videoBehind(link, head)
-    val read = ArrayList<KeptWindow>()
-    val reader = MatroskaSubtitleTextReader { start, length ->
-        video.read(start, length)?.also { read.add(KeptWindow(start, it)) }
-    }
-    try {
-        val bytes = (if (reader.open()) reader.bytesToPlay(startMs, KEPT_VIDEO_MS) else null) ?: return false
-        val playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() }
-        var at = bytes.first
-        val end = minOf(bytes.last + 1, at + MOST_KEPT_BYTES, head.totalBytes)
-        while (at < end) {
-            playbackFirst.await()
-            val piece = video.read(at, minOf(end - at, KEPT_READ_BYTES).toInt()) ?: return false
-            read.add(KeptWindow(at, piece))
-            at += piece.size
-        }
+    val season = next.season ?: return false
+    val episode = next.episode ?: return false
+    val startMs = startOf(showId, season, episode)
+    val onDevice = withContext(Dispatchers.IO) { KeptStarts(context).load(KeptStarts.nameOf(showId, season, episode), link.fileName) }
+    if (onDevice != null && onDevice.startMs == startMs && onDevice.isOf(head)) {
+        KeptWindows.keep(link.url, onDevice.windows)
+        SkipDiary.note("next episode: taken from the device to begin at $startMs ms")
         return true
+    }
+    val read = ArrayList<KeptWindow>()
+    try {
+        return storeStart(showId, season, episode, link, head) { read.add(it) }
     } finally {
         // The next episode can be played before all of it is there.
         KeptWindows.keep(link.url, read)
-        SkipDiary.note("next episode: ${read.sumOf { it.bytes.size } / 1024} KB are there to begin at $startMs ms")
+    }
+}
+
+private suspend fun PlayerRuntimeController.isStartOnDevice(showId: String, season: Int, episode: Int): Boolean {
+    val startMs = startOf(showId, season, episode)
+    return withContext(Dispatchers.IO) { KeptStarts(context).has(KeptStarts.nameOf(showId, season, episode), startMs) }
+}
+
+/**
+ * Stores what the player reads of an episode before it can show the first picture, and tells [onRead] of each piece of it:
+ * the beginning of the file, its index, and what there is from the place on that the episode begins at. The app can be
+ * closed until it is opened. Returns false when some of it is missing.
+ */
+private suspend fun PlayerRuntimeController.storeStart(
+    showId: String,
+    season: Int,
+    episode: Int,
+    link: PlayableLink,
+    head: LinkHead,
+    onRead: (KeptWindow) -> Unit = {},
+): Boolean = withContext(Dispatchers.IO) {
+    val startMs = startOf(showId, season, episode)
+    val writer = KeptStarts(context).write(KeptStarts.nameOf(showId, season, episode), link.fileName, head.totalBytes, startMs, MOST_KEPT_BYTES)
+    var bytes = 0L
+    var isKept = false
+    fun keep(piece: KeptWindow) {
+        bytes += piece.bytes.size
+        onRead(piece)
+        writer?.add(piece)
+    }
+    try {
+        keep(KeptWindow(0L, head.bytes))
+        val video = videoBehind(link, head)
+        val reader = MatroskaSubtitleTextReader { start, length ->
+            video.read(start, length)?.also { if (start + it.size > head.bytes.size) keep(KeptWindow(start, it)) }
+        }
+        val toPlay = (if (reader.open()) reader.bytesToPlay(startMs, KEPT_VIDEO_MS) else null) ?: return@withContext false
+        val playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() }
+        var at = toPlay.first
+        val end = minOf(toPlay.last + 1, at + MOST_KEPT_BYTES, head.totalBytes)
+        while (at < end) {
+            playbackFirst.await()
+            val piece = video.read(at, minOf(end - at, KEPT_READ_BYTES).toInt()) ?: return@withContext false
+            keep(KeptWindow(at, piece))
+            at += piece.size
+        }
+        isKept = writer?.finish() == true
+        true
+    } finally {
+        writer?.close()
+        SkipDiary.note("next episode: ${bytes / 1024} KB are there to begin at $startMs ms" + if (isKept) ", also on the device" else "")
     }
 }
 
@@ -242,7 +288,7 @@ private const val LOOK_FOR_END_EVERY_MS = 5_000L
 
 private const val LET_GO_AFTER_MS = 30_000L
 
-/** Enough for the player to begin with, and to go on until the server has answered its next request. */
-private const val KEPT_VIDEO_MS = 10_000L
-private const val MOST_KEPT_BYTES = 16L * 1024 * 1024
+/** Enough for the player to go on with until its link and then the server have answered, which can take 5 seconds each. */
+private const val KEPT_VIDEO_MS = 20_000L
+private const val MOST_KEPT_BYTES = 32L * 1024 * 1024
 private const val KEPT_READ_BYTES = 2L * 1024 * 1024

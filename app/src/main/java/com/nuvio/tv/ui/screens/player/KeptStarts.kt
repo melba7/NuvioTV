@@ -1,0 +1,224 @@
+package com.nuvio.tv.ui.screens.player
+
+import android.content.Context
+import com.nuvio.tv.core.recap.RecapVideoMark
+import java.io.Closeable
+import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
+
+/**
+ * What the device has of a video that is likely to be opened next: the beginning of its file, the index of it, and what
+ * is stored from the place on that it is going to begin at.
+ */
+internal class KeptStart(
+    val totalBytes: Long,
+    /** The time of that place. */
+    val startMs: Long,
+    /** The first one is the beginning of the file. */
+    val windows: List<KeptWindow>,
+) {
+    /** True when the video that begins with this [head] is the same one. */
+    fun isOf(head: LinkHead): Boolean {
+        val beginning = windows.first().bytes
+        val compared = minOf(beginning.size, head.bytes.size)
+        return head.totalBytes == totalBytes && (0 until compared).all { head.bytes[it] == beginning[it] }
+    }
+}
+
+/**
+ * Keeps the start of a few videos on the device. The first episode of an evening is opened by an app that has only just
+ * been started, and a server can take seconds to answer each of the requests that are made for it one after the other.
+ * With its start on the device, the episode plays while its link is still being asked.
+ */
+internal class KeptStarts(private val directory: File) {
+    constructor(context: Context) : this(File(context.cacheDir, "kept-starts"))
+
+    /** What there is of an [episode], if it is of the file with this [name][fileName]. */
+    fun load(episode: String, fileName: String?): KeptStart? = read(episode) { nameHash, totalBytes, startMs ->
+        if (nameHash != RecapVideoMark.hashOf(fileName)) return@read null
+        val pieces = ArrayList<Piece>()
+        while (true) {
+            val piece = Piece(at = readLong(), size = readInt(), checksum = readInt(), storedAt = filePointer)
+            if (piece.at == END) break
+            if (piece.at < 0L || piece.size < 0 || piece.storedAt + piece.size > length()) return@read null
+            pieces.add(piece)
+            seek(piece.storedAt + piece.size)
+        }
+        val windows = ArrayList<KeptWindow>()
+        while (pieces.isNotEmpty()) {
+            // Those that follow each other are one window.
+            var end = pieces[0].at
+            val joined = pieces.takeWhile { piece -> (piece.at == end).also { end += piece.size } }
+            val bytes = ByteArray(joined.sumOf { it.size })
+            for (piece in joined) {
+                val offset = (piece.at - joined[0].at).toInt()
+                seek(piece.storedAt)
+                readFully(bytes, offset, piece.size)
+                if (checksumOf(bytes, offset, piece.size) != piece.checksum) return@read null
+            }
+            windows.add(KeptWindow(joined[0].at, bytes))
+            pieces.subList(0, joined.size).clear()
+        }
+        if (windows.firstOrNull()?.startPosition == 0L) KeptStart(totalBytes, startMs, windows) else null
+    }
+
+    /** True when there is a start of an [episode] that begins at [startMs]. */
+    fun has(episode: String, startMs: Long): Boolean = read(episode) { _, _, at -> at == startMs } == true
+
+    /** To be called when this is not what the video is like any longer. */
+    fun delete(episode: String) {
+        fileOf(episode).delete()
+    }
+
+    /**
+     * Stores the start of an [episode] instead of what there was of it. Null when the device has no space for one of up to
+     * [mostBytes], or when there is no name to know the file again by.
+     */
+    fun write(episode: String, fileName: String?, totalBytes: Long, startMs: Long, mostBytes: Long): Writer? {
+        val nameHash = RecapVideoMark.hashOf(fileName)
+        directory.mkdirs()
+        // What an app that was closed while it wrote has left behind.
+        directory.listFiles { file -> file.name.endsWith(UNFINISHED) }?.forEach { it.delete() }
+        if (nameHash == 0 || directory.usableSpace < mostBytes + SPARE_BYTES) return null
+        return try {
+            Writer(fileOf(episode)) {
+                writeInt(FORMAT)
+                writeInt(nameHash)
+                writeLong(totalBytes)
+                writeLong(startMs)
+            }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    /** Takes the start of a video piece by piece, the beginning of its file first. */
+    inner class Writer internal constructor(private val file: File, writeHead: DataOutputStream.() -> Unit) : Closeable {
+        private val unfinished = File(directory, file.name + UNFINISHED)
+        private val out = DataOutputStream(unfinished.outputStream().buffered())
+        private var isAllWritten = true
+
+        init {
+            attempt(writeHead)
+        }
+
+        fun add(piece: KeptWindow) = attempt {
+            writeLong(piece.startPosition)
+            writeInt(piece.bytes.size)
+            writeInt(checksumOf(piece.bytes, 0, piece.bytes.size))
+            write(piece.bytes)
+        }
+
+        /** To be called once all of it is there, as nothing of it is kept otherwise. Returns whether it is on the device. */
+        fun finish(): Boolean {
+            attempt {
+                writeLong(END)
+                writeInt(0)
+                writeInt(0)
+                flush()
+            }
+            val isKept = isAllWritten && unfinished.renameTo(file)
+            if (isKept) directory.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(MOST_FILES).forEach { it.delete() }
+            return isKept
+        }
+
+        override fun close() {
+            attempt { close() }
+            unfinished.delete()
+        }
+
+        /** A device that cannot store any more is no reason to stop whatever the start was read for. */
+        private inline fun attempt(step: DataOutputStream.() -> Unit) {
+            try {
+                if (isAllWritten) out.step()
+            } catch (_: IOException) {
+                isAllWritten = false
+                // Where there was no space for a piece of it, there is none for the end of it either.
+                runCatching { out.close() }
+            }
+        }
+    }
+
+    private class Piece(val at: Long, val size: Int, val checksum: Int, val storedAt: Long)
+
+    private fun <T> read(episode: String, use: RandomAccessFile.(nameHash: Int, totalBytes: Long, startMs: Long) -> T?): T? = try {
+        RandomAccessFile(fileOf(episode), "r").use { if (it.readInt() == FORMAT) it.use(it.readInt(), it.readLong(), it.readLong()) else null }
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun checksumOf(bytes: ByteArray, offset: Int, length: Int): Int = CRC32().apply { update(bytes, offset, length) }.value.toInt()
+
+    private fun fileOf(episode: String) = File(directory, episode.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".start")
+
+    companion object {
+        private const val FORMAT = 0x6B730001
+        private const val END = -1L
+        private const val UNFINISHED = ".tmp"
+
+        /** Those of two shows: of the episode that was left in the middle, and of the one behind it. */
+        private const val MOST_FILES = 4
+
+        /** A device that is short of space has better uses for it. */
+        private const val SPARE_BYTES = 500L * 1024 * 1024
+
+        fun nameOf(showId: String, season: Int, episode: Int): String = "$showId-S${season}E$episode"
+    }
+}
+
+/**
+ * Where a video is served from that is opened with a [KeptStart]. Its link is still being asked for that while the video
+ * begins to play, and whoever needs more of it waits here for the answer.
+ */
+internal object AwaitedAddress {
+    private class Question(val link: String) {
+        val answer = CompletableFuture<String>()
+    }
+
+    /** Asking the link takes no longer than this either. */
+    private const val PATIENCE_SECONDS = 60L
+
+    @Volatile
+    private var question: Question? = null
+
+    /** To be called before a video is opened whose [link] is only now being asked. */
+    fun ask(link: String) {
+        forget()
+        question = Question(link)
+    }
+
+    /** True as long as nobody knows where the [link] leads. */
+    fun isAsked(link: String): Boolean = question?.let { it.link == link && !it.answer.isDone } == true
+
+    fun answer(link: String, address: String) {
+        question?.takeIf { it.link == link }?.answer?.complete(address)
+    }
+
+    /** Whoever waits is told that there is no answer, and nobody waits from now on. */
+    fun forget() {
+        val asked = question ?: return
+        question = null
+        asked.answer.completeExceptionally(IOException("The link is no longer asked"))
+    }
+
+    /** Waits for the answer. Null when the [link] is not asked, so that it is to be used as it is. */
+    @Throws(IOException::class)
+    fun of(link: String): String? {
+        val asked = question?.takeIf { it.link == link } ?: return null
+        return try {
+            asked.answer.get(PATIENCE_SECONDS, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            // The player interrupts the thread that loads a video when it goes to another place in it.
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException()
+        } catch (failed: Exception) {
+            throw IOException("It is not known where the video is", failed)
+        }
+    }
+}

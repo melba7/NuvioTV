@@ -1004,6 +1004,13 @@ internal class ParallelRangeDataSource(
         pendingContinuationOpen = allowContinuationReopen && session?.let { !isAtHand(it) } == true
     }
 
+    /** Where to ask for more of the video. One that was opened with a [KeptStart] has to wait for its link to tell. */
+    private fun addressOf(activeSession: ChunkSession): Uri {
+        activeSession.resolvedUri?.let { return it }
+        val address = AwaitedAddress.of(activeSession.requestUri.toString()) ?: return activeSession.requestUri
+        return Uri.parse(address).also { activeSession.resolvedUri = it }
+    }
+
     private fun materialisePendingContinuation() {
         pendingContinuationOpen = false
         if (bytesRemaining <= 0L) return
@@ -1019,7 +1026,7 @@ internal class ParallelRangeDataSource(
         try {
             source.open(
                 DataSpec.Builder()
-                    .setUri(activeSession.resolvedUri ?: activeSession.requestUri)
+                    .setUri(addressOf(activeSession))
                     .setPosition(position)
                     .setLength(length)
                     .build()
@@ -1281,7 +1288,7 @@ internal class ParallelRangeDataSource(
         transferListeners.forEach { ds.addTransferListener(it) }
         activeSession.activeSources.add(ds)
         try {
-            val uri = activeSession.resolvedUri ?: activeSession.requestUri
+            val uri = addressOf(activeSession)
             val spec = DataSpec.Builder()
                 .setUri(uri)
                 .setPosition(start)
@@ -1628,7 +1635,7 @@ internal class ParallelRangeDataSource(
         transferListeners.add(transferListener)
     }
 
-    override fun getUri(): Uri? = resolvedUri ?: fallbackSource?.uri
+    override fun getUri(): Uri? = resolvedUri ?: fallbackSource?.uri ?: session?.requestUri
 
     override fun getResponseHeaders(): Map<String, List<String>> =
         fallbackSource?.responseHeaders ?: emptyMap()
@@ -1909,6 +1916,10 @@ internal object PrefetchWindowStore {
         }
         Log.i(TAG, "PREFETCH_WINDOW tail hit pos=$position start=${cached.startPosition}")
         return cached
+    }
+
+    fun removeHead(uri: Uri) {
+        synchronized(headEntries) { headEntries.remove(uri) }
     }
 
     fun hasFreshTail(uri: Uri): Boolean {

@@ -951,7 +951,7 @@ private fun PlayerRuntimeController.isShowWithRecapsAndPreviews(showId: String):
     return applies
 }
 
-private fun PlayerRuntimeController.recapSkipShowId(): String? {
+internal fun PlayerRuntimeController.recapSkipShowId(): String? {
     val candidates = listOf(currentVideoId, contentId)
     for (candidate in candidates) {
         val id = candidate?.substringBefore(':')?.trim().orEmpty()

@@ -201,12 +201,18 @@ class PlayerRuntimeController(
     internal val rememberedAudioName: String? = navigationArgs.rememberedAudioName
     internal val cloudSessionToken: String? = navigationArgs.cloudSessionToken
     internal val mediaSourceFactory = PlayerMediaSourceFactory(context.applicationContext).apply {
-        onStreamOpened = { requestedUrl, servedFrom -> openedLink = requestedUrl to servedFrom }
+        onStreamOpened = ::noteOpenedLink
         onStreamRedirected = { requestedUrl, resolvedUrl -> handleStreamRedirect(requestedUrl, resolvedUrl) }
     }
 
     /** The link of the stream being played and where it led, once the player has opened it. */
     @Volatile internal var openedLink: Pair<String, String>? = null
+
+    /** Asks a link while the start of its video plays from the device. */
+    internal var linkCheckJob: Job? = null
+
+    /** The one that has turned out to lead somewhere else. */
+    internal var linkWithoutKeptStart: String? = null
 
     // The file rate is the only one every container reports, so the playhead is placed in the
     // file by how far through it is rather than by any declared bitrate.

@@ -82,6 +82,10 @@ internal object KeptWindows {
         val group = ArrayList<KeptWindow>()
         fun close() {
             val startPosition = group.firstOrNull()?.startPosition ?: return
+            if (group.size == 1) {
+                out.add(group.removeAt(0))
+                return
+            }
             val bytes = ByteArray((group.maxOf { it.endPosition } - startPosition).toInt())
             for (piece in group) piece.bytes.copyInto(bytes, (piece.startPosition - startPosition).toInt())
             out.add(KeptWindow(startPosition, bytes))

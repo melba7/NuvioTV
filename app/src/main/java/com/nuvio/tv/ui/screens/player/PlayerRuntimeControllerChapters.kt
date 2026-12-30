@@ -115,6 +115,7 @@ internal fun PlayerRuntimeController.loadExoChapters() {
             && containerMime != "video/x-matroska"
             && containerMime != "video/webm"
         ) return@launch
+        awaitLink(url) // Recap skip hook
         val chapters = MatroskaChapterLoader.load(url, headers)
         if (chapters.isEmpty() || isUsingMpvEngine() || currentStreamUrl != url) return@launch
         if (settings.exoChaptersEnabled) {

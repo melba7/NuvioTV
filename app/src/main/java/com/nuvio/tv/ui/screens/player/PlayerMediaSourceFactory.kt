@@ -487,6 +487,9 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         return builder.build()
     }
 
+    /** Asks a [link] in the way that the player does when it opens the video behind it, but waits for longer. */
+    suspend fun askLink(link: String, headers: Map<String, String>): LinkHead? = LinkHead.read(playbackHttpClient, link, sanitizeHeaders(headers))
+
     fun shutdown() {
         helpWithSlowLink?.cancel()
         ParallelRangeDataSource.releaseRetainedSession()
