@@ -95,6 +95,28 @@ class QuickOpeningTest {
     }
 
     @Test
+    fun `the first lines tell whether a recap is announced`() = withAllHabits { hints ->
+        for (isAnnounced in listOf(true, false)) {
+            val current = RecapTestEpisode()
+            if (isAnnounced) current.say("Previously on the show")
+            current.sayAll(RecapTestScript(58).sentences(40))
+            fun quick() = QuickOpening(hints).apply { begin(current.cues) }
+
+            val inTurn = quick()
+            assertNull(inTurn.isAnnounced)
+            inTurn.onRead(0, current.cues[0])
+            // It can still come in the second or the third one.
+            assertEquals(if (isAnnounced) true else null, inTurn.isAnnounced)
+
+            val lastFirst = quick()
+            for (index in 5 downTo 1) lastFirst.onRead(index, current.cues[index])
+            assertNull(lastFirst.isAnnounced)
+            lastFirst.onRead(0, current.cues[0])
+            assertEquals(isAnnounced, lastFirst.isAnnounced)
+        }
+    }
+
+    @Test
     fun `an episode that begins with a scene has no recap`() = withAllHabits { hints ->
         val script = RecapTestScript(54)
         val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }

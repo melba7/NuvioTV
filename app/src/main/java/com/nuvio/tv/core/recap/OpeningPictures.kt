@@ -28,6 +28,9 @@ internal class OpeningTalk(
     /** True as long as there are no words to go by. */
     val isUnknown: Boolean get() = lines.isEmpty()
 
+    /** True once they have told where the recap ends, which makes the first one of [placesOfCard] far likelier than the others. */
+    val isEndKnown: Boolean get() = lastWordOfRecapMs != null
+
     /**
      * Where the title card can stand, the likeliest places first. Nobody talks while it does, so it is mostly
      * right behind the last words of the recap. When that is not known, or not true, it is in a long pause
@@ -73,6 +76,8 @@ internal class OpeningPictures(
     /** How long the recaps of the season are. */
     private val length: RecapLength,
     seenBefore: SeenEdges? = null,
+    /** Told where the title card stands as soon as it is seen, while the first picture behind it is still to be found. */
+    private val onCard: (cardMs: Long) -> Unit = {},
     /** Asked again and again, as more words can have been read in the meantime. */
     private val talk: () -> OpeningTalk,
 ) {
@@ -115,17 +120,22 @@ internal class OpeningPictures(
         }
 
         var cardMs: Long? = null
-        var reading = ask()
-        while (cardMs == null && reading != null && canLook) {
-            val keys = reading.keys.await()
+        val readings = ArrayDeque<Reading>()
+        // A slow server is asked for all that is likely at once.
+        repeat(if (request.isSlowToAnswer) 2 else 1) { ask()?.let(readings::add) }
+        while (cardMs == null && canLook) {
+            val keys = (readings.removeFirstOrNull() ?: break).keys.await()
             // The next ones are on their way while these are looked at.
-            reading = ask()
+            ask()?.let(readings::add)
             look(keys)
-            cardMs = keys.keys.firstOrNull(::isCard)
+            cardMs = lastCardAmong(keys.keys)
         }
-        isWithoutCard = everywhere && canLook && cardMs == null && reading == null && tried.isNotEmpty() && tried.all(::isLookedAt)
-        if (cardMs != null) seeBehind(cardMs, reading)
-        if (reading != null) {
+        isWithoutCard = everywhere && canLook && cardMs == null && readings.isEmpty() && tried.isNotEmpty() && tried.all(::isLookedAt)
+        if (cardMs != null) {
+            onCard(cardMs)
+            seeBehind(cardMs, readings)
+        }
+        for (reading in readings) {
             reading.keys.cancel()
             tried -= reading.timesMs.filterNot(::isLookedAt).toSet()
         }
@@ -154,7 +164,8 @@ internal class OpeningPictures(
             .takeWhile { canLookCloser }
             .mapNotNull(::lookThrough)
             .firstOrNull() ?: return null
-        if (plan(cardMs, emptyList()) == null) coroutineScope { seeBehind(cardMs, null) }
+        onCard(cardMs)
+        if (plan(cardMs, emptyList()) == null) coroutineScope { seeBehind(cardMs, emptyList()) }
         request.note("found the title card at $cardMs ms, between two key pictures, ${looks.count} pictures looked at")
         return planner.seen.behindCardMs
     }
@@ -221,12 +232,28 @@ internal class OpeningPictures(
     /** The key pictures to look at next. As long as there are no words, those are where other recaps end. */
     private suspend fun next(talk: OpeningTalk, everywhere: Boolean): List<Long> {
         val others = if (everywhere || talk.isUnknown) ANYWHERE.sortedBy { abs(it.first + it.last - 2 * length.usualEndMs) } else emptyList()
-        val places = talk.placesOfCard(length) + others
-        return places.flatMap { reader.timesOfKeyPictures(it) }.distinct().filter { it !in tried }.take(AT_ONCE)
+        val places = (talk.placesOfCard(length) + others).map { reader.timesOfKeyPictures(it) }
+        // Most cards stand for four seconds and more, so there is no need to see every picture of a place before going to the next one.
+        val likely = places.take(SPREAD_PLACES)
+        val first = if (talk.isEndKnown) likely.take(1).flatten() else emptyList()
+        return (first + likely.flatMap(::spreadOut) + places.flatten()).distinct().filter { it !in tried }.take(AT_ONCE)
     }
 
-    /** Finds the first picture behind the title card that is up at [cardMs]. The next ones may be on their way already, in [reading]. */
-    private suspend fun CoroutineScope.seeBehind(cardMs: Long, reading: Reading?) {
+    /** Some of the [timesMs], beginning with the first one, so that nothing which takes [SPREAD_MS] is missed. */
+    private fun spreadOut(timesMs: List<Long>): List<Long> {
+        val out = ArrayList<Long>()
+        for (timeMs in timesMs) if (out.isEmpty() || timeMs - out.last() >= SPREAD_MS) out.add(timeMs)
+        return out
+    }
+
+    /** The last one of the pictures at the [timesMs] that show the title card. */
+    private fun lastCardAmong(timesMs: Collection<Long>): Long? {
+        val cards = timesMs.filter(::isCard).sorted()
+        return cards.lastOrNull { it <= cards.first() + BehindTitleCard.LONGEST_CARD_MS }
+    }
+
+    /** Finds the first picture behind the title card that is up at [cardMs]. The next ones may be on their way already, in one of the [readings]. */
+    private suspend fun CoroutineScope.seeBehind(cardMs: Long, readings: Collection<Reading>) {
         var lastMs = cardMs
         for (timeMs in reader.timesOfKeyPictures(cardMs + 1..cardMs + BehindTitleCard.LONGEST_CARD_MS + BehindTitleCard.LONGEST_GROUP_MS)) {
             if (timeMs - lastMs > BehindTitleCard.LONGEST_GROUP_MS) return
@@ -239,7 +266,7 @@ internal class OpeningPictures(
             val keysBetween = LinkedHashMap<Long, ByteArray>()
             val between = async { areRead(fromMs, timeMs) || readAll(fromMs, timeMs - 1, onKeyPicture = keysBetween::put) }
             if (!isLookedAt(timeMs)) {
-                val keys = (reading?.takeIf { timeMs in it.timesMs } ?: read(listOf(timeMs))).keys.await()
+                val keys = (readings.firstOrNull { timeMs in it.timesMs } ?: read(listOf(timeMs))).keys.await()
                 look(keys.filterKeys { it == timeMs })
             }
             if (!isCard(timeMs)) {
@@ -322,6 +349,13 @@ internal class OpeningPictures(
 
         /** How many are read together. */
         private const val AT_ONCE = 4
+
+        /**
+         * With every second one of the likely places first, where they are two seconds apart, the card was among the first 8
+         * in 82 of 100 episodes instead of 69, as long as nothing but the times of the lines was known.
+         */
+        private const val SPREAD_MS = 3_500L
+        private const val SPREAD_PLACES = 3
 
         /** The groups with a card in them took 0.6 to 0.9 of what those around them did. */
         private const val LITTLE = 0.9f

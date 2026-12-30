@@ -44,6 +44,14 @@ class PatientOpenerTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val uris = ConcurrentHashMap<String, Uri>()
     private val asked = ArrayList<String>()
+    private val ranges = ArrayList<String>()
+
+    /** What the server that has the video takes for each answer. */
+    @Volatile
+    private var videoDelayMs = 0L
+
+    @Volatile
+    private var sendsEnds = true
 
     @Volatile
     private var videoBytes = 40L * 1024 * 1024
@@ -53,7 +61,11 @@ class PatientOpenerTest {
 
     private fun byteAt(position: Long): Byte = (position * 31 + position / 1000).toByte()
     private fun piece(from: Long, length: Int) = ByteArray(length) { byteAt(from + it) }
-    private fun leadToVideo() = MockResponse().setResponseCode(302).setHeader("Location", "/video")
+    private fun leadTo(address: String) = MockResponse().setResponseCode(302).setHeader("Location", address)
+    private fun leadToVideo() = leadTo("/video")
+
+    /** The same server by its other name, as most links lead to another one. */
+    private fun leadToOtherServer() = leadTo(server.url("/video").newBuilder().host("127.0.0.1").build().toString())
     private fun noAnswer() = MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
     private fun timesAsked(path: String) = synchronized(asked) { asked.count { it == path } }
 
@@ -74,12 +86,18 @@ class PatientOpenerTest {
                 val path = request.path.orEmpty()
                 synchronized(asked) { asked.add(path) }
                 if (path == "/link") return (synchronized(answers) { answers.removeFirstOrNull() } ?: ::leadToVideo)()
-                val (from, to) = request.getHeader("Range").orEmpty().removePrefix("bytes=").split("-")
-                val last = minOf(to.toLongOrNull() ?: Long.MAX_VALUE, videoBytes - 1, from.toLong() + 1024 * 1024 - 1)
+                val range = request.getHeader("Range").orEmpty().removePrefix("bytes=")
+                synchronized(ranges) { ranges.add(range) }
+                val fromEnd = range.removePrefix("-").takeIf { it != range }?.toLong()
+                if (fromEnd != null && !sendsEnds) return MockResponse().setResponseCode(416).setHeadersDelay(videoDelayMs, TimeUnit.MILLISECONDS)
+                val from = if (fromEnd != null) videoBytes - fromEnd else range.substringBefore('-').toLong()
+                val to = if (fromEnd != null) null else range.substringAfter('-').toLongOrNull()
+                val last = minOf(to ?: Long.MAX_VALUE, videoBytes - 1, from + 1024 * 1024 - 1)
                 return MockResponse().setResponseCode(206)
                     .setHeader("Accept-Ranges", "bytes")
                     .setHeader("Content-Range", "bytes $from-$last/$videoBytes")
-                    .setBody(Buffer().write(piece(from.toLong(), (last - from.toLong() + 1).toInt())))
+                    .setBody(Buffer().write(piece(from, (last - from + 1).toInt())))
+                    .setHeadersDelay(videoDelayMs, TimeUnit.MILLISECONDS)
             }
         }
         server.start()
@@ -90,11 +108,12 @@ class PatientOpenerTest {
         scope.cancel()
         ParallelRangeDataSource.releaseRetainedSession()
         PrefetchWindowStore.consumeHead(DataSpec(Uri.parse(link)))
+        KeptWindows.letGo(link)
         server.shutdown()
         unmockkStatic(Uri::class)
     }
 
-    private val link by lazy { server.url("/link").toString() }
+    private val link by lazy { server.url("/link").newBuilder().host("localhost").build().toString() }
 
     /** The player's way to the video, as the media source factory puts it together. */
     private fun sources(opener: PatientOpener, help: Job?): DataSource.Factory = RedirectReportingDataSource.Factory(
@@ -258,5 +277,70 @@ class PatientOpenerTest {
         assertArrayEquals(piece(videoBytes - 300_000, 300_000), readAt(videoBytes - 300_000, 400_000))
         assertArrayEquals(piece(20_000_000, 2_500_000), readAt(20_000_000, 2_500_000))
         assertEquals(1, timesAsked("/link"))
+    }
+
+    private fun DataSource.Factory.readAt(position: Long, length: Int): ByteArray {
+        val source = createDataSource()
+        assertEquals(videoBytes - position, source.open(DataSpec.Builder().setUri(Uri.parse(link)).setPosition(position).build()))
+        return source.read(length).also { source.close() }
+    }
+
+    @Test
+    fun `the index comes together with the beginning`() {
+        videoDelayMs = 600
+        answers.add(::leadToOtherServer)
+        val factory = sources(PatientOpener(client, link, emptyMap()), help = null)
+        val indexAt = videoBytes - 300_000
+
+        val (_, took) = measureTimedValue {
+            assertArrayEquals(piece(0, 200_000), factory.readAt(0, 200_000))
+            assertArrayEquals(piece(indexAt, 300_000), factory.readAt(indexAt, 400_000))
+        }
+
+        assertTrue("two answers one after the other take 1.2 seconds, this took $took", took < 1.1.seconds)
+        assertEquals(listOf("-1048576"), ranges.filter { it.startsWith("-") })
+        assertTrue("nobody asks for the index again: $ranges", ranges.none { it.startsWith("$indexAt") })
+        // Whoever looks for the words has both as well.
+        runBlocking {
+            assertArrayEquals(piece(1_000, 5_000), KeptWindows.read(link, 1_000, 5_000))
+            assertArrayEquals(piece(indexAt, 300_000), KeptWindows.read(link, indexAt, 500_000))
+        }
+    }
+
+    @Test
+    fun `an add-on that sends the video itself is asked for nothing more`() {
+        val factory = sources(PatientOpener(client, link, emptyMap()), help = null)
+        val indexAt = videoBytes - 300_000
+
+        assertArrayEquals(piece(0, 200_000), factory.readAt(0, 200_000))
+        assertArrayEquals(piece(indexAt, 300_000), factory.readAt(indexAt, 400_000))
+
+        assertTrue("$ranges", ranges.none { it.startsWith("-") })
+    }
+
+    @Test
+    fun `the index is asked for as before when the server cannot send the end of a file`() {
+        sendsEnds = false
+        answers.add(::leadToOtherServer)
+        val factory = sources(PatientOpener(client, link, emptyMap()), help = null)
+        val indexAt = videoBytes - 300_000
+
+        assertArrayEquals(piece(0, 200_000), factory.readAt(0, 200_000))
+        assertArrayEquals(piece(indexAt, 300_000), factory.readAt(indexAt, 400_000))
+
+        assertEquals("nobody tries that twice", 1, ranges.count { it.startsWith("-") })
+        assertTrue("$ranges", ranges.any { it.startsWith("$indexAt") })
+    }
+
+    @Test
+    fun `what the server with the video takes is measured, and not what the add-on does`() {
+        videoDelayMs = 250
+        answers.add { leadToOtherServer().setHeadersDelay(1_000, TimeUnit.MILLISECONDS) }
+        val factory = sources(PatientOpener(client, link, emptyMap()), help = null)
+
+        factory.readAt(0, 100_000)
+
+        val answerMs = AnswerTimes.averageMs(link)
+        assertTrue("it took $answerMs ms", answerMs in 250..800)
     }
 }

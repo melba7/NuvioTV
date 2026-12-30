@@ -73,6 +73,8 @@ class RecapSkipEngine(
         val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
         /** Told when the words of the beginning are being read, so that a recap there is about to be known. */
         val onReadingBeginning: () -> Unit = {},
+        /** Told where the recap most likely ends, while nothing is known yet but when somebody talks. Only where the [video] is slow to answer. */
+        val onLikelyEnd: (positionMs: Long) -> Unit = {},
         /**
          * Told at once what was found when the episode was played from a file with another name, and
          * how long that video is. It counts for this one as well if it turns out to be as long.
@@ -86,7 +88,9 @@ class RecapSkipEngine(
         internal val lookThrough: (suspend (MatroskaSubtitleTextReader.VideoFormat, List<MatroskaSubtitleTextReader.StoredPicture>, (PictureLook) -> Boolean) -> Unit)? = null,
         /** Told where the words come from, or why there are none. For the log. */
         val note: (String) -> Unit = {},
-    )
+    ) {
+        internal val isSlowToAnswer: Boolean get() = video?.isSlowToAnswer() == true
+    }
 
     enum class TextSource { SAVED, DOWNLOAD_ON_VIDEO_TIMING, VIDEO_TRACK, DOWNLOAD, NONE }
 
@@ -108,12 +112,19 @@ class RecapSkipEngine(
          * recap, so it is worth waiting for only where the card is not at the end that they give.
          */
         internal val isLookingCloser: Boolean = false,
+        /** Where the title card behind the recap stands, once it was seen. Its last picture, and so the end, can still be looked for. */
+        internal val cardSeenMs: Long? = null,
         /** The preview that ends where the screen goes black at a given time, if there is one. */
         val previewEndingAt: (blackMs: Long) -> RecapSegment? = { null },
     ) {
         /** The same parts once the card has been looked for. */
         internal fun with(seen: SeenEdges?, isLookingCloser: Boolean): Update =
-            Update(segments, source, complete, earlierEpisodes, text, seen, canMissRecap, isCardAwaited = false, isLookingCloser, previewEndingAt)
+            Update(segments, source, complete, earlierEpisodes, text, seen, canMissRecap, isCardAwaited = false, isLookingCloser, cardSeenMs, previewEndingAt)
+
+        /** The same parts once the card has been seen. */
+        internal fun with(cardSeenMs: Long?): Update =
+            if (cardSeenMs == this.cardSeenMs) this
+            else Update(segments, source, complete, earlierEpisodes, text, seenBefore, canMissRecap, isCardAwaited, isLookingCloser, cardSeenMs, previewEndingAt)
     }
 
     /**
@@ -178,8 +189,8 @@ class RecapSkipEngine(
     }
 
     /** What there is to tell when the title card is all that is known of an episode. */
-    private fun withoutWords(seen: SeenEdges?): Update =
-        Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seen, canMissRecap = true)
+    private fun withoutWords(seen: SeenEdges?, isCardAwaited: Boolean = false): Update =
+        Update(emptyList(), TextSource.NONE, complete = false, 0, RecapEpisodeText.from(emptyList()), seen, canMissRecap = true, isCardAwaited)
 
     private val List<RecapSegment>.recapTalk: RecapSegment.Talk?
         get() = firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk
@@ -213,6 +224,7 @@ class RecapSkipEngine(
         // What the pictures showed before, once it is clear that they were those of this video.
         var seenOfThis: SeenEdges? = null
         var told: Update? = null
+        var cardSeenMs: Long? = null
         // Done once an episode is known that the recap is likely to be made of, or when none can be had.
         val telling = CompletableDeferred<Unit>()
         // Set once it is clear that the words have to be read from the video, beginning with the recap.
@@ -229,7 +241,7 @@ class RecapSkipEngine(
 
         /** Has a lock of its own: what a picture has shown is told while words are still being compared. */
         suspend fun tell(update: () -> Update?) = tellLock.withLock {
-            val news = update()
+            val news = update()?.with(cardSeenMs)
             if (news != null) {
                 told = news
                 emit(news)
@@ -551,6 +563,15 @@ class RecapSkipEngine(
         /** True when only the card can tell where to begin, and there has to be one. The start is worth waiting for the whole search then. */
         fun isNothingElseToGoBy(): Boolean = !isCardSearchOver && (habits.isInEveryEpisode || request.cards.isOneExpected)
 
+        var isCardToldAlone = false
+
+        /** Tells of the title card alone while the words are still being read. What those have to tell is news all the same. */
+        suspend fun tellOfCardAlone() = tellLock.withLock {
+            if (told != null) return@withLock
+            isCardToldAlone = true
+            emit(withoutWords(seenOfThis, isCardAwaited).with(cardSeenMs))
+        }
+
         /** Tells the same parts again with what the title card has shown, or that nobody has to wait for it any longer. */
         suspend fun tellOfCard() = tell {
             val before = told
@@ -567,17 +588,37 @@ class RecapSkipEngine(
             }
         }
 
+        /** True when the card is there because of a recap. It can also stand behind a first scene, and then the words tell that there is none. */
+        suspend fun isCardOfRecap(): Boolean {
+            waitUntil(PLAYER_PATIENCE_MS) { told != null || isWithoutWords || quick?.isAnnounced != null }
+            if (quick?.isAnnounced == true) return true
+            // The words can tell nothing without the episode before, and that one may still be on its way.
+            awaitEarlier { false }
+            return request.canMissRecap(lock.withLock { earlier.values.toList() })
+        }
+
+        /** The card was seen at [cardMs], so the player can go there while the first picture behind it is still being looked for. */
+        suspend fun tellOfCardSeen(cardMs: Long) {
+            if (isOfAnotherVideo()) return
+            cardSeenMs = cardMs
+            if (told != null) tell { told } else if (isCardOfRecap()) tellOfCardAlone()
+        }
+
         /**
          * The title card tells where the recap ends whatever the words say, and that there is one. The start waits
          * for it, but not as long as it takes to look at all of the opening, and less where nobody knows of a card.
          */
-        suspend fun findCard(reader: MatroskaSubtitleTextReader) {
-            val opening = OpeningPictures(request, reader, hints().length, seenOfThis) {
+        suspend fun findCard(reader: MatroskaSubtitleTextReader) = coroutineScope {
+            // On a quick server the first picture behind it is known a moment later.
+            val onCard = { cardMs: Long -> if (request.isSlowToAnswer) launch { tellOfCardSeen(cardMs) } }
+            val opening = OpeningPictures(request, reader, hints().length, seenOfThis, onCard) {
                 val recap = told?.segments?.recapTalk ?: quick?.opening?.talk
                 OpeningTalk(current?.spokenTimes ?: quick?.spokenTimes.orEmpty(), recap?.lastWordMs)
             }
             val isExpected = request.cards.isOneExpected
-            var endMs = opening.findEnd(OpeningPictures.LIKELIEST)
+            // Unless there is something better to do then, a slow server is asked for the next ones before these have been looked at.
+            val first = if (request.isSlowToAnswer && isExpected && !opening.canMissCard()) OpeningPictures.LIKELY else OpeningPictures.LIKELIEST
+            var endMs = opening.findEnd(first)
             if (endMs == null && isExpected && opening.canMissCard()) {
                 isLookingCloser = true
                 if (told?.segments?.recapTalk != null) {
@@ -599,6 +640,7 @@ class RecapSkipEngine(
             if (endMs != null && !isOfAnotherVideo()) seenOfThis = opening.seen else endMs = null
             isCardAwaited = false
             isCardSearchOver = true
+            if (isCardToldAlone) tellOfCardAlone()
             tellOfCard()
             if (endMs != null) withContext(Dispatchers.IO) {
                 store.saveSeen(request.showId, request.season, request.episode, videoMark, opening.seen)
@@ -618,6 +660,9 @@ class RecapSkipEngine(
         val beginning = if (reader != null && track != null && trackReadable && resumeAt == 0L && request.isPlaying) {
             val reading = lock.withLock { quick }
             reading?.begin(reader.timesOfLines(track, 0L, FIRST_STRETCH_MS))
+            if (reading != null && habits.isInEveryEpisode && request.episode > 1 && request.isSlowToAnswer) {
+                OpeningTalk(reading.spokenTimes).placesOfCard(hints().length).firstOrNull()?.let { request.onLikelyEnd(it.first) }
+            }
             async {
                 request.onReadingBeginning()
                 val order = if (reading == null) null else object : MatroskaSubtitleTextReader.Order by reading {
@@ -631,8 +676,13 @@ class RecapSkipEngine(
                         clear = opening
                     }
                 }
+                val atOnce = when {
+                    !request.isSlowToAnswer -> PARALLEL_READS_OF_BEGINNING
+                    isCardAwaited -> PARALLEL_READS_NEXT_TO_PICTURES
+                    else -> MOST_PARALLEL_READS
+                }
                 val lines = quietly {
-                    reader.readLines(track, 0L, FIRST_STRETCH_MS, PARALLEL_READS_OF_BEGINNING, order) {
+                    reader.readLines(track, 0L, FIRST_STRETCH_MS, atOnce, order) {
                         if (!request.isAwaited) request.playbackFirst.await()
                     }
                 }.orEmpty()
@@ -930,6 +980,10 @@ class RecapSkipEngine(
 
         /** The viewer looks at the recap, or at the loading screen, until its end is known. */
         const val PARALLEL_READS_OF_BEGINNING = 10
+
+        /** On a slow server the first answers are to tell it already. 8 lines and 8 pictures do so in nearly 9 of 10 episodes. */
+        const val PARALLEL_READS_NEXT_TO_PICTURES = 8
+        const val MOST_PARALLEL_READS = 12
         const val PARALLEL_READS_AHEAD = 4
         const val FILE_LENGTH_SLACK_MS = 45_000L
         const val SAME_START_MS = 60L

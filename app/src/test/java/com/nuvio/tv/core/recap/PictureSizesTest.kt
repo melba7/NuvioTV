@@ -95,6 +95,42 @@ class PictureSizesTest {
     }
 
     @Test
+    fun `a server that takes its time to answer is asked for more at once`() = runBlocking {
+        // The key picture at 4 seconds is larger than most of them.
+        val pictures = List(288) { index ->
+            Picture(index * 1_001L / 24, if (index == 96) 400_000 else if (index % 96 == 0) 90_000 else 20_000, isKey = index % 96 == 0)
+        }
+        val file = RecapTestVideo.build(cues, pictures = pictures)
+        for (isSlow in listOf(false, true)) {
+            val reads = ArrayList<Int>()
+            val reader = MatroskaSubtitleTextReader(object : ByteRangeSource {
+                override fun isSlowToAnswer() = isSlow
+
+                override suspend fun read(start: Long, length: Int): ByteArray {
+                    reads += length
+                    return file.copyOfRange(start.toInt(), minOf(file.size, start.toInt() + length))
+                }
+            })
+            assertTrue(reader.open())
+            fun readsSoFar() = reads.toList().also { reads.clear() }
+            readsSoFar()
+
+            assertArrayEquals(pictures[96].stored, reader.readKeyPictures(listOf(4_004L))[4_004L])
+            val forKey = readsSoFar()
+            assertEquals("$forKey", if (isSlow) 1 else 2, forKey.size)
+            assertTrue("$forKey", forKey.sum() < 700_000)
+
+            assertEquals(96, reader.readGroup(4_004L)!!.size)
+            val forGroup = readsSoFar()
+            assertEquals("$forGroup", if (isSlow) 1 else 3, forGroup.size)
+
+            assertTrue(reader.readPictureSizes(4_004L, 8_007L, VideoPictureLog()))
+            val forSizes = readsSoFar()
+            assertEquals("$forSizes", if (isSlow) 1 else 3, forSizes.size)
+        }
+    }
+
+    @Test
     fun `finds the pictures of a file without subtitles when they are needed`() = runBlocking {
         val pictures = List(480) { Picture(it * 1_001L / 24, if (it % 48 == 0) 90_000 else 9_000, isKey = it % 48 == 0) }
         val file = RecapTestVideo.build(pictures = pictures)

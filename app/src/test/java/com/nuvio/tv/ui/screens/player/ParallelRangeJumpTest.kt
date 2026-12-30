@@ -284,6 +284,32 @@ class ParallelRangeJumpTest {
     }
 
     @Test
+    fun `a jump ends a load at once that the server has yet to answer`() {
+        for (isNative in listOf(false, true)) {
+            asked.clear()
+            answerMs = 0L
+            val source = source(isNative)
+            source.readAt(0, 1_000)
+            answerMs = 2_000L
+            val position = CHUNK * 2 + 10_000
+            var failure: Throwable? = null
+            val loader = thread { failure = runCatching { source.readAt(position, 1_000) }.exceptionOrNull() }
+            Thread.sleep(500)
+            assertTrue(loader.isAlive)
+
+            loader.interrupt()
+            loader.join(500)
+
+            assertFalse("it goes on with what nobody wants any more", loader.isAlive)
+            assertTrue("$failure", failure is IOException)
+            assertEquals("$asked", 1, asked.count { it / CHUNK == 2 })
+            source.close()
+            answerMs = 0L
+            releaseAll()
+        }
+    }
+
+    @Test
     fun `the video stops where its link turns out to lead nowhere`() {
         keepOnDevice(keep(0, 200_000))
         val source = source(isNative = false)

@@ -14,6 +14,9 @@ import kotlinx.coroutines.sync.withLock
 /** Reads a stretch of bytes from the video file; returns fewer bytes at the end of the file. */
 fun interface ByteRangeSource {
     suspend fun read(start: Long, length: Int): ByteArray?
+
+    /** True when it takes its time to answer, however little it is asked for. Then it is better asked for more at once than again. */
+    fun isSlowToAnswer(): Boolean = false
 }
 
 /**
@@ -351,7 +354,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val first = keyPictures.lastOrNull { it.timeMs <= fromMs } ?: return false
         val last = keyPictures.firstOrNull { it.timeMs > untilMs } ?: return false
         if (last.position - first.position !in 1..MAX_PICTURES_BYTES) return false
-        return readPictures(first, last.position, PICTURES_READ_BYTES, { it && onKeyPicture != null }, beforeEach) { timeMs, picture, bytes ->
+        return readPictures(first, last.position, picturesAtOnce, { it && onKeyPicture != null }, beforeEach) { timeMs, picture, bytes ->
             log.add(timeMs, picture.bytes, picture.isKey)
             if (bytes != null) onKeyPicture?.invoke(timeMs, bytes)
             true
@@ -387,7 +390,8 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         keyPictures.zipWithNext().filter { (key, _) -> key.timeMs in timesMs }.map { (key, next) ->
             async {
                 var stored: ByteArray? = null
-                readPictures(key, next.position, KEY_PICTURE_READ_BYTES, { it }, beforeEach) { _, _, bytes ->
+                val atOnce = if (source.isSlowToAnswer()) (next.position - key.position) / KEY_PICTURE_SHARE else 0L
+                readPictures(key, next.position, atOnce.coerceIn(KEY_PICTURE_READ_BYTES, PICTURES_READ_BYTES), { it }, beforeEach) { _, _, bytes ->
                     stored = bytes
                     bytes == null
                 }
@@ -404,11 +408,13 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         val (key, next) = keyPictures.zipWithNext().firstOrNull { (key, _) -> key.timeMs == keyMs } ?: return null
         if (next.position - key.position !in 1..MAX_GROUP_BYTES) return null
         val pictures = ArrayList<StoredPicture>()
-        val isRead = readPictures(key, next.position, PICTURES_READ_BYTES, { true }, beforeEach) { timeMs, picture, bytes ->
+        val isRead = readPictures(key, next.position, picturesAtOnce, { true }, beforeEach) { timeMs, picture, bytes ->
             pictures.add(StoredPicture(timeMs, picture.isKey, bytes ?: return@readPictures false))
         }
         return pictures.takeIf { isRead && it.isNotEmpty() }
     }
+
+    private val picturesAtOnce: Long get() = if (source.isSlowToAnswer()) PICTURES_READ_BYTES_IF_SLOW else PICTURES_READ_BYTES
 
     /** Nobody waits for the index of a file without subtitles when it is opened, so that is read only now. */
     private suspend fun findKeyPictures() {
@@ -425,7 +431,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
     private suspend fun readPictures(
         first: KeyPicture,
         endsAt: Long,
-        atOnce: Int,
+        atOnce: Long,
         wanted: (isKey: Boolean) -> Boolean,
         beforeEach: suspend () -> Unit,
         onPicture: (timeMs: Long, picture: PictureBlock, bytes: ByteArray?) -> Boolean,
@@ -449,7 +455,7 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 if (needed > MAX_BLOCK_BYTES + maxOf(p, 0)) return false
                 beforeEach()
                 // Of a small video, all that is wanted can take less.
-                val left = (endsAt - bytesAt - bytes.size).coerceAtMost(atOnce.toLong()).toInt()
+                val left = (endsAt - bytesAt - bytes.size).coerceAtMost(atOnce).toInt()
                 val more = fetch(bytesAt + bytes.size, maxOf(left, needed - bytes.size, LEAST_READ_BYTES)) ?: return false
                 val kept = if (p < 0) bytes else bytes.copyOfRange(minOf(p, bytes.size), bytes.size)
                 bytesAt += bytes.size - kept.size
@@ -734,11 +740,15 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
 
         /** Some 15 seconds of the largest videos. */
         private const val MAX_PICTURES_BYTES = 60L * 1024 * 1024
-        private const val PICTURES_READ_BYTES = 1024 * 1024
+        private const val PICTURES_READ_BYTES = 1024L * 1024
+        private const val PICTURES_READ_BYTES_IF_SLOW = 3 * PICTURES_READ_BYTES
         private const val MAX_GROUP_BYTES = 8L * 1024 * 1024
 
         /** Most key pictures take less. */
-        private const val KEY_PICTURE_READ_BYTES = 256 * 1024
+        private const val KEY_PICTURE_READ_BYTES = 256L * 1024
+
+        /** The largest ones took a seventh of what is usually stored up to the next one, and more where not much is. */
+        private const val KEY_PICTURE_SHARE = 4L
         private const val LEAST_READ_BYTES = 16 * 1024
         private const val MAX_BLOCK_BYTES = 8 * 1024 * 1024
         private const val BLOCK_HEAD_BYTES = 16

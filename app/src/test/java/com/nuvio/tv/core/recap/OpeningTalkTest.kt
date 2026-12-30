@@ -3,15 +3,15 @@ package com.nuvio.tv.core.recap
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+/** Lines of 1.5 seconds every 2 seconds, but none in the [pauses]. All in seconds. */
+internal fun talk(vararg pauses: IntRange, lastWordOfRecapMs: Long? = null) = OpeningTalk(
+    (2..260 step 2).filter { at -> pauses.none { at >= it.first && at < it.last } }.map { it * 1_000L..it * 1_000L + 1_500 },
+    lastWordOfRecapMs,
+)
+
 class OpeningTalkTest {
 
     private val usual = RecapLength(emptyList(), OpeningHabits.MEASURED)
-
-    /** Lines of 1.5 seconds every 2 seconds, but none in the [pauses]. All in seconds. */
-    private fun talk(vararg pauses: IntRange, lastWordOfRecapMs: Long? = null) = OpeningTalk(
-        (2..260 step 2).filter { at -> pauses.none { at >= it.first && at < it.last } }.map { it * 1_000L..it * 1_000L + 1_500 },
-        lastWordOfRecapMs,
-    )
 
     @Test
     fun `the title card is looked for in the long pauses of the talk, the likeliest one first`() {

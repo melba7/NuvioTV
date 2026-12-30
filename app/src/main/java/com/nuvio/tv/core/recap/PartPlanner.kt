@@ -157,7 +157,8 @@ internal class PartPlanner(
      * The parts to skip, in order. [previewEndingAt] looks for a preview in the words before a
      * black screen; it is asked once for each of them, as long as it is the same function.
      * [looks] is null when nobody looks at the pictures of this video. [canMissRecap] is true when
-     * the words cannot tell for certain that there is no recap.
+     * the words cannot tell for certain that there is no recap. Somebody else has seen its title card at
+     * [cardSeenMs], so it goes on until there at least.
      */
     fun plan(
         parts: List<RecapSegment>,
@@ -166,6 +167,7 @@ internal class PartPlanner(
         positionMs: Long,
         looks: PictureLooks? = null,
         canMissRecap: Boolean = false,
+        cardSeenMs: Long? = null,
     ): List<PlannedPart> {
         if (previewEndingAt !== search) {
             search = previewEndingAt
@@ -187,6 +189,9 @@ internal class PartPlanner(
         if (behindCardMs != null) {
             left.removeAll { it.startMs < behindCardMs }
             planned.add(planned(recap ?: RecapSegment(0L, behindCardMs, RecapSegmentKind.RECAP, 0, 0), now, behindCardMs, endsInBlack = false))
+        } else if (cardSeenMs != null && (recap != null || canMissRecap)) {
+            left.removeAll { it.startMs < cardSeenMs }
+            planned.add(PlannedPart(RecapSegmentKind.RECAP, recap?.startMs ?: 0L, cardSeenMs, canBeLeftOut = false, endsInBlack = false))
         }
         seenToEndInBlack = 0
         val unexplained = ArrayList<BlackScreen>()

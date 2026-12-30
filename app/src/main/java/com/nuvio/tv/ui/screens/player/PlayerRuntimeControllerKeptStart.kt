@@ -121,19 +121,13 @@ internal class PlaceKeeper(
                 if (starts.has(episode, placeMs)) return@launch
                 val server = server()
                 val video = ByteRangeSource { start, length ->
-                    readIndex(start, length) ?: loaded.read(start, length) ?: withTimeoutOrNull(SERVER_PATIENCE_MS) { server.read(start, length) }
+                    index.firstNotNullOfOrNull { it.read(start, length) } ?: loaded.read(start, length)
+                        ?: withTimeoutOrNull(SERVER_PATIENCE_MS) { server.read(start, length) }
                 }
                 val stored = starts.store(episode, fileName, head, played, video)
                 SkipDiary.note("the place at $placeMs ms is " + if (stored.isOnDevice) "on the device, with ${stored.bytes / 1024} KB" else "not on the device")
             }
         }
-    }
-
-    /** What is asked for can go on behind the end of the file, as nobody knows how long the index is before it is read. */
-    private fun readIndex(start: Long, length: Int): ByteArray? {
-        val end = minOf(start + length, head.totalBytes)
-        val window = index.firstOrNull { start >= it.startPosition && end <= it.endPosition } ?: return null
-        return window.bytes.copyOfRange((start - window.startPosition).toInt(), (end - window.startPosition).toInt())
     }
 
     private companion object {
@@ -155,7 +149,7 @@ internal suspend fun PlayerRuntimeController.getReadyToKeepPlace(episode: String
             val video = server()
             val reader = MatroskaSubtitleTextReader { start, length ->
                 if (start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
-                else video.read(start, length)?.also { index.add(KeptWindow(start, it)) }
+                else video.read(start, length)?.also { index.add(KeptWindow(start, it, isEnd = start + it.size == head.totalBytes)) }
             }
             reader.open() && reader.bytesToPlay(0L, 0L) != null
         }

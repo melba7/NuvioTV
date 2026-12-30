@@ -59,8 +59,9 @@ internal class ParallelRangeDataSource(
         // More than this is not there sooner than the answer to a new request.
         private const val WORTH_WAITING_FOR_BYTES = 1L * 1024L * 1024L
 
-        // The player gets through this much in some seconds.
+        // The player gets through this much in some seconds, and where an answer takes longer than that, it has to be more.
         private const val SOON_READ_BYTES = 4L * 1024L * 1024L
+        private const val SOON_READ_BYTES_PER_ANSWER_MS = 2_000L
 
         private const val HEDGE_MIN_OPEN_MS = 1_500L
         private const val HEDGE_WINDOW_MS = 2_000L
@@ -725,7 +726,7 @@ internal class ParallelRangeDataSource(
             bootstrapPrefetchDeferred = true
 
             val cachedTail = PrefetchWindowStore.peekTail(dataSpec.uri, position)
-            val keptWindow = if (cachedTail == null) KeptWindows.at(dataSpec.uri.toString(), position) else null
+            val keptWindow = if (cachedTail == null) KeptWindows.await(dataSpec.uri.toString(), position, totalFileLength) else null
             if (cachedTail != null) {
                 bootstrapChunk = DownloadedChunk(
                     PooledBuffer(null, ByteBuffer.wrap(cachedTail.bootstrapData)),
@@ -846,6 +847,7 @@ internal class ParallelRangeDataSource(
 
             bootstrapPrefetchDeferred = true
             if (position == 0L) {
+                KeptWindows.add(dataSpec.uri.toString(), KeptWindow(0L, chunk.buffer.byteBuffer.array().copyOf(chunk.size)))
                 updateBootstrapCache(
                     BootstrapCacheEntry(
                         requestUri = dataSpec.uri,
@@ -1061,7 +1063,8 @@ internal class ParallelRangeDataSource(
         val length = end - position
         if (length <= 0L) return
         // What is behind a near boundary is read soon, and the server can take seconds to answer each request.
-        if (length < SOON_READ_BYTES && boundary < totalFileLength) ensureChunkScheduled(position / chunkSize + 1L)
+        val soonReadBytes = maxOf(SOON_READ_BYTES, AnswerTimes.averageMs(activeSession.requestUri.toString()) * SOON_READ_BYTES_PER_ANSWER_MS)
+        if (length < soonReadBytes && boundary < totalFileLength) ensureChunkScheduled(position / chunkSize + 1L)
         val source = upstreamFactory.createDataSource()
         transferListeners.forEach { source.addTransferListener(it) }
         try {
@@ -1074,6 +1077,8 @@ internal class ParallelRangeDataSource(
             )
         } catch (e: Exception) {
             try { source.close() } catch (_: Exception) {}
+            // The player has gone to another place by now. It waits for this load to end before it asks for that one.
+            if (e.cause is InterruptedIOException) throw e
             Log.w(TAG, "Continuation open failed at $position; using chunk path: ${e.message}")
             return
         }

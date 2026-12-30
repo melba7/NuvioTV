@@ -49,6 +49,10 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
     @Volatile
     var searched: List<LongRange> = emptyList()
 
+    /** Where playback is going to begin, in milliseconds. What has been loaded before that place does not have to be looked at. */
+    @Volatile
+    var beginsAtMs = 0L
+
     /** Tells whether a new shot can start between two times, as far as has been loaded. */
     @Volatile
     var hasCutIn: (LongRange) -> Boolean = { true }
@@ -122,6 +126,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
         group = null
         whole = null
         keyMs = NONE
+        beginsAtMs = 0L
         // What waits is of a place that the viewer has left, and there can be a preview close to the new one.
         queue.clear()
     }
@@ -196,7 +201,7 @@ internal class PictureWatch(private val note: (String) -> Unit) : PictureTaker {
             var decoded = 0
             var tookMs = 0L
             while (true) {
-                val next = if (isWanted && mayDecode()) queue.next(closely, searched, atSigns) else null
+                val next = if (isWanted && mayDecode()) queue.next(closely, searched, atSigns, beginsAtMs) else null
                 if (next == null) {
                     if (!isWanted) queue.clear()
                     if (SystemClock.elapsedRealtime() - idleSinceMs > IDLE_MS) {

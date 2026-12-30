@@ -870,6 +870,28 @@ class PartPlannerTest {
         assertEquals(start, plan(listOf(recap), positionMs = 95_000).single().endMs)
     }
 
+    @Test
+    fun `a recap goes on to its title card at least while the first picture behind that is still looked for`() {
+        // The words have its end at a wrong place, and take the rest of it for a preview.
+        val recap = preview(beforeEndMs = 0, firstWordMs = 2_000, lastWordMs = 50_000, nextMs = 60_000).copy(kind = RecapSegmentKind.RECAP)
+        val rest = preview(beforeEndMs = 60_000, firstWordMs = 70_000, lastWordMs = 85_000, nextMs = 95_000)
+        val later = preview(beforeEndMs = 600_000, firstWordMs = 603_000, lastWordMs = 625_000, nextMs = 640_000)
+        fun planned(parts: List<RecapSegment>, canMissRecap: Boolean, cardSeenMs: Long?, seen: SeenEdges? = null) = PartPlanner(seenBefore = seen)
+            .plan(parts, NOTHING, VideoPictureLog(), positionMs = 0, canMissRecap = canMissRecap, cardSeenMs = cardSeenMs)
+
+        val words = listOf(recap, rest, later)
+        assertEquals(words.map { it.startMs to it.endMs }, planned(words, canMissRecap = false, cardSeenMs = null).map { it.startMs to it.endMs })
+        assertEquals(listOf(recap.startMs to 99_000L, later.startMs to later.endMs), planned(words, false, 99_000).map { it.startMs to it.endMs })
+        // More of it is still to come, so nothing is made of this but the place to begin at.
+        assertFalse(planned(words, false, 99_000).first().canBeLeftOut)
+        // Without any words the card tells of the recap by itself, but not when they show that there is none.
+        assertEquals(listOf(0L to 99_000L), planned(emptyList(), canMissRecap = true, cardSeenMs = 99_000).map { it.startMs to it.endMs })
+        assertEquals(emptyList<PlannedPart>(), planned(emptyList(), canMissRecap = false, cardSeenMs = 99_000))
+        // Once that picture is known, it counts.
+        val seen = SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = 103_000)
+        assertEquals(recap.startMs to 103_000L, planned(words, false, 99_000, seen).first().let { it.startMs to it.endMs })
+    }
+
     private fun assertEndsAt(expectedMs: Long, sizes: String, lastWordMs: Long, nextMs: Long, pictureUs: Long = 41_708) {
         val fromMs = 20_000L
         val part = preview(0, 2_000, fromMs + lastWordMs, fromMs + nextMs).copy(kind = RecapSegmentKind.RECAP)

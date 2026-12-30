@@ -48,6 +48,11 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
     val spokenTimes: List<LongRange>
         @Synchronized get() = RecapEpisodeText(lines.toList()).spokenTimes
 
+    /** Whether the first lines announce a recap. Null as long as they have not been read, or when they never are. */
+    var isAnnounced: Boolean? = null
+        @Synchronized get
+        private set
+
     /** What has been read so far. */
     val text: RecapEpisodeText
         @Synchronized get() = RecapEpisodeText(lines.filterIndexed { index, _ -> isRead[index] })
@@ -89,6 +94,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         val firstLines = lines.indices.take(ANNOUNCED_WITHIN_LINES)
         val announced = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints)
         val mayBeAnnounced = announced != null || firstLines.any { !isRead[it] }
+        isAnnounced = if (announced != null) true else if (mayBeAnnounced) null else false
         val first = announced ?: when {
             // Until the announcement has been read, it is taken to be there.
             mayBeAnnounced -> 0.also { telling.addAll(firstLines) }

@@ -6,6 +6,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.extractor.ExtractorsFactory
+import com.nuvio.tv.core.recap.ByteRangeSource
 import com.nuvio.tv.core.recap.HardCuts
 import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
@@ -90,7 +91,6 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     SkipDiary.note("$showId $episodeName is opened" + if (readable) "" else ", cannot be read in pieces")
     val fileName = currentFilename
     val showName = contentName
-    val address = { openedLink?.takeIf { it.first == url }?.second }
     // What the search looks at tells of the card as well as what the player loads.
     val habits = OpeningHabits.of(showName)
     val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, habits.cards)
@@ -115,12 +115,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     showId = showId,
                     season = season,
                     episode = episode,
-                    video = if (readable) {
-                        OkHttpByteRangeSource(
-                            PlayerPlaybackNetworking.playbackHttpClient, url, headers,
-                            knownAddress = address, isBeingOpened = { isWaitingForLink(url) },
-                        )
-                    } else null,
+                    video = if (readable) videoToSearch(url, headers) else null,
                     fileName = fileName,
                     showName = showName,
                     otherTrackTimelines = {
@@ -141,6 +136,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     isAwaited = parts.canHaveRecap,
                     onKeyPictures = { parts.keyPictures = it },
                     onReadingBeginning = { parts.isBeginningRead = true },
+                    onLikelyEnd = { parts.likelyEndMs = it },
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },
                     cards = cards,
                     looksOf = { video, pictures -> looksOfKeyPictures(video, pictures) { hasRenderedFirstFrame && !isStartHeld } },
@@ -159,6 +155,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         parts.lineCount = if (update.complete) update.text.lineCount else 0
                         parts.canMissRecap = update.canMissRecap
                         parts.isCardAwaited = update.isCardAwaited
+                        parts.cardSeenMs = update.cardSeenMs
                         parts.isLookingCloser = update.isLookingCloser
                         seamlessCuts.isLooking = true
                         parts.seenBefore = update.seenBefore
@@ -182,6 +179,24 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                 }
             }
             readNextEpisodeAhead(showId)
+        }
+    }
+}
+
+/** The video that the player opens by this link. What the player has got of it already is not asked of the server again. */
+private fun PlayerRuntimeController.videoToSearch(url: String, headers: Map<String, String>): ByteRangeSource {
+    val server = OkHttpByteRangeSource(
+        PlayerPlaybackNetworking.playbackHttpClient, url, headers,
+        knownAddress = { openedLink?.takeIf { it.first == url }?.second },
+        isBeingOpened = { isWaitingForLink(url) },
+        isServerSlow = { AnswerTimes.averageMs(url) >= SLOW_ANSWER_MS },
+    )
+    return object : ByteRangeSource {
+        override fun isSlowToAnswer(): Boolean = server.isSlowToAnswer()
+
+        override suspend fun read(start: Long, length: Int): ByteArray? = KeptWindows.read(url, start, length) ?: run {
+            awaitLink(url)
+            KeptWindows.read(url, start, length) ?: server.read(start, length)
         }
     }
 }
@@ -332,6 +347,9 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
     /** True while the title card is looked for, see [RecapSkipEngine.Update]. */
     var isCardAwaited = false
 
+    /** Where that has been seen, before it is known where it ends. */
+    var cardSeenMs: Long? = null
+
     /** True while that takes longer, as no key picture may show it. */
     var isLookingCloser = false
 
@@ -367,6 +385,10 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
     @Volatile
     var isBeginningRead = false
 
+    /** Where the recap most likely ends, before the words have told anything. */
+    @Volatile
+    var likelyEndMs: Long? = null
+
     /** True while playback waits for that, see [startOnceOpeningIsKnown]. */
     var holdsStart = false
 
@@ -397,6 +419,9 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
 
     /** The parts [found], those that the viewer has made sure of as certain ones. */
     fun confirmed(): List<RecapSegment> = word.confirm(found, all = trust >= TRUSTED)
+
+    /** Where the recap ends, as well as that is known by now. */
+    val endOfRecapMs: Long? get() = planned.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.endMs
 
     /** The recap to skip, when the episode is at a place in it or right behind it. */
     fun recapAt(positionMs: Long): PlannedPart? =
@@ -436,7 +461,7 @@ private suspend fun PlayerRuntimeController.planParts(
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
     while (true) {
-        withTimeoutOrNull(if (parts.awaitsEnd) PLAN_SOON_MS else PLAN_EVERY_MS) { parts.changed.receive() }
+        withTimeoutOrNull(if (parts.holdsStart) PLAN_SOON_MS else PLAN_EVERY_MS) { parts.changed.receive() }
         // Without any words, the pictures still tell of a title card, and of the previews that begin with a sign.
         val search = parts.previewEndingAt ?: if (parts.isWithoutWords) NO_WORDS else continue
         seamlessCuts.isLooking = true
@@ -451,11 +476,12 @@ private suspend fun PlayerRuntimeController.planParts(
         val looks = pictureWatch.looks.takeIf { pictureWatch.isLooking }
         val canMissRecap = parts.canMissRecap
         val isCardAwaited = parts.isCardAwaited
-        val basis = listOf(planner, found, search, log, log.size, looks, looks?.count, canMissRecap, parts.word, parts.trust, parts.insistedOn)
+        val cardSeenMs = parts.cardSeenMs
+        val basis = listOf(planner, found, search, log, log.size, looks, looks?.count, canMissRecap, cardSeenMs, parts.word, parts.trust, parts.insistedOn)
         if (basis != plannedWith) {
             plannedWith = basis
             val positionMs = currentPlaybackPositionMs() ?: 0L
-            parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap) }
+            parts.known = withContext(Dispatchers.Default) { planner.plan(found, search, log, positionMs, looks, canMissRecap, cardSeenMs) }
             // A sign that has just been found has to be looked at closely before the player gets there.
             pictureWatch.lookFor(planner, found)
             parts.isEndOfRecapSeen = planner.seen.behindCardMs != null
@@ -748,16 +774,23 @@ internal val PlayerRuntimeController.isStartHeld: Boolean get() = recapParts?.ho
  */
 internal fun PlayerRuntimeController.startOnceOpeningIsKnown(start: () -> Unit) {
     val parts = recapParts ?: return start()
-    val sinceMs = SystemClock.elapsedRealtime()
+    val held = HeldPlace(currentPlaybackPositionMs() ?: 0L, AnswerTimes.averageMs(currentStreamUrl))
+    val sinceMs = held.sinceMs
+    val longestHoldMs = longestHoldMs(held.answerMs)
     parts.holdsStart = true
     // Has [followParts] look often, so that it jumps as soon as playback begins.
-    parts.coveredUntilMs = sinceMs + LONGEST_HOLD_ON_SLOW_SERVER_MS
+    parts.coveredUntilMs = sinceMs + longestHoldMs
     scope.launch {
         try {
-            holdStart(parts, LONGEST_HOLD_MS) { parts.isOpeningKnown }
+            val isOpeningKnown = {
+                // It takes a slow server as long to send the video from there as to send what tells the right place.
+                if (!parts.isOpeningKnown) parts.likelyEndMs?.let { loadFrom(it, parts, held) }
+                parts.isOpeningKnown
+            }
+            holdStart(parts, LONGEST_HOLD_MS, isOpeningKnown)
             // A slow server takes a moment longer for the few lines that are needed.
-            if (parts.isBeginningRead) holdStart(parts, LONGEST_HOLD_ON_SLOW_SERVER_MS - LONGEST_HOLD_MS) { parts.isOpeningKnown }
-            if (parts.isOpeningKnown) goBehindRecap(parts)
+            if (parts.isBeginningRead) holdStart(parts, longestHoldMs - LONGEST_HOLD_MS, isOpeningKnown)
+            if (recapParts === parts) goBehindRecap(parts, held)
         } finally {
             parts.holdsStart = false
         }
@@ -780,31 +813,70 @@ private suspend fun PlayerRuntimeController.holdStart(parts: RecapParts, atMostM
 }
 
 /**
- * Goes to the end of the recap before anything of the episode is shown. The words have that only roughly,
- * so the start waits for the pictures there to show which one is the first new one. Most of the time the
- * player has loaded and seen that within a second or two.
+ * How long the first picture waits at most until it is known whether there is a recap. The words and pictures that tell it
+ * are asked for all at once, or at the second time, and then have to be looked at.
  */
-private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
-    if (isUsingMpvEngine() || isAboutToMove) return
-    val openedAtMs = currentPlaybackPositionMs() ?: return
-    val recap = parts.recapAt(openedAtMs) ?: recapJustBefore(openedAtMs, parts, parts.planned) ?: return
-    fun goTo(positionMs: Long) {
-        if (abs(positionMs - (currentPlaybackPositionMs() ?: return)) < ONE_PICTURE_MS) return
-        parts.isPictureOld = true
-        seekPlaybackTo(positionMs, SeekParameters.EXACT)
-        updatePlaybackTimeline(currentPosition = positionMs)
-    }
+internal fun longestHoldMs(answerMs: Long): Long = (answerMs * 5 / 2).coerceIn(LONGEST_HOLD_ON_SLOW_SERVER_MS, LONGEST_HOLD_AT_ALL_MS)
+
+/** The place that the player has been sent to while the start is held, and since when it loads the video from there. */
+private class HeldPlace(val openedAtMs: Long, /** What the server takes for each answer. */ val answerMs: Long) {
+    var placeMs = openedAtMs
+    var sinceMs = SystemClock.elapsedRealtime()
+}
+
+/** Sends the player to a place where it may begin to play, before anything of the episode is shown. */
+private fun PlayerRuntimeController.goTo(placeMs: Long, parts: RecapParts, held: HeldPlace) {
+    if (isUsingMpvEngine() || isAboutToMove || abs(placeMs - (currentPlaybackPositionMs() ?: return)) < ONE_PICTURE_MS) return
+    parts.isPictureOld = true
+    seekPlaybackTo(placeMs, SeekParameters.EXACT)
+    updatePlaybackTimeline(currentPosition = placeMs)
+    held.placeMs = placeMs
+    held.sinceMs = SystemClock.elapsedRealtime()
+}
+
+/** The same, unless it gets there sooner with what it is loading already. */
+private fun PlayerRuntimeController.loadFrom(placeMs: Long, parts: RecapParts, held: HeldPlace) {
+    val untilMs = _exoPlayer?.bufferedPosition ?: return
+    val waitedMs = SystemClock.elapsedRealtime() - held.sinceMs
+    // It only loads what comes behind the place it is at.
+    if (placeMs < held.placeMs || isSoonerByJump(placeMs - untilMs, untilMs - held.placeMs, waitedMs, held.answerMs)) goTo(placeMs, parts, held)
+}
+
+/**
+ * Goes to the end of the recap before anything of the episode is shown. The words have that only roughly, and the title
+ * card can be known without the picture behind it. So the start waits for the pictures there to show which one is the
+ * first new one. Most of the time the player has loaded and seen that within a second or two.
+ */
+private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts, held: HeldPlace) {
+    val recap = if (!parts.isOpeningKnown) null else parts.recapAt(held.openedAtMs) ?: recapJustBefore(held.openedAtMs, parts, parts.planned)
+    if (recap == null) return goTo(held.openedAtMs, parts, held)
     val sinceMs = SystemClock.elapsedRealtime()
-    fun tookMs() = SystemClock.elapsedRealtime() - sinceMs
-    goTo(recap.endMs)
-    if (!parts.isEndOfRecapSettled) {
+    if (parts.isEndOfRecapSettled) {
+        goTo(recap.endMs, parts, held)
+    } else {
         parts.awaitsEnd = true
+        // The end as it was known the last time, and since when the player has got that far.
+        var lastEndMs = -1L
+        var isThereSinceMs = sinceMs
         try {
-            holdStart(parts, LONGEST_WAIT_FOR_CARD_MS) {
-                val loadedMs = _exoPlayer?.let { it.bufferedPosition - it.currentPosition } ?: 0L
-                parts.isEndOfRecapSettled || !parts.isPlannedWithoutCard && !isWorthWaitingForEnd(loadedMs, tookMs()) ||
+            holdStart(parts, LONGEST_WAIT_FOR_VIDEO_MS) {
+                val endMs = parts.endOfRecapMs ?: held.placeMs
+                loadFrom(endMs, parts, held)
+                // The next pictures tell which one is the first behind the card.
+                parts.cardSeenMs?.let { pictureWatch.beginsAtMs = it }
+                val untilMs = _exoPlayer?.bufferedPosition ?: endMs
+                val nowMs = SystemClock.elapsedRealtime()
+                val answeredAtMs = held.sinceMs + held.answerMs
+                if (untilMs < endMs || endMs != lastEndMs) isThereSinceMs = nowMs
+                lastEndMs = endMs
+                when {
+                    // It comes with what the player loads, and sooner than by a new request.
+                    untilMs < endMs -> false
+                    parts.isEndOfRecapSettled || nowMs - sinceMs > LONGEST_WAIT_FOR_CARD_MS + held.answerMs -> true
+                    !parts.isPlannedWithoutCard && !isWorthWaitingForEnd(untilMs - held.placeMs, nowMs - answeredAtMs) -> true
                     // The words are wrong about it by then, and the right one is about to be found.
-                    !parts.isLookingCloser && tookMs() > LONGEST_WAIT_FOR_END_MS
+                    else -> !parts.isLookingCloser && nowMs - maxOf(isThereSinceMs, answeredAtMs) > LONGEST_WAIT_FOR_END_MS
+                }
             }
         } finally {
             parts.awaitsEnd = false
@@ -812,25 +884,36 @@ private suspend fun PlayerRuntimeController.goBehindRecap(parts: RecapParts) {
     }
     if (recapParts !== parts) return
     // The rest of the words can have told that it is none.
-    val endMs = parts.planned.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.endMs ?: openedAtMs
-    goTo(endMs)
+    val endMs = parts.endOfRecapMs ?: held.openedAtMs
+    if (parts.isEndOfRecapSeen) pictureWatch.beginsAtMs = endMs
+    goTo(endMs, parts, held)
     // These were no jumps of the viewer.
     subtitleSkipGate.reset()
     SkipDiary.note(
-        "looked for the end of the recap for ${tookMs()} ms: at $endMs ms, ${recap.endMs} ms by the words" +
+        "looked for the end of the recap for ${SystemClock.elapsedRealtime() - sinceMs} ms: at $endMs ms, ${recap.endMs} ms at first" +
             if (parts.isEndOfRecapSettled) "" else ", not seen yet"
     )
 }
 
+/**
+ * Whether the player gets to a place sooner by a new request, when that is [missingMs] behind the [loadedMs] of video that
+ * have come since its last one, [waitedMs] ago. The server needs [answerMs] again for the answer to a new one.
+ */
+internal fun isSoonerByJump(missingMs: Long, loadedMs: Long, waitedMs: Long, answerMs: Long): Boolean {
+    val loadingMs = waitedMs - answerMs
+    val timesAsFast = if (loadedMs > 0L && loadingMs >= SPEED_KNOWN_AFTER_MS) loadedMs.toFloat() / loadingMs else USUALLY_TIMES_AS_FAST
+    return missingMs > timesAsFast * minOf(waitedMs, answerMs)
+}
+
 /** On a slow link the pictures come too late to wait for them. They are used once they are there. */
-internal fun isWorthWaitingForEnd(loadedMs: Long, elapsedMs: Long): Boolean =
-    elapsedMs < FIRST_BYTES_WITHIN_MS || loadedMs * LONGEST_WAIT_FOR_END_MS / elapsedMs >= USUAL_WAY_TO_END_MS
+internal fun isWorthWaitingForEnd(loadedMs: Long, waitedMs: Long): Boolean =
+    waitedMs < FIRST_BYTES_WITHIN_MS || loadedMs * LONGEST_WAIT_FOR_END_MS / waitedMs >= USUAL_WAY_TO_END_MS
 
 /** Told when there is a new picture while the start is held. It is not to be shown before that is over. */
 internal fun PlayerRuntimeController.noteHeldPicture() {
     recapParts?.isPictureOld = false
-    // This is the place behind the recap, so what comes next is going to be played.
-    mediaSourceFactory.unlockStartupPrefetch()
+    // This is the place behind the recap then, so what comes next is going to be played.
+    if (recapParts?.isOpeningKnown != false) mediaSourceFactory.unlockStartupPrefetch()
 }
 
 /**
@@ -1117,6 +1200,17 @@ private const val SKIP_WITHOUT_CIRCLE_MS = 1_500L
 private const val LONGEST_COVER_MS = 4_000L
 private const val LONGEST_HOLD_MS = 3_500L
 private const val LONGEST_HOLD_ON_SLOW_SERVER_MS = 6_000L
+private const val LONGEST_HOLD_AT_ALL_MS = 12_000L
+
+/** From here on it is quicker to ask a server for many things at once than for some of them after the others. */
+private const val SLOW_ANSWER_MS = 300L
+
+/** So much faster than it plays, a video of usual size is loaded over a usual connection. */
+private const val USUALLY_TIMES_AS_FAST = 8f
+private const val SPEED_KNOWN_AFTER_MS = 300L
+
+/** What does not come within this time does not come sooner by waiting less. */
+private const val LONGEST_WAIT_FOR_VIDEO_MS = 30_000L
 
 /** Where a recap ends shows once this much behind its last words is loaded, most of the time. */
 private const val USUAL_WAY_TO_END_MS = 9_000L

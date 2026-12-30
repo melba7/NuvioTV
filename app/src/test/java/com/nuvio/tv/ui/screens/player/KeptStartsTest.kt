@@ -276,7 +276,7 @@ class KeptStartsTest {
             }
         }
         val asked = ArrayList<Long>()
-        val keeper = PlaceKeeper("link", "a", "Show.S01E02.mkv", beginning, listOf(KeptWindow(0L, small))) {
+        val keeper = PlaceKeeper("link", "a", "Show.S01E02.mkv", beginning, listOf(KeptWindow(0L, small, isEnd = true))) {
             ByteRangeSource { start, _ -> asked.add(start).let { null } }
         }
 

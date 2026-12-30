@@ -207,6 +207,17 @@ class PictureQueueTest {
         assertEquals(listOf(38_000L, 36_000L), generateSequence { smaller.next(all)?.also { smaller.onDone(it) } }.map { it.group.keyMs }.toList())
     }
 
+    @Test
+    fun `what comes before the place where playback begins is not looked at`() {
+        for (i in 0L..4L) queue.add(group(i * 2_000, isClose = i == 1L, isAtCut = i == 2L))
+
+        val looked = generateSequence { queue.next(everywhere, fromMs = 5_500L)?.also { queue.onDone(it) } }.map { it.group.keyMs to it.step }.toList()
+
+        // That place is shown in the third group.
+        assertEquals(listOf(4_000L to Step.KEY, 6_000L to Step.KEY, 8_000L to Step.KEY, 4_000L to Step.SIGN), looked)
+        assertTrue(queue.isEmpty)
+    }
+
     private fun next(isDone: Boolean = true): PictureQueue.Work = queue.next(everywhere)!!.also { if (isDone) queue.onDone(it) }
 
     private fun work(closely: List<LongRange>, atSigns: List<LongRange>): List<PictureQueue.Work> =

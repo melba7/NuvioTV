@@ -45,6 +45,9 @@ internal class PictureGroup(
     /** All that are shown up to this time have been looked at. */
     var seenUntilMs = Long.MIN_VALUE
 
+    /** True when all of them are shown before [timeMs]. */
+    fun isBefore(timeMs: Long): Boolean = lastMs < timeMs
+
     /** True when there is a picture inside one of the [stretches] that may not have been looked at. */
     fun isIn(stretches: List<LongRange>): Boolean =
         stretches.any { lastMs >= it.first && max(keyMs, seenUntilMs + 1) <= it.last }
@@ -164,13 +167,18 @@ internal class PictureQueue(private val maxBytes: Int, private val maxKeptBytes:
     /**
      * What to look at now, or null when there is nothing. [closely] is where all pictures are still wanted, first
      * those [atSigns], and [searched] where there can be a sign that has not been seen. In both of these the most
-     * urgent place comes first.
+     * urgent place comes first. What waits [fromMs] on is wanted, and nothing before that.
      */
     @Synchronized
-    fun next(closely: List<LongRange>, searched: List<LongRange> = emptyList(), atSigns: List<LongRange> = emptyList()): Work? {
+    fun next(
+        closely: List<LongRange>,
+        searched: List<LongRange> = emptyList(),
+        atSigns: List<LongRange> = emptyList(),
+        fromMs: Long = 0L,
+    ): Work? {
         for (group in ArrayList(waiting)) {
             val isWanted = group.steps.first() == PictureGroup.Step.KEY || !group.isClose || group.isIn(closely) || group.isIn(atSigns)
-            if (!isWanted) remove(group)
+            if (!isWanted || group.isBefore(fromMs)) remove(group)
         }
         val urgency = waiting.minOfOrNull { urgencyOf(it) }
         // There may not be much time until the preview begins.

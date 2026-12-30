@@ -30,16 +30,17 @@ class OkHttpByteRangeSource(
     private val knownAddress: (() -> String?)? = null,
     /** True while somebody else is about to open the link, or waits for its answer. */
     private val isBeingOpened: () -> Boolean = { false },
+    private val isServerSlow: () -> Boolean = { false },
 ) : ByteRangeSource {
+    override fun isSlowToAnswer(): Boolean = isServerSlow()
+
+    // A queue of its own: in the player's queue these reads would wait for the video, and the video for them.
+    private val queue = Dispatcher().apply {
+        maxRequests = MAX_AT_ONCE
+        maxRequestsPerHost = MAX_AT_ONCE
+    }
     private val client = client.newBuilder()
-        // A queue of its own: in the player's queue these reads would wait for the video, and the
-        // video for them.
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = MAX_AT_ONCE
-                maxRequestsPerHost = MAX_AT_ONCE
-            }
-        )
+        .dispatcher(queue)
         .callTimeout(CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
     private val requests = AtomicInteger()
@@ -56,26 +57,40 @@ class OkHttpByteRangeSource(
     @Volatile
     private var badAddress: String? = null
 
+    /** False once a server did not cope with [MORE_AT_ONCE]. */
+    @Volatile
+    private var mayAskMore = true
+
     override suspend fun read(start: Long, length: Int): ByteArray? {
         if (length <= 0 || start < 0) return null
         for (attempt in 0 until ATTEMPTS) {
             // A busy server refuses for a moment; waiting a little is kinder than asking on.
             if (attempt > 0) delay(RETRY_DELAY_MS shl (attempt - 1))
             if (closed) return null
-            val bytes = readOnce(start, length)
-            if (bytes != null) {
+            allowAtOnce(if (mayAskMore && isSlowToAnswer()) MORE_AT_ONCE else MAX_AT_ONCE)
+            val bytes = readOnce(start, length, isLastTry = attempt == ATTEMPTS - 1)
+            if (bytes != null && bytes !== REFUSED) {
                 failuresInARow.set(0)
                 return bytes
             }
+            mayAskMore = false
         }
         if (failuresInARow.incrementAndGet() >= MAX_FAILURES_IN_A_ROW) closed = true
         return null
     }
 
-    private suspend fun readOnce(start: Long, length: Int): ByteArray? {
+    private fun allowAtOnce(requests: Int) {
+        if (queue.maxRequests == requests) return
+        queue.maxRequests = requests
+        queue.maxRequestsPerHost = requests
+    }
+
+    private suspend fun readOnce(start: Long, length: Int, isLastTry: Boolean): ByteArray? {
         val direct = resolvedUrl ?: addressFoundByOthers()
         if (direct != null) {
-            readFrom(direct, start, length)?.let { return it }
+            val bytes = readFrom(direct, start, length)
+            // A server that has too much to do is still the right one.
+            if (bytes != null && (bytes !== REFUSED || !isLastTry)) return bytes
             // The direct address may have expired; go back to the original link.
             badAddress = direct
             resolvedUrl = null
@@ -163,9 +178,11 @@ class OkHttpByteRangeSource(
         }
     }
 
+    /** Null when the server does not give what was asked for, and [REFUSED] when it has too much to do for that right now. */
     private fun readBody(response: Response, start: Long, length: Int): ByteArray? {
         when (response.code) {
             206 -> Unit
+            429, 503 -> return REFUSED
             // A server that ignores the range sends the whole file; only its beginning is usable.
             200 -> if (start != 0L) {
                 closed = true
@@ -186,10 +203,15 @@ class OkHttpByteRangeSource(
     }
 
     private companion object {
+        val REFUSED = ByteArray(0)
+
         const val DEFAULT_MAX_REQUESTS = 4_000
         const val MAX_FAILURES_IN_A_ROW = 6
         const val ATTEMPTS = 3
         const val MAX_AT_ONCE = 10
+
+        /** So that all it mostly takes to know where a recap ends comes with the first answers. */
+        const val MORE_AT_ONCE = 16
         const val RETRY_DELAY_MS = 500L
         const val CALL_TIMEOUT_SECONDS = 12L
         const val LOOK_EVERY_MS = 100L
