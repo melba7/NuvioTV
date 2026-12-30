@@ -169,7 +169,7 @@ class RecapSkipEngine(
         val earlier = store.loadEarlier(showId, season, episode, MAX_EARLIER_EPISODES).map { it.before(season, episode) }
         val habits = OpeningHabits.of(showName)
         val lengths = lengthsInSeason(showId, season, episode, habits)
-        val hints = OpeningHints(showName, lengths, store.loadWord(showId, season, episode)?.wentOn, habits, isFirstOfSeason = episode == 1)
+        val hints = OpeningHints(showName, lengths, store.loadWord(showId, season, episode)?.wentOn, habits, isFirstOfSeason(season, episode))
         val segments = withContext(Dispatchers.Default) { RecapDetector.search(text, earlier, hints = hints) }.segments
         return RecapFoundParts(segments, earlier.size, text.lineCount, habits.version).also { store.saveFound(showId, season, episode, it) }
     }
@@ -236,7 +236,7 @@ class RecapSkipEngine(
         /** The viewer can tell more while the words are still being read. */
         suspend fun hints(): OpeningHints {
             val word = withContext(Dispatchers.IO) { store.loadWord(request.showId, request.season, request.episode) }
-            return OpeningHints(showName, lengths, word?.wentOn, habits, isFirstOfSeason = request.episode == 1)
+            return OpeningHints(showName, lengths, word?.wentOn, habits, isFirstOfSeason(request.season, request.episode))
         }
 
         /** Has a lock of its own: what a picture has shown is told while words are still being compared. */
@@ -856,6 +856,9 @@ class RecapSkipEngine(
             }
         }
     }
+
+    /** What the very first season of a show begins with has not been measured, and a special is not the first episode of anything. */
+    private fun isFirstOfSeason(season: Int, episode: Int): Boolean = episode == 1 && season > 1
 
     /** Nearly all of a recap is found in the episode right before it, so without that one there can be a recap that nothing tells of. */
     private fun Request.canMissRecap(earlier: Collection<EarlierEpisode>): Boolean = episode > 1 && earlier.none { it.episodesBack == 1 }

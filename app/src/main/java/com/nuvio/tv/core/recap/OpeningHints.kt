@@ -27,7 +27,7 @@ internal class OpeningHints(
     val wentOn: WentOn? = null,
     /** What recaps of the show are like. */
     val habits: OpeningHabits = OpeningHabits.of(showName),
-    /** Whether it is the first episode of its season. */
+    /** Whether it is the first episode of its season, and that is not the first season of the show. */
     isFirstOfSeason: Boolean = false,
 ) {
     private val showName = showName?.let(RecapText::words).orEmpty()

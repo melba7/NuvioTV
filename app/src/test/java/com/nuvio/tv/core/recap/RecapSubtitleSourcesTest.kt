@@ -406,9 +406,10 @@ class RecapSubtitleSourcesTest {
             video: ByteRangeSource,
             showName: String? = RecapTestScript.NAME_WITH_TRAILERS,
             isPlaying: Boolean = true,
+            season: Int = 3,
             onLikelyEnd: (Long) -> Unit = {},
         ) = RecapSkipEngine.Request(
-            "tt0000001", 3, 1, video, fileName = "Show.S03E01.mkv", showName = showName, durationMs = { RecapTestVideo.lengthMs(lines) },
+            "tt0000001", season, 1, video, fileName = "Show.S03E01.mkv", showName = showName, durationMs = { RecapTestVideo.lengthMs(lines) },
             isPlaying = isPlaying, onLikelyEnd = onLikelyEnd,
         )
     }
@@ -443,12 +444,30 @@ class RecapSubtitleSourcesTest {
     fun `a slow server has the player go to the likely end of a trailer at once, where there has to be one`() = runBlocking {
         val episode = FirstOfSeason(isSaidAgain = true)
         val video = server(isSlow = true)(source(RecapTestVideo.build(episode.lines)))
-        for ((name, isLikely) in listOf(RecapTestScript.NAME_WITH_TRAILERS to true, RecapTestScript.MEASURED_NAME to false, "The Show" to false)) {
+        val withTrailers = RecapTestScript.NAME_WITH_TRAILERS
+        for ((name, season) in listOf(withTrailers to 3, withTrailers to 1, withTrailers to 0, RecapTestScript.MEASURED_NAME to 3, "The Show" to 3)) {
+            val isLikely = name == withTrailers && season == 3
             val ends = ArrayList<Long>()
 
-            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(episode.request(video, name) { ends += it }) {}
+            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
+                .run(episode.request(video, name, season = season) { ends += it }) {}
 
-            assertEquals(name, listOf(episode.lastWordMs).filter { isLikely }, ends)
+            assertEquals("$name, season $season", listOf(episode.lastWordMs).filter { isLikely }, ends)
+        }
+    }
+
+    @Test
+    fun `the first season of a show and a special only have a trailer when their words prove it`() = runBlocking {
+        for (season in 0..1) for (isSaidAgain in listOf(true, false)) {
+            val episode = FirstOfSeason(isSaidAgain)
+            val updates = ArrayList<RecapSkipEngine.Update>()
+
+            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
+                .run(episode.request(source(RecapTestVideo.build(episode.lines)), season = season)) { updates.add(it) }
+
+            val openings = updates.map { update -> update.segments.firstOrNull { it.kind == RecapSegmentKind.TRAILER }?.talk?.lastWordMs }
+            assertEquals("season $season", episode.lastWordMs.takeIf { isSaidAgain }, openings.last())
+            assertTrue("season $season: $openings", openings.first() == null && openings.all { it == null || it == openings.last() })
         }
     }
 
