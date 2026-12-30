@@ -55,6 +55,12 @@ internal class SeenEdges(
         private const val SIGN = "sign"
         private const val CARD = "card"
 
+        /** The video that [encoded] is about. */
+        fun videoIn(encoded: String): RecapVideoMark? {
+            val head = encoded.substringBefore('\n').split('\t')
+            return RecapVideoMark(head.getOrNull(1)?.toLongOrNull() ?: return null, head.getOrNull(2)?.toIntOrNull() ?: return null)
+        }
+
         /**
          * Null when [encoded] is not about [video]. A file of the same length that goes by another
          * name shows the same pictures at the same times.

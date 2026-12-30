@@ -4,6 +4,8 @@ import java.io.File
 import kotlin.random.Random
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1402,8 +1404,15 @@ class RecapSubtitleSourcesTest {
         private val file = RecapTestVideo.build(lines, pictures = film.pictures)
         val notes = ArrayList<String>()
 
-        fun request(isPlaying: Boolean, isExpected: Boolean, beforeLookingCloser: suspend () -> Unit = {}) = RecapSkipEngine.Request(
-            "tt0000001", 1, 5, source(file), fileName = "Show.S01E05.mkv", durationMs = { RecapTestVideo.lengthMs(lines) }, isPlaying = isPlaying,
+        fun request(
+            isPlaying: Boolean,
+            isExpected: Boolean,
+            fileName: String = "Show.S01E05.mkv",
+            beforeReading: suspend () -> Unit = {},
+            beforeLookingCloser: suspend () -> Unit = {},
+        ) = RecapSkipEngine.Request(
+            "tt0000001", 1, 5, source(file).let { file -> ByteRangeSource { start, length -> beforeReading(); file.read(start, length) } },
+            fileName = fileName, durationMs = { RecapTestVideo.lengthMs(lines) }, isPlaying = isPlaying,
             cards = TitleCards(if (isExpected) listOf(TitleCards.Seen(1, 3, TitleCard.KNOWN.first())) else emptyList(), season = 1, episode = 5),
             looksOf = { _, keys -> film.looksOf(keys) },
             lookThrough = { _, group, onLook -> beforeLookingCloser(); film.lookThrough(group, onLook) },
@@ -1429,6 +1438,53 @@ class RecapSubtitleSourcesTest {
             val isFound = isInPause || isExpected
             assertEquals("${episode.notes}", if (isFound) episode.firstNewMs else null, found)
             if (found != null) assertTrue(TitleCard.KNOWN.first().isIn(request.cards.ofThisEpisode!!.card))
+        }
+    }
+
+    @Test
+    fun `an episode opens behind its title card before all of its words have been read ahead`() = runBlocking {
+        val episode = WithCard(unknownLines = 0)
+        val store = RecapSubtitleStore(folder.newFolder())
+        val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) episode.before else null }
+        fun card() = store.loadCard("tt0000001", 1, 5)?.second?.behindCardMs
+
+        // The viewer goes on to it as soon as that is known.
+        val ahead = launch { engine.run(episode.request(isPlaying = false, isExpected = true, beforeReading = { if (card() != null) awaitCancellation() })) {} }
+        while (card() == null) delay(5)
+        ahead.cancelAndJoin()
+
+        assertNull("not all of its words were read", store.load("tt0000001", 1, 5))
+        assertFalse(engine.isReady("tt0000001", 1, 5))
+        assertEquals(listOf(0L to episode.firstNewMs), engine.known("tt0000001", 1, 5, null)?.planned())
+        val updates = ArrayList<RecapSkipEngine.Update>()
+        val isTold = CompletableDeferred<Unit>()
+        val done = engine.run(episode.request(isPlaying = true, isExpected = true, beforeReading = { isTold.await() })) {
+            updates += it
+            isTold.complete(Unit)
+        }
+
+        assertTrue(done)
+        for (update in updates) assertEquals(listOf(0L to episode.firstNewMs), update.planned())
+        assertFalse("the start waits for nothing", updates.first().isCardAwaited)
+        assertTrue(updates.last().complete && updates.last().segments.isNotEmpty())
+        assertTrue(engine.isReady("tt0000001", 1, 5))
+    }
+
+    @Test
+    fun `a title card seen in another video of the same name is taken back, and one of another name does not count`() = runBlocking {
+        val episode = WithCard(unknownLines = 0)
+        for (isSameName in listOf(true, false)) {
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, number -> if (number == 4) episode.before else null }
+            val other = RecapVideoMark(lengthMs = 1_234_000, RecapVideoMark.hashOf(if (isSameName) "Show.S01E05.mkv" else "Show.S01E05.Other.mkv"))
+            store.saveSeen("tt0000001", 1, 5, other, SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = 99_000))
+            val planned = ArrayList<List<Pair<Long, Long>>>()
+
+            assertTrue(engine.run(episode.request(isPlaying = true, isExpected = true)) { planned += it.planned() })
+
+            assertEquals(isSameName, listOf(0L to 99_000L) == planned.first())
+            if (isSameName) assertEquals(emptyList<Pair<Long, Long>>(), planned[1])
+            assertEquals(listOf(0L to episode.firstNewMs), planned.last())
         }
     }
 

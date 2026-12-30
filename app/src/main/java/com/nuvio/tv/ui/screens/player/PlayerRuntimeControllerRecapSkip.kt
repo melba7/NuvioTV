@@ -166,10 +166,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                         parts.changed.trySend(Unit)
                     }
                 }
-                if (done) {
-                    readNextEpisodeAhead(showId)
-                    break
-                }
+                if (done) break
                 parts.canMissRecap = parts.canMissRecap || parts.found.isEmpty() && episode > 1
                 parts.isWithoutWords = true
                 parts.isCardAwaited = false
@@ -183,6 +180,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     while (wasOnScreen || !hasRenderedFirstFrame) delay(LOOK_EVERY_MS)
                 }
             }
+            readNextEpisodeAhead(showId)
         }
     }
 }

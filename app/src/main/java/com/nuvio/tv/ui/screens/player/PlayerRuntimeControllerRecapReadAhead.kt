@@ -25,21 +25,39 @@ import kotlinx.coroutines.withContext
 
 /**
  * Reads the words of the next episode while this one is playing. The recap it opens with is then
- * known before its first picture, and is never seen.
+ * known before its first picture, and is never seen. A server can refuse that for some minutes, so it is tried again.
  */
 internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String) {
     delay(READ_AHEAD_AFTER_MS)
-    val next = nextEpisodeVideo ?: return
-    val season = next.season ?: return
-    val episode = next.episode ?: return
-    if (_uiState.value.nextEpisode?.hasAired != true || recapSkipRepository.isReady(showId, season, episode, contentName)) return
+    var timesLooked = 0
+    for (attempt in 1..READ_AHEAD_ATTEMPTS) {
+        val known = readNextEpisode(showId)
+        // The pictures behind a recap do not always tell where it ends, however often they are looked at.
+        if (known == Known.ALL || known == Known.WORDS && ++timesLooked == ENOUGH_LOOKS) return
+        delay(READ_AGAIN_AFTER_MS shl (attempt - 1))
+    }
+}
+
+/** What is known of an episode that is yet to be opened: with [ALL] also which picture is the first one behind its recap. */
+private enum class Known { NOTHING, WORDS, ALL }
+
+private suspend fun PlayerRuntimeController.readNextEpisode(showId: String): Known {
+    val next = nextEpisodeVideo?.takeIf { _uiState.value.nextEpisode?.hasAired == true } ?: return Known.NOTHING
+    val season = next.season ?: return Known.NOTHING
+    val episode = next.episode ?: return Known.NOTHING
+    suspend fun isReady() = recapSkipRepository.isReady(showId, season, episode, contentName)
+    if (isReady()) return Known.ALL
     val streams = streamsOf(next)
     for (stream in if (streams.same != null) listOf(streams.same) else streams.others) {
         val link = linkOf(stream, next) ?: continue
         // An add-on can take longer to find a video than the small reads would wait for it.
         val head = LinkHead.read(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers)
+        if (head == null) {
+            SkipDiary.note("next episode: its link leads to no video for now")
+            continue
+        }
         val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, OpeningHabits.of(contentName).cards)
-        val done = recapSkipRepository.detect(
+        val isRead = recapSkipRepository.detect(
             RecapSkipEngine.Request(
                 showId = showId,
                 season = season,
@@ -56,8 +74,10 @@ internal suspend fun PlayerRuntimeController.readNextEpisodeAhead(showId: String
             )
         ) {}
         cards.ofThisEpisode?.let { RecapSkipPreferences.rememberCard(context, showId, it) }
-        if (done) return
+        if (isRead) return if (isReady()) Known.ALL else Known.WORDS
     }
+    SkipDiary.note("next episode: its words could not be read")
+    return Known.NOTHING
 }
 
 /**
@@ -122,12 +142,11 @@ internal suspend fun PlayerRuntimeController.letGoOfStart(link: String) {
     KeptWindows.letGo(link)
 }
 
-/** Reads the video behind the [link], of which the [head] is there already if there is one. */
-private fun videoBehind(link: PlayableLink, head: LinkHead?): ByteRangeSource {
-    val address: (() -> String?)? = head?.let { { it.servedFrom } }
-    val video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers, knownAddress = address)
+/** Reads the video behind the [link], of which the [head] is there already. */
+private fun videoBehind(link: PlayableLink, head: LinkHead): ByteRangeSource {
+    val video = OkHttpByteRangeSource(PlayerPlaybackNetworking.playbackHttpClient, link.url, link.headers, knownAddress = { head.servedFrom })
     return ByteRangeSource { start, length ->
-        if (head != null && start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
+        if (start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
         else video.read(start, length)
     }
 }
@@ -209,6 +228,11 @@ private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams 
 private val NOT_READY = Regex("uncached|download|\u23F3|\u2B07", RegexOption.IGNORE_CASE)
 private const val MAX_OTHER_RELEASES = 2
 private const val READ_AHEAD_AFTER_MS = 60_000L
+
+/** All of them are made within half an hour or so, and the time before each one is twice that before the one before it. */
+private const val READ_AHEAD_ATTEMPTS = 6
+private const val READ_AGAIN_AFTER_MS = 60_000L
+private const val ENOUGH_LOOKS = 2
 private const val READ_AHEAD_PATIENCE_MS = 60_000L
 
 /** The player uses what [LinkHead] has kept for it for five minutes at most. */

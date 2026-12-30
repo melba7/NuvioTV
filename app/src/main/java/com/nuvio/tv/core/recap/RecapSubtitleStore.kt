@@ -97,6 +97,18 @@ class RecapSubtitleStore(
         null
     }
 
+    /** The video in which the title card of an episode was found, and what its pictures have shown, if it was found in one. */
+    @Synchronized
+    internal fun loadCard(showId: String, season: Int, episode: Int): Pair<RecapVideoMark, SeenEdges>? = try {
+        seenFileFor(showId, season, episode).takeIf { it.exists() }?.readText()?.let { encoded ->
+            val video = SeenEdges.videoIn(encoded)
+            val seen = video?.let { SeenEdges.decode(encoded, it) }?.takeIf { it.behindCardMs != null }
+            if (seen == null) null else video to seen
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     /** Keeps what the viewer has told about an episode. */
     @Synchronized
     internal fun saveWord(showId: String, season: Int, episode: Int, word: ViewerWord) {
