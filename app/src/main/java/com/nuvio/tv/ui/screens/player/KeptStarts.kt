@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
 import android.content.Context
+import com.nuvio.tv.core.recap.ByteRangeSource
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.RecapVideoMark
 import java.io.Closeable
 import java.io.DataOutputStream
@@ -76,31 +78,93 @@ internal class KeptStarts(private val directory: File) {
         fileOf(episode).delete()
     }
 
+    /** What [store] has got of a video: how much that is, whether nothing is missing, and whether it is on the device. */
+    class Stored(val bytes: Long, val isWhole: Boolean, val isOnDevice: Boolean)
+
+    /**
+     * Reads what a player needs of a [video] for what is [played] of it first, see [playedFrom], and stores it for the
+     * [episode]: the beginning of its file, its index, and what is shown then. Tells [onRead] of each piece, if somebody can
+     * use it right away.
+     */
+    suspend fun store(
+        episode: String,
+        fileName: String?,
+        head: LinkHead,
+        played: List<LongRange>,
+        video: ByteRangeSource,
+        onRead: ((KeptWindow) -> Unit)? = null,
+    ): Stored {
+        val writer = write(episode, fileName, head.totalBytes, played.first().first, MOST_BYTES)
+        if (writer == null && onRead == null) return Stored(0L, isWhole = false, isOnDevice = false)
+        var bytes = 0L
+        fun keep(piece: KeptWindow) {
+            bytes += piece.bytes.size
+            onRead?.invoke(piece)
+            writer?.add(piece)
+        }
+        try {
+            keep(KeptWindow(0L, head.bytes))
+            val reader = MatroskaSubtitleTextReader { start, length ->
+                if (start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
+                else video.read(start, length)?.also { keep(KeptWindow(start, it)) }
+            }
+            if (!reader.open()) return Stored(bytes, isWhole = false, isOnDevice = false)
+            var wanted = 0L
+            var missing = 0L
+            var isEnough = false
+            for (stretch in played) {
+                // The player can be asked for a place that is a moment before the one that was noted.
+                val fromMs = maxOf(stretch.first - SLACK_MS, 0L)
+                val toPlay = reader.bytesToPlay(fromMs, stretch.last - fromMs) ?: break
+                val end = minOf(toPlay.last + 1, toPlay.first + MOST_BYTES - wanted, head.totalBytes)
+                wanted += end - toPlay.first
+                var at = toPlay.first
+                while (at < end) {
+                    val piece = video.read(at, minOf(end - at, READ_BYTES).toInt())?.takeIf { it.isNotEmpty() } ?: break
+                    keep(KeptWindow(at, piece))
+                    at += piece.size
+                }
+                missing = end - at
+                // With half of the first stretch the player can begin all the same.
+                isEnough = isEnough || wanted > 0L && missing <= wanted / 2
+                if (missing > 0L) break
+            }
+            return Stored(bytes, isWhole = isEnough && missing == 0L, isOnDevice = isEnough && writer?.finish() == true)
+        } finally {
+            writer?.close()
+        }
+    }
+
     /**
      * Stores the start of an [episode] instead of what there was of it. Null when the device has no space for one of up to
-     * [mostBytes], or when there is no name to know the file again by.
+     * [mostBytes], when there is no name to know the file again by, or while somebody else stores a start of that episode.
      */
     fun write(episode: String, fileName: String?, totalBytes: Long, startMs: Long, mostBytes: Long): Writer? {
         val nameHash = RecapVideoMark.hashOf(fileName)
         directory.mkdirs()
-        // What an app that was closed while it wrote has left behind.
-        directory.listFiles { file -> file.name.endsWith(UNFINISHED) }?.forEach { it.delete() }
-        if (nameHash == 0 || directory.usableSpace < mostBytes + SPARE_BYTES) return null
+        val file = fileOf(episode)
+        val isFree = synchronized(beingWritten) {
+            // What an app that was closed while it wrote has left behind.
+            directory.listFiles { left -> left.name.endsWith(UNFINISHED) && left.path !in beingWritten }?.forEach { it.delete() }
+            nameHash != 0 && directory.usableSpace >= mostBytes + SPARE_BYTES && beingWritten.add(file.path + UNFINISHED)
+        }
+        if (!isFree) return null
         return try {
-            Writer(fileOf(episode)) {
+            Writer(file) {
                 writeInt(FORMAT)
                 writeInt(nameHash)
                 writeLong(totalBytes)
                 writeLong(startMs)
             }
         } catch (_: IOException) {
+            synchronized(beingWritten) { beingWritten.remove(file.path + UNFINISHED) }
             null
         }
     }
 
     /** Takes the start of a video piece by piece, the beginning of its file first. */
     inner class Writer internal constructor(private val file: File, writeHead: DataOutputStream.() -> Unit) : Closeable {
-        private val unfinished = File(directory, file.name + UNFINISHED)
+        private val unfinished = File(file.path + UNFINISHED)
         private val out = DataOutputStream(unfinished.outputStream().buffered())
         private var isAllWritten = true
 
@@ -131,6 +195,7 @@ internal class KeptStarts(private val directory: File) {
         override fun close() {
             attempt { close() }
             unfinished.delete()
+            synchronized(beingWritten) { beingWritten.remove(unfinished.path) }
         }
 
         /** A device that cannot store any more is no reason to stop whatever the start was read for. */
@@ -168,7 +233,35 @@ internal class KeptStarts(private val directory: File) {
         /** A device that is short of space has better uses for it. */
         private const val SPARE_BYTES = 500L * 1024 * 1024
 
+        /** Enough for the player to go on with until its link and then the server have answered, which can take 5 seconds each. */
+        private const val VIDEO_MS = 20_000L
+        private const val MOST_BYTES = 32L * 1024 * 1024
+        private const val READ_BYTES = 2L * 1024 * 1024
+        private const val SLACK_MS = 1_000L
+
+        /** The files that are not finished yet, whoever writes them. */
+        private val beingWritten = HashSet<String>()
+
         fun nameOf(showId: String, season: Int, episode: Int): String = "$showId-S${season}E$episode"
+
+        /**
+         * What the viewer sees first of an episode that begins at [placeMs], in ms. That is more than one stretch when some of
+         * those that are [skipped], in the order that they have in it, come up so soon.
+         */
+        fun playedFrom(placeMs: Long, skipped: List<LongRange>): List<LongRange> {
+            val played = ArrayList<LongRange>()
+            var atMs = placeMs
+            var restMs = VIDEO_MS
+            for (part in skipped) {
+                if (part.first <= atMs) continue
+                if (part.first >= atMs + restMs) break
+                played.add(atMs..part.first)
+                restMs -= part.first - atMs
+                atMs = part.last
+            }
+            played.add(atMs..atMs + restMs)
+            return played
+        }
     }
 }
 

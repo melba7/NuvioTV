@@ -298,6 +298,27 @@ class ParallelRangeJumpTest {
         assertEquals(setOf("/file"), askedPaths.toSet())
     }
 
+    @Test
+    fun `what is loaded is there for whoever stores it, also when the player is closed`() {
+        for (isNative in listOf(false, true)) {
+            source(isNative).readAt(0, CHUNK - 1_000)
+            assertNull("another video", ParallelRangeDataSource.holdLoaded(uriOf("http://another")))
+
+            val loaded = ParallelRangeDataSource.holdLoaded(fileUri)!!
+            ParallelRangeDataSource.letGoOfLoadedChunks()
+            ParallelRangeDataSource.releaseRetainedSession()
+
+            assertArrayEquals(file.copyOfRange(1_234, 501_234), loaded.read(1_234L, 500_000))
+            assertArrayEquals(file.copyOfRange(CHUNK - 10, CHUNK), loaded.read(CHUNK - 10L, 10))
+            assertNull("the next chunk is not there", loaded.read(CHUNK - 10L, 11))
+            assertNull(loaded.read(CHUNK * 3L, 10))
+            assertTrue(buffersInUse.get() > 0)
+            loaded.close()
+            releaseAll()
+            assertNull("nothing is played", ParallelRangeDataSource.holdLoaded(fileUri))
+        }
+    }
+
     private companion object {
         const val CHUNK = 4 * 1024 * 1024
     }

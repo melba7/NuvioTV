@@ -6,7 +6,6 @@ import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.recap.ByteRangeSource
-import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
 import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.OpeningHabits
 import com.nuvio.tv.core.recap.PlaybackFirst
@@ -114,7 +113,7 @@ internal suspend fun PlayerRuntimeController.keepNextEpisodeReady(showId: String
 private suspend fun PlayerRuntimeController.keepStart(showId: String, next: Video, link: PlayableLink, head: LinkHead): Boolean {
     val season = next.season ?: return false
     val episode = next.episode ?: return false
-    val startMs = startOf(showId, season, episode)
+    val startMs = playedFirstOf(showId, season, episode).first().first
     val onDevice = withContext(Dispatchers.IO) { KeptStarts(context).load(KeptStarts.nameOf(showId, season, episode), link.fileName) }
     if (onDevice != null && onDevice.startMs == startMs && onDevice.isOf(head)) {
         KeptWindows.keep(link.url, onDevice.windows)
@@ -131,14 +130,13 @@ private suspend fun PlayerRuntimeController.keepStart(showId: String, next: Vide
 }
 
 private suspend fun PlayerRuntimeController.isStartOnDevice(showId: String, season: Int, episode: Int): Boolean {
-    val startMs = startOf(showId, season, episode)
+    val startMs = playedFirstOf(showId, season, episode).first().first
     return withContext(Dispatchers.IO) { KeptStarts(context).has(KeptStarts.nameOf(showId, season, episode), startMs) }
 }
 
 /**
- * Stores what the player reads of an episode before it can show the first picture, and tells [onRead] of each piece of it:
- * the beginning of the file, its index, and what there is from the place on that the episode begins at. The app can be
- * closed until it is opened. Returns false when some of it is missing.
+ * Stores what the player reads of an episode before it can show the first picture, as the app can be closed until that one
+ * is opened. Tells [onRead] of each piece of it. Returns false when some of it is missing.
  */
 private suspend fun PlayerRuntimeController.storeStart(
     showId: String,
@@ -146,39 +144,21 @@ private suspend fun PlayerRuntimeController.storeStart(
     episode: Int,
     link: PlayableLink,
     head: LinkHead,
-    onRead: (KeptWindow) -> Unit = {},
+    onRead: ((KeptWindow) -> Unit)? = null,
 ): Boolean = withContext(Dispatchers.IO) {
-    val startMs = startOf(showId, season, episode)
-    val writer = KeptStarts(context).write(KeptStarts.nameOf(showId, season, episode), link.fileName, head.totalBytes, startMs, MOST_KEPT_BYTES)
-    var bytes = 0L
-    var isKept = false
-    fun keep(piece: KeptWindow) {
-        bytes += piece.bytes.size
-        onRead(piece)
-        writer?.add(piece)
+    val played = playedFirstOf(showId, season, episode)
+    val playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() }
+    val server = videoBehind(link, head)
+    val video = ByteRangeSource { start, length ->
+        playbackFirst.await()
+        server.read(start, length)
     }
-    try {
-        keep(KeptWindow(0L, head.bytes))
-        val video = videoBehind(link, head)
-        val reader = MatroskaSubtitleTextReader { start, length ->
-            video.read(start, length)?.also { if (start + it.size > head.bytes.size) keep(KeptWindow(start, it)) }
-        }
-        val toPlay = (if (reader.open()) reader.bytesToPlay(startMs, KEPT_VIDEO_MS) else null) ?: return@withContext false
-        val playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() }
-        var at = toPlay.first
-        val end = minOf(toPlay.last + 1, at + MOST_KEPT_BYTES, head.totalBytes)
-        while (at < end) {
-            playbackFirst.await()
-            val piece = video.read(at, minOf(end - at, KEPT_READ_BYTES).toInt()) ?: return@withContext false
-            keep(KeptWindow(at, piece))
-            at += piece.size
-        }
-        isKept = writer?.finish() == true
-        true
-    } finally {
-        writer?.close()
-        SkipDiary.note("next episode: ${bytes / 1024} KB are there to begin at $startMs ms" + if (isKept) ", also on the device" else "")
-    }
+    val stored = KeptStarts(context).store(KeptStarts.nameOf(showId, season, episode), link.fileName, head, played, video, onRead)
+    SkipDiary.note(
+        "next episode: ${stored.bytes / 1024} KB are there to begin at ${played.first().first} ms" +
+            if (stored.isOnDevice) ", also on the device" else ""
+    )
+    stored.isWhole
 }
 
 /** What an episode was opened with is of no use any longer once it plays. */
@@ -287,8 +267,3 @@ private const val READY_BEFORE_END_MS = 270_000L
 private const val LOOK_FOR_END_EVERY_MS = 5_000L
 
 private const val LET_GO_AFTER_MS = 30_000L
-
-/** Enough for the player to go on with until its link and then the server have answered, which can take 5 seconds each. */
-private const val KEPT_VIDEO_MS = 20_000L
-private const val MOST_KEPT_BYTES = 32L * 1024 * 1024
-private const val KEPT_READ_BYTES = 2L * 1024 * 1024

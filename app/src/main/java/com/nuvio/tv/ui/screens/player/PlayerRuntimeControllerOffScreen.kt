@@ -9,10 +9,12 @@ import kotlinx.coroutines.withContext
 /**
  * Gives the memory of the video that is loaded ahead back once the app is off the screen. That is some 200 MB, and a TV
  * that runs short of memory closes the largest apps first, so that the viewer would not find the episode as they left it.
- * What the player itself holds is enough to go on at once when they come back, while the rest is loaded again.
+ * What the player itself holds is enough to go on at once when they come back, while the rest is loaded again. For the case
+ * that the app is closed all the same, the place is stored before that.
  */
 internal fun PlayerRuntimeController.letGoOfLoadedVideo() {
     currentPlaybackPositionMs()?.let { SkipDiary.note("the app is off the screen, at $it ms") }
+    keepPlace()
     scope.launch {
         repeat(LOOKS) {
             delay(LOOK_EVERY_MS)

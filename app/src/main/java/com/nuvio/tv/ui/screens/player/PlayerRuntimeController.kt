@@ -214,6 +214,9 @@ class PlayerRuntimeController(
     /** The one that has turned out to lead somewhere else. */
     internal var linkWithoutKeptStart: String? = null
 
+    /** Stores where the viewer leaves the episode, once it is ready for that. */
+    internal var placeKeeper: PlaceKeeper? = null
+
     // The file rate is the only one every container reports, so the playhead is placed in the
     // file by how far through it is rather than by any declared bitrate.
     private val vodCachePlayheadBytesProvider: () -> Long = {
@@ -327,6 +330,7 @@ class PlayerRuntimeController(
         mediaSourceFactory.logVodCacheStats()
         releaseProcessWideReferences()
         mediaSourceFactory.evictCachedSession()
+        keepPlace() // Recap skip hook
         releasePlayer()
         playerSession.close()
     }

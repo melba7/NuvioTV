@@ -431,6 +431,17 @@ internal class ParallelRangeDataSource(
             bytes
         }
 
+        /** All that is loaded of the video behind the link [uri]. Null when the player does not load that one in chunks. */
+        internal fun holdLoaded(uri: Uri): LoadedVideo? = synchronized(sessionLock) {
+            val session = currentChunkSession?.takeIf { it.requestUri == uri && !it.abandoned.get() } ?: return null
+            val chunks = HashMap<Long, DownloadedChunk>()
+            for ((index, future) in session.futures) {
+                val chunk = if (future.isDone) runCatching { future.get() }.getOrNull() else null
+                if (chunk != null && chunk.buffer.lease()) chunks[index] = chunk
+            }
+            HeldChunks(session.chunkSize, chunks)
+        }
+
         private fun obtainPendingSession(
             requestUri: Uri,
             requestHeaders: Map<String, String>,
@@ -546,6 +557,36 @@ internal class ParallelRangeDataSource(
     }
 
     private class DownloadedChunk(val buffer: PooledBuffer, val size: Int)
+
+    /** What there is of a video in memory. The player can be closed, and none of it is given back before this is closed too. */
+    internal interface LoadedVideo : java.io.Closeable {
+        /** Null when some of it is not loaded. */
+        fun read(start: Long, length: Int): ByteArray?
+    }
+
+    private class HeldChunks(private val chunkSize: Long, private val chunks: HashMap<Long, DownloadedChunk>) : LoadedVideo {
+        override fun read(start: Long, length: Int): ByteArray? {
+            val bytes = ByteArray(length)
+            var count = 0
+            while (count < length) {
+                val chunk = chunks[(start + count) / chunkSize] ?: return null
+                val offset = ((start + count) % chunkSize).toInt()
+                val copied = minOf(chunk.size - offset, length - count)
+                if (copied <= 0) return null
+                chunk.buffer.byteBuffer.duplicate().run {
+                    position(offset)
+                    get(bytes, count, copied)
+                }
+                count += copied
+            }
+            return bytes
+        }
+
+        override fun close() {
+            chunks.values.forEach { it.buffer.endLease() }
+            chunks.clear()
+        }
+    }
 
     private class InFlightChunk(buffer: PooledBuffer) {
         @Volatile var buffer: PooledBuffer? = buffer

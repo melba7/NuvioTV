@@ -2,12 +2,19 @@ package com.nuvio.tv.ui.screens.player
 
 import android.net.Uri
 import android.os.SystemClock
+import com.nuvio.tv.core.recap.ByteRangeSource
+import com.nuvio.tv.core.recap.MatroskaSubtitleTextReader
+import com.nuvio.tv.core.recap.OkHttpByteRangeSource
 import com.nuvio.tv.core.recap.SkipDiary
+import com.nuvio.tv.domain.model.WatchProgress
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Opens the video with the start of it that is on the device, if there is one. The link is asked in the meantime, and all
@@ -92,4 +99,80 @@ internal fun PlayerRuntimeController.stopAskingLink() {
     AwaitedAddress.forget()
 }
 
+/**
+ * Stores what there is of an [episode] from the place on where the viewer leaves it, so that it goes on at once when they
+ * come back, even if the app was closed in the meantime. What the player has loaded is used for that. The beginning of
+ * the file and its [index] are there from early on, as a TV that is switched off lets no app read anything.
+ */
+internal class PlaceKeeper(
+    val link: String,
+    private val episode: String,
+    private val fileName: String?,
+    private val head: LinkHead,
+    private val index: List<KeptWindow>,
+    /** Whom to ask for what the player has not loaded. */
+    private val server: () -> ByteRangeSource,
+) {
+    /** Stores what is going to be [played] first when they come back, see [KeptStarts.playedFrom]. */
+    fun keep(starts: KeptStarts, played: List<LongRange>, loaded: ParallelRangeDataSource.LoadedVideo) {
+        val placeMs = played.first().first
+        scope.launch {
+            loaded.use {
+                if (starts.has(episode, placeMs)) return@launch
+                val server = server()
+                val video = ByteRangeSource { start, length ->
+                    readIndex(start, length) ?: loaded.read(start, length) ?: withTimeoutOrNull(SERVER_PATIENCE_MS) { server.read(start, length) }
+                }
+                val stored = starts.store(episode, fileName, head, played, video)
+                SkipDiary.note("the place at $placeMs ms is " + if (stored.isOnDevice) "on the device, with ${stored.bytes / 1024} KB" else "not on the device")
+            }
+        }
+    }
+
+    /** What is asked for can go on behind the end of the file, as nobody knows how long the index is before it is read. */
+    private fun readIndex(start: Long, length: Int): ByteArray? {
+        val end = minOf(start + length, head.totalBytes)
+        val window = index.firstOrNull { start >= it.startPosition && end <= it.endPosition } ?: return null
+        return window.bytes.copyOfRange((start - window.startPosition).toInt(), (end - window.startPosition).toInt())
+    }
+
+    private companion object {
+        /** The player is closed while this goes on. */
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        const val SERVER_PATIENCE_MS = 15_000L
+    }
+}
+
+/** Gets what a [PlaceKeeper] needs of the video behind the [link], once that plays. */
+internal suspend fun PlayerRuntimeController.getReadyToKeepPlace(episode: String, fileName: String?, link: String, headers: Map<String, String>) {
+    for (attempt in 1..GET_READY_ATTEMPTS) {
+        do delay(GET_READY_AFTER_MS * attempt) while (openedLink?.first != link || !hasVideoInStore())
+        val client = PlayerPlaybackNetworking.playbackHttpClient
+        val head = LinkHead.read(client, openedLink?.second ?: continue, headers) ?: continue
+        val server = { OkHttpByteRangeSource(client, link, headers, knownAddress = { head.servedFrom }) }
+        val index = ArrayList<KeptWindow>()
+        val isIndexThere = withContext(Dispatchers.IO) {
+            val video = server()
+            val reader = MatroskaSubtitleTextReader { start, length ->
+                if (start + length <= head.bytes.size) head.bytes.copyOfRange(start.toInt(), start.toInt() + length)
+                else video.read(start, length)?.also { index.add(KeptWindow(start, it)) }
+            }
+            reader.open() && reader.bytesToPlay(0L, 0L) != null
+        }
+        if (!isIndexThere) continue
+        placeKeeper = PlaceKeeper(link, episode, fileName, head, index, server)
+        return
+    }
+}
+
+/** Has the place stored that the viewer is at, for when they leave the episode or the app. Not when it is as good as over. */
+internal fun PlayerRuntimeController.keepPlace() {
+    val keeper = placeKeeper?.takeIf { it.link == currentStreamUrl && !isUsingMpvEngine() } ?: return
+    val positionMs = currentPlaybackPositionMs() ?: return
+    if (!hasRenderedFirstFrame || positionMs >= currentPlaybackDurationMs() * WatchProgress.COMPLETED_THRESHOLD) return
+    keeper.keep(KeptStarts(context), playedOnReturnTo(positionMs), ParallelRangeDataSource.holdLoaded(Uri.parse(keeper.link)) ?: return)
+}
+
 private val ASK_LINK_AGAIN_AFTER_MS = longArrayOf(1_000L, 3_000L)
+private const val GET_READY_ATTEMPTS = 3
+private const val GET_READY_AFTER_MS = 5_000L

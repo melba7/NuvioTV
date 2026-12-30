@@ -104,6 +104,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         launch { withoutDisturbing { followViewer(season, episode, showName, parts) } }
         launch { withoutDisturbing { keepNextEpisodeReady(showId) } }
         launch { withoutDisturbing { letGoOfStart(url) } }
+        if (readable) launch { withoutDisturbing { getReadyToKeepPlace(KeptStarts.nameOf(showId, season, episode), fileName, url, headers) } }
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
@@ -653,10 +654,11 @@ private fun PlayerRuntimeController.planBefore(
 private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
     firstOrNull { positionMs in it.startMs until it.endMs - WORTH_SKIPPING_MS }
 
-/** Where an episode that is played next is going to begin, as far as that is known by now. */
-internal suspend fun PlayerRuntimeController.startOf(showId: String, season: Int, episode: Int): Long {
-    val known = recapSkipRepository.known(showId, season, episode, contentName) ?: return 0L
-    return planBefore(showId, known.segments, known.seenBefore, known.canMissRecap, positionMs = 0L).at(0L)?.endMs ?: 0L
+/** What is played first of an episode that is played next, see [KeptStarts.playedFrom], as far as that is known by now. */
+internal suspend fun PlayerRuntimeController.playedFirstOf(showId: String, season: Int, episode: Int): List<LongRange> {
+    val known = recapSkipRepository.known(showId, season, episode, contentName)
+    val planned = known?.let { planBefore(showId, it.segments, it.seenBefore, it.canMissRecap, positionMs = 0L) }.orEmpty()
+    return KeptStarts.playedFrom(planned.at(0L)?.endMs ?: 0L, planned.map { it.startMs..it.endMs })
 }
 
 /**
@@ -669,7 +671,17 @@ internal suspend fun PlayerRuntimeController.startOf(showId: String, season: Int
  */
 private fun PlayerRuntimeController.recapJustBefore(positionMs: Long, parts: RecapParts, planned: List<PlannedPart>): PlannedPart? {
     if (recapEpisodeShown == parts.episodeKey || _uiState.value.pendingSeekPosition != null) return null
-    return planned.firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
+    return planned.recapJustBefore(positionMs)
+}
+
+private fun List<PlannedPart>.recapJustBefore(positionMs: Long): PlannedPart? =
+    firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
+
+/** The same for the episode on screen when it is opened again, see [positionPastKnownPart], if the viewer leaves it at [positionMs]. */
+internal fun PlayerRuntimeController.playedOnReturnTo(positionMs: Long): List<LongRange> {
+    val planned = recapParts?.planned.orEmpty()
+    val placeMs = (planned.at(positionMs) ?: planned.recapJustBefore(positionMs))?.endMs ?: positionMs
+    return KeptStarts.playedFrom(placeMs, planned.map { it.startMs..it.endMs })
 }
 
 /** An episode was opened somewhere else than at [insteadOfMs], which is right if the video is about that long. */
