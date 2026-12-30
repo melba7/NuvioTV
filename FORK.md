@@ -35,11 +35,17 @@ supported by the Nuvio team.
    app, then publishes it as release `v100.0.<run number>`.
 2. The app looks for a new release when it opens and every 12 hours, and downloads it in the
    background.
-3. The update installs once the TV has been idle for a while. This needs Android 12 or later, and
-   the "Install unknown apps" permission for Nuvio Skip. The app shows no note about it then, unless
-   it has been outdated for three days. Closing that note only puts it away; the update still
-   installs. Looking for updates in the settings offers one at once. The diary has a line for each
-   of these steps.
+3. The update installs once nobody uses the app: two minutes after the TV was switched off, five
+   minutes after the app was left for something else, or as soon as it was closed with Back. While
+   the TV is on, it stays away from a video that is still open. A job for when the TV is idle is
+   the fallback. This needs Android 12 or later, and the "Install unknown apps" permission for
+   Nuvio Skip. The app shows no note about it then, unless it has been outdated for three days.
+   Closing that note only puts it away; the update still installs. Looking for updates in the
+   settings offers one at once. The diary has a line for each of these steps.
+
+Some TVs, those of TCL among them, close apps for lack of memory, never start one by themselves, and
+have no network for apps while they are off. So both the download and the install need the app to be
+running: the download happens while the TV is on, and the install when the app is no longer used.
 
 ## Things to leave alone
 

@@ -1280,23 +1280,32 @@ open class MainActivity : ComponentActivity() {
                             backPressedOnce = false
                         }
                     }
+                    val updateViewModel: UpdateViewModel = hiltViewModel(this@MainActivity)
+                    val updateState by updateViewModel.uiState.collectAsState()
+                    LifecycleEventEffect(Lifecycle.Event.ON_START) { updateViewModel.onAppShown() }
+                    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+                        updateViewModel.onAppHidden(
+                            isInVideo = currentRoute?.startsWith("player/") == true || externalPlaybackTracker.isTracking
+                        )
+                    }
                     val handleExitApp: () -> Unit = {
                         if (!confirmExitEnabled || backPressedOnce) {
                             finishAffinity()
                             finishAndRemoveTask()
-                            if (confirmExitEnabled) {
-                                // Kill the process to free RAM on low-memory devices.
-                                android.os.Process.killProcess(android.os.Process.myPid())
-                            }
+                            updateViewModel.onExit(
+                                endProcess = {
+                                    if (confirmExitEnabled) {
+                                        // Kill the process to free RAM on low-memory devices.
+                                        android.os.Process.killProcess(android.os.Process.myPid())
+                                    }
+                                }
+                            )
                         } else {
                             backPressedOnce = true
                             Toast.makeText(this@MainActivity, getString(R.string.confirm_exit_toast), Toast.LENGTH_SHORT).show()
                         }
                     }
 
-                    val updateViewModel: UpdateViewModel = hiltViewModel(this@MainActivity)
-                    val updateState by updateViewModel.uiState.collectAsState()
-                    LifecycleEventEffect(Lifecycle.Event.ON_START) { updateViewModel.onAppShown() }
                     val updateBannerState = updateState.copy(
                         showBanner = updateState.showBanner && currentRoute?.startsWith("player/") != true
                     )

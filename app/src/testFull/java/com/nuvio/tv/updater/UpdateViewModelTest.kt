@@ -108,7 +108,7 @@ class UpdateViewModelTest {
     }
 
     private fun TestScope.opened(): UpdateViewModel {
-        val viewModel = UpdateViewModel(mockk(relaxed = true), UpdateRepository(api), preferences, store)
+        val viewModel = UpdateViewModel(mockk(relaxed = true), UpdateRepository(api), preferences, store, mockk(relaxed = true))
         advanceUntilIdle()
         return viewModel
     }

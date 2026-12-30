@@ -28,12 +28,14 @@ private const val TAG = "UpdateJobs"
 private const val JOB_ID_CHECK = 10_020
 private const val JOB_ID_INSTALL = 10_021
 private const val JOB_ID_CHECK_NOW = 10_022
+private const val JOB_ID_INSTALL_QUIETLY = 10_023
 private const val CHECK_INTERVAL_MS = 12 * 60 * 60_000L
 
 /**
  * Background update work. The periodic job checks for a new release and downloads it, so the banner can offer an
- * install without waiting for the download. On Android 12+, with automatic installs enabled, a second job installs the
- * downloaded update while the device is idle, without a confirmation screen.
+ * install without waiting for the download. On Android 12+, with automatic installs enabled, the downloaded update is
+ * installed without a confirmation screen: by [QuietInstaller] as soon as nobody uses the app any more, or by a second
+ * job while the device is idle.
  *
  * Dependencies are obtained via Hilt EntryPoint since JobService is not a supported Hilt injection target.
  */
@@ -45,6 +47,7 @@ class UpdateJobService : JobService() {
         fun updateRepository(): UpdateRepository
         fun updatePreferences(): UpdatePreferences
         fun updateDownloadStore(): UpdateDownloadStore
+        fun quietInstaller(): QuietInstaller
     }
 
     private var jobScope: CoroutineScope? = null
@@ -56,12 +59,14 @@ class UpdateJobService : JobService() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         jobScope = scope
         scope.launch {
-            // A failed check, download or install asks for a retry with backoff instead of waiting for the next run.
+            // A failed check or download asks for a retry with backoff instead of waiting for the next run.
             var retry = false
             try {
                 when (params.jobId) {
                     JOB_ID_CHECK, JOB_ID_CHECK_NOW -> checkAndDownload(entryPoint)
-                    JOB_ID_INSTALL -> installDownloaded(entryPoint)
+                    JOB_ID_INSTALL_QUIETLY -> entryPoint.quietInstaller().installIfUnused()
+                    // A TV with a screensaver is idle as well, but a video can still be open there. The next idle time will do.
+                    JOB_ID_INSTALL -> with(entryPoint.quietInstaller()) { retry = !installIfUnused() && isUpdateWaiting() }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -101,17 +106,11 @@ class UpdateJobService : JobService() {
         if (!UpdateBannerPolicy.shouldDownload(installsByItself, preferences.ignoredTag.first(), update.tag)) return
 
         downloadStore.download(update).getOrThrow()
-        SkipDiary.note("update: ${update.tag} is downloaded, " + if (installsByItself) "for when the TV is idle" else "for the banner")
-        if (installsByItself) scheduleIdleInstall(applicationContext)
-    }
-
-    private suspend fun installDownloaded(entryPoint: UpdateJobEntryPoint) {
-        val preferences = entryPoint.updatePreferences()
-        if (!canInstallSilently(applicationContext) || !preferences.autoInstallEnabled.first()) return
-        val (tag, apkFile) = entryPoint.updateDownloadStore().pendingInstall() ?: return
-        SkipDiary.note("update: installing $tag while the TV is idle")
-        preferences.setAutoInstalledTag(tag)
-        ApkInstaller.install(applicationContext, apkFile, background = true)
+        SkipDiary.note("update: ${update.tag} is downloaded, " + if (installsByItself) "for when nobody uses the app" else "for the banner")
+        if (installsByItself) {
+            scheduleIdleInstall(applicationContext)
+            entryPoint.quietInstaller().installSoon()
+        }
     }
 
     companion object {
@@ -153,6 +152,18 @@ class UpdateJobService : JobService() {
 
         fun cancelIdleInstall(context: Context) {
             context.jobScheduler().cancel(JOB_ID_INSTALL)
+        }
+
+        /** Has the update installed [afterMs] from now if the app is not in use then, see [QuietInstaller]. */
+        fun scheduleQuietInstall(context: Context, afterMs: Long) {
+            val job = JobInfo.Builder(JOB_ID_INSTALL_QUIETLY, ComponentName(context, UpdateJobService::class.java))
+                .setMinimumLatency(afterMs)
+                .build()
+            context.jobScheduler().scheduleSafely(job)
+        }
+
+        fun cancelQuietInstall(context: Context) {
+            context.jobScheduler().cancel(JOB_ID_INSTALL_QUIETLY)
         }
 
         private fun Context.jobScheduler(): JobScheduler =

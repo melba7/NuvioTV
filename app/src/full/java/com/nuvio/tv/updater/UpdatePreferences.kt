@@ -79,8 +79,9 @@ class UpdatePreferences @Inject constructor(
         prefs[autoInstalledTagKey]
     }
 
+    // Off unless turned on: a fork that is updated every week would open with that banner every week.
     val autoInstallNoticeEnabled: Flow<Boolean> = dataStore.data.map { prefs ->
-        prefs[autoInstallNoticeEnabledKey] ?: true
+        prefs[autoInstallNoticeEnabledKey] ?: false
     }
 
     /**

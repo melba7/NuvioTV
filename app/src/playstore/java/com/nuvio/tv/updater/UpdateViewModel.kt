@@ -34,6 +34,10 @@ class UpdateViewModel @Inject constructor() : ViewModel() {
 
     fun onAppShown() = Unit
 
+    fun onAppHidden(isInVideo: Boolean) = Unit
+
+    fun onExit(endProcess: () -> Unit) = endProcess()
+
     fun checkForUpdates(force: Boolean, showNoUpdateFeedback: Boolean) = Unit
 
     fun dismissBanner() = Unit

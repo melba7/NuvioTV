@@ -42,7 +42,7 @@ data class UpdateUiState(
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
     val autoInstallEnabled: Boolean = false,
     val autoInstallSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
-    val autoInstallNoticeEnabled: Boolean = true,
+    val autoInstallNoticeEnabled: Boolean = false,
     /** Updates the user installs carry dex metadata; off sends them through the system installer screen. */
     val optimizeDuringInstall: Boolean = false,
     val optimizeDuringInstallSupported: Boolean = ApkInstaller.supportsDexMetadata,
@@ -57,7 +57,8 @@ class UpdateViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val updateRepository: UpdateRepository,
     private val updatePreferences: UpdatePreferences,
-    private val downloadStore: UpdateDownloadStore
+    private val downloadStore: UpdateDownloadStore,
+    private val quietInstaller: QuietInstaller
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(UpdateUiState())
@@ -95,11 +96,22 @@ class UpdateViewModel @Inject constructor(
 
     /** A TV app can stay open for days, so coming back to it looks for a new release as well. */
     fun onAppShown() {
+        quietInstaller.onAppShown()
         if (BuildConfig.IS_DEBUG_BUILD) return
         viewModelScope.launch {
             val sinceLastCheckMs = System.currentTimeMillis() - updatePreferences.lastCheckAtMs.first()
             if (sinceLastCheckMs !in 0 until CHECK_AGAIN_AFTER_MS) UpdateJobService.scheduleCheckNow(context)
         }
+    }
+
+    /** [isInVideo] tells that a video is still open, in the app or in another player. */
+    fun onAppHidden(isInVideo: Boolean) {
+        if (!BuildConfig.IS_DEBUG_BUILD) quietInstaller.onAppHidden(isInVideo)
+    }
+
+    /** The viewer has closed the app. [endProcess] is left out when an update is being installed, which does that as well. */
+    fun onExit(endProcess: () -> Unit) {
+        if (BuildConfig.IS_DEBUG_BUILD) endProcess() else quietInstaller.onExit(orElse = endProcess)
     }
 
     fun checkForUpdates(force: Boolean, showNoUpdateFeedback: Boolean) {

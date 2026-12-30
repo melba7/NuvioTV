@@ -40,14 +40,16 @@ object ApkInstaller {
      * Installs [apkFile] as an update of this app through a PackageInstaller session, adding the APK's own dex
      * metadata so the new version is compiled at install time. A [background] install asks the system to skip the
      * confirmation screen, which Android 12+ allows for an app updating itself; elsewhere the system still asks.
-     * The outcome arrives in [UpdateInstallResultReceiver].
+     * The outcome arrives in [UpdateInstallResultReceiver]. Copying the APK takes some seconds, after which [isToCommit]
+     * is asked. Returns false when it says no, and nothing is installed then.
      */
     fun install(
         context: Context,
         apkFile: File,
         background: Boolean,
-        withDexMetadata: Boolean = true
-    ) {
+        withDexMetadata: Boolean = true,
+        isToCommit: () -> Boolean = { true }
+    ): Boolean {
         val packageInstaller = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -68,6 +70,10 @@ object ApkInstaller {
             packageInstaller.openSession(sessionId).use { session ->
                 session.writeFile("base.apk", apkFile)
                 dexMetadata?.let { session.writeFile("base.dm", it) }
+                if (!isToCommit()) {
+                    session.abandon()
+                    return false
+                }
                 if (!background) UpdateRelaunchReceiver.requestReopen(context)
                 session.commit(
                     UpdateInstallResultReceiver.statusReceiver(
@@ -85,6 +91,7 @@ object ApkInstaller {
         } finally {
             dexMetadata?.delete()
         }
+        return true
     }
 
     /**
