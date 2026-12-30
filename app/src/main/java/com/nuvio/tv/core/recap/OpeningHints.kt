@@ -32,6 +32,9 @@ internal class OpeningHints(
 
     val length: RecapLength = RecapLength(lengths, habits)
 
+    /** What there is to go by when nothing announces a recap. */
+    val unannounced: OpeningHints = habits.unannounced?.let { OpeningHints(showName, lengths, wentOn, it) } ?: this
+
     /** True when the viewer has gone past something at the beginning, and so has told that there is a recap. */
     val isTold: Boolean get() = wentOn?.wentBack == false
 
@@ -53,7 +56,7 @@ internal class FoundAgain(
     /** The words of earlier episodes, and how many episodes back each of them is. */
     private val earlier: List<Pair<RecapWordStream, Int>>,
     private val vocabulary: RecapVocabulary,
-    private val habits: OpeningHabits,
+    private val isCareful: Boolean,
 ) {
     private val inRecap = oneOf(earlier.map { it.second }, IN_RECAP)
     private val inNewScene = oneOf(earlier.map { it.second }, IN_NEW_SCENE)
@@ -63,15 +66,15 @@ internal class FoundAgain(
         if (earlier.isEmpty() || !RecapMatcher.isJudged(words, vocabulary)) return Float.NaN
         val scores = earlier.map { RecapMatcher.find(words, it.first, vocabulary)?.score ?: 0f }
         // What the host says every time, or the cast in the title sequence, is not said again.
-        if (habits.isCareful && scores.count { it >= OpeningFinder.HIT } >= IN_EVERY_EPISODE) return Float.NaN
+        if (isCareful && scores.count { it >= OpeningFinder.HIT } >= IN_EVERY_EPISODE) return Float.NaN
         return scores.max()
     }
 
     /** What a line that is found, and one that is not, says for the recap, as a natural logarithm. */
     class Evidence(val ofHit: Float, val ofMiss: Float)
 
-    /** Of the first [sampled] lines of the recap, [hits] have been found. */
-    fun evidence(hits: Int, sampled: Int): Evidence {
+    /** Of [sampled] lines of the recap, [hits] have been found. How much that counts for is in the [habits]. */
+    fun evidence(hits: Int, sampled: Int, habits: OpeningHabits): Evidence {
         if (inRecap == 0f) return Evidence(0f, 0f)
         val share = ((hits + USUAL_COUNTS_FOR * inRecap) / (sampled + USUAL_COUNTS_FOR)).coerceIn(MIN_SHARE, MAX_SHARE)
         return Evidence(

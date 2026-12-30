@@ -25,6 +25,8 @@ internal class OpeningEnds(
     private val hints: OpeningHints,
     /** False when only its words tell that there is a recap. */
     private val isAnnounced: Boolean,
+    /** Up to which of them they read like those of a recap, where nothing else tells of it. See [OpeningFinder.repeatedUntil]. */
+    repeatedUntil: Int? = null,
     /** False for a line of which nothing but the time is known yet. */
     private val isRead: (line: Int) -> Boolean = { true },
 ) {
@@ -36,16 +38,25 @@ internal class OpeningEnds(
         val total: Float,
         /** How likely it can become when the lines right behind it are read, and turn out to be sounds. */
         val mostTotal: Float,
+        /** The caption credit stands in the pause, and in the shows where that is only ever at the end. */
+        val isSure: Boolean,
         /** The pause looks like that of a title card, and comes when a recap can be over, or the viewer went on there. */
         val hasTitle: Boolean,
         val matched: Int,
         val judged: Int,
+        private val leastFound: Int,
     ) {
         /** There is something to show for it: the title card, or enough lines that were said in earlier episodes. */
-        val isFounded: Boolean get() = hasTitle || (matched >= MIN_MATCHED && matched * 10 >= judged * MIN_MATCHED_TENTHS)
+        val isFounded: Boolean get() = isSure || hasTitle || (matched >= MIN_MATCHED && matched * 10 >= judged * leastFound)
     }
 
     private val habits = hints.habits
+
+    /**
+     * Up to which of its lines the recap is judged by how many of them are found again, as that differs with the episodes
+     * it is made of.
+     */
+    val sampleUntil: Int = repeatedUntil ?: spoken.indexOfLast { lines[it].startMs - lines[spoken[first]].startMs <= SAMPLE_MS }
 
     /**
      * Where the new scenes may begin without a pause, with how likely that is, as a natural logarithm. The first one
@@ -61,7 +72,7 @@ internal class OpeningEnds(
     /**
      * The one to go by, if any has something to show for it. When the recap goes on behind it, the viewer
      * sees a bit of an old scene. When it is over before, they miss a new one, which is worse. So of two
-     * likely ends it is the earlier one, and with [OpeningHabits.isCareful] none when that is better still.
+     * likely ends it is the earlier one, and none when that is better still, unless a recap is sure to be there.
      */
     val best: End? = likeliest?.let { likeliest ->
         val chance = FloatArray(all.size) { exp(all[it].total - likeliest.total) }
@@ -77,23 +88,25 @@ internal class OpeningEnds(
             return harm
         }
         // To skip nothing shows the whole recap, wherever it ends.
-        val most = if (habits.isCareful) chance.sum() else Float.MAX_VALUE
+        val most = if (habits.isCareful || !isAnnounced) chance.sum() else Float.MAX_VALUE
         all.filter { it.isFounded }.map { it to harmOf(it) }.filter { it.second < most }.minByOrNull { it.second }?.first
+            ?.takeIf { isAnnounced || habits.isCareful || it.isSure || !isInNewScenes(it) }
     }
+
+    /** True when the new scenes began before this [end] by all that is known, and its pause only is the first one in them. */
+    private fun isInNewScenes(end: End): Boolean =
+        hidden.drop(1).any { (timeMs, total) -> timeMs < end.timeMs && total > end.total + FAR_LIKELIER }
 
     private fun weigh(): List<End> {
         val startMs = lines[spoken[first]].startMs
-        // Which episodes a recap is made of differs, so how many of its lines are found again is judged
-        // by its opening seconds as well.
         var sampled = 0
         var sampledHits = 0
-        for (k in first until spoken.size) {
-            if (lines[spoken[k]].startMs - startMs > SAMPLE_MS) break
+        for (k in first..sampleUntil) {
             if (score[k].isNaN()) continue
             sampled++
             if (score[k] >= OpeningFinder.HIT) sampledHits++
         }
-        val evidence = foundAgain.evidence(sampledHits, sampled)
+        val evidence = foundAgain.evidence(sampledHits, sampled, habits)
         hidden.add(startMs to if (isAnnounced || hints.isTold) NONE_THOUGH_ANNOUNCED else NONE_UNLESS_SURE)
 
         val out = ArrayList<End>()
@@ -122,11 +135,15 @@ internal class OpeningEnds(
                 val shape = if (canEnd) fit + habits.ofEnd(pauseMs) + (if (hasCredit) CREDIT else 0f) else Float.NEGATIVE_INFINITY
                 if (!canEnd) hidden.add(line.endMs to words + pauses + fit + habits.ofEnd(pauseMs))
                 val total = words + pauses + shape
+                val isSure = hasCredit && habits.isCreditAtEnd
                 val most = max(total, words + pauses + fit + likeliestPauseBehind(k))
                 if (most > Float.NEGATIVE_INFINITY) {
-                    out.add(End(k, line.endMs, total, most, shape >= MIN_SHAPE || byViewer >= THERE, matched, judged))
+                    val hasTitle = shape >= MIN_SHAPE || byViewer >= THERE
+                    out.add(End(k, line.endMs, total, most, isSure, hasTitle, matched, judged, habits.leastFound))
                     bestTotal = max(bestTotal, total)
                 }
+                // What is said again behind the title card is a new scene that begins with the end of an old one.
+                if (isSure) return listOf(out.last())
             }
             pauses += habits.ofInside(pauseMs)
             // Far into the new scenes by now; an old scene shown again there is no recap.
@@ -154,7 +171,9 @@ internal class OpeningEnds(
         const val MIN_SHAPE = -2f
         const val THERE = 1f
         const val MIN_MATCHED = 5
-        const val MIN_MATCHED_TENTHS = 6
+
+        /** As a natural logarithm. Before the ends of 25 recaps that nothing announces, it was 2.4 at most. */
+        const val FAR_LIKELIER = 5f
 
         /** So many times worse is an end that comes too late than one that comes too early. */
         const val TOO_LATE = 3f

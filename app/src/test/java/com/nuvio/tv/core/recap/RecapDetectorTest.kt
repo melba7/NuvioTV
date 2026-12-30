@@ -289,6 +289,61 @@ class RecapDetectorTest {
     }
 
     @Test
+    fun `a recap that nobody announces is told by all of it where its first scenes are not known`() {
+        val script = RecapTestScript(48)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        // It begins with scenes from further back than the episodes that are known.
+        current.montage(script.sentences(22))
+        val last = current.montage((40..64).map { earlier.cues[it].text }).last()
+        current.silence(14_000)
+        current.sayAll(script.sentences(200))
+
+        val recap = detect(current, earlier, hints = OpeningHints(habits = OpeningHabits.MEASURED)).single()
+
+        assertEquals(0L, recap.startMs)
+        assertEquals(last.endMs, recap.talk!!.lastWordMs)
+        // That is a lot to skip in a show that was not measured.
+        assertTrue(detect(current, earlier, hints = OpeningHints(habits = OpeningHabits.OTHERS)).isEmpty())
+    }
+
+    @Test
+    fun `a title far behind an old scene does not make a recap of the new ones in between`() {
+        val script = RecapTestScript(49)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        // The end of the episode before is shown again, and the talk goes on.
+        current.sayAll((286..289).map { earlier.cues[it].text }, pauseAfterMs = 5_000)
+        current.sayAll(script.sentences(40))
+        current.silence(14_000)
+        current.sayAll(script.sentences(200))
+
+        assertTrue(detect(current, earlier).isEmpty())
+    }
+
+    @Test
+    fun `a recap ends at the caption credit whatever is said again behind it`() {
+        val script = RecapTestScript(50)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        for (credit in listOf("Captions by the captioners", "dramatic music continues")) {
+            val current = RecapTestEpisode()
+            current.say("Previously on the show")
+            val last = current.montage((40..80).map { earlier.cues[it].text }).last()
+            current.silence(2_000)
+            current.say(credit)
+            current.silence(4_000)
+            // The first new scene begins with the end of an old one.
+            val again = current.montage((290..296).map { earlier.cues[it].text }).last()
+            current.silence(14_000)
+            current.sayAll(script.sentences(200))
+
+            val recap = detect(current, earlier, hints = OpeningHints(habits = OpeningHabits.MEASURED)).single()
+
+            assertEquals(if (credit.startsWith("Captions")) last.endMs else again.endMs, recap.talk!!.lastWordMs)
+        }
+    }
+
+    @Test
     fun `a viewer who goes past the beginning tells of a recap that nobody announces`() {
         val script = RecapTestScript(47)
         val current = RecapTestEpisode()

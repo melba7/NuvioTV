@@ -95,6 +95,59 @@ class QuickOpeningTest {
     }
 
     @Test
+    fun `a line that can be the caption credit by its times is read first, and settles the end`() {
+        val script = RecapTestScript(59)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        val last = current.montage((40..80).map { earlier.cues[it].text }).last()
+        val creditMs = last.endMs + 4_000
+        current.cues += RecapCue(creditMs, creditMs + 3_000, "Captions by the captioners")
+        current.cues += RecapCue(creditMs + 3_000, creditMs + 6_000, "Captions paid for by the show")
+        current.silence(16_000)
+        // Old words and a longer pause speak for a later end.
+        current.montage((290..296).map { earlier.cues[it].text })
+        current.silence(20_000)
+        current.sayAll(script.sentences(40))
+        val hints = OpeningHints(habits = OpeningHabits.MEASURED)
+        val quick = QuickOpening(hints).apply {
+            compareWith(EarlierEpisode(earlier.text(), 1))
+            begin(current.cues)
+        }
+
+        assertTrue("silence, as far as is known", quick.spokenTimes.none { creditMs in it })
+        val reads = quick.readUntilClear(current.cues)
+
+        assertTrue("$reads of ${current.cues.size} lines read", reads <= 9)
+        assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
+        assertEquals(recapOf(current.cues, earlier, hints = hints)!!.talk, quick.opening!!.talk)
+    }
+
+    @Test
+    fun `an earlier end that is a little less likely is looked into before the later one is taken`() {
+        val script = RecapTestScript(60)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val current = RecapTestEpisode()
+        current.say("Previously on the show")
+        // Its first scenes are of an episode that is not known, so its first words tell little.
+        current.montage(script.sentences(10))
+        val last = current.montage((40..65).map { earlier.cues[it].text }).last()
+        current.silence(14_000)
+        current.sayAll(script.sentences(16))
+        current.silence(26_000)
+        current.sayAll(script.sentences(40))
+        val hints = OpeningHints(habits = OpeningHabits.MEASURED)
+        val quick = QuickOpening(hints).apply {
+            compareWith(EarlierEpisode(earlier.text(), 1))
+            begin(current.cues)
+        }
+
+        quick.readUntilClear(current.cues)
+
+        assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
+    }
+
+    @Test
     fun `the first lines tell whether a recap is announced`() = withAllHabits { hints ->
         for (isAnnounced in listOf(true, false)) {
             val current = RecapTestEpisode()

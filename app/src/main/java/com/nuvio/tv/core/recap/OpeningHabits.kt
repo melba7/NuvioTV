@@ -25,6 +25,12 @@ internal class OpeningHabits private constructor(
     val missCountsFor: Float,
     /** Whether something is only skipped when that is better than to skip nothing, as the show itself was not measured. */
     val isCareful: Boolean,
+    /** So many tenths of its lines have to be found in earlier episodes where nothing else shows that a recap ends. */
+    val leastFound: Int,
+    /** Whether the caption credit is only ever shown over the title card behind the recap. */
+    val isCreditAtEnd: Boolean,
+    /** What goes for a recap that nothing announces, where that is another matter. */
+    val unannounced: OpeningHabits?,
     /** Whether all episodes but the first of a season open with one. */
     val isInEveryEpisode: Boolean,
     /** What stands behind them, as far as that was seen when this was measured. */
@@ -42,15 +48,30 @@ internal class OpeningHabits private constructor(
         /** Upper limits of the classes of pause; the last class has none. */
         private val PAUSES = longArrayOf(3_000, 6_000, 8_000, 10_000, 12_000, 15_000, 18_000, 22_000, 30_000)
 
+        /** Of the shows below: what a pause of each class says there for being the end of the recap, and for being inside of it. */
+        private val END_PAUSE = floatArrayOf(-5.5f, -5.5f, -3.6f, -2.7f, -1.4f, 0f, 0.9f, 1.6f, 2.8f, 3.4f)
+        private val INNER_PAUSE = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, -0.4f, -0.6f, -1f, -2f)
+
+        /**
+         * Of those of their episodes in which nothing announces a recap. One of the shows never does, and has one in every fourth
+         * episode only. Measured in 84 episodes, 25 of them with a recap. They differ more in length, and go back further.
+         */
+        private val UNANNOUNCED = OpeningHabits(
+            usualMs = 120_000f, betweenSeasonsMs = 10_000f, withinSeasonMs = 33_000f, longer = 1.2f, shortestMs = 25_000L,
+            endPause = END_PAUSE, innerPause = INNER_PAUSE,
+            hitCountsFor = 0.8f, missCountsFor = 0.4f, isCareful = false, leastFound = 3, isCreditAtEnd = true, unannounced = null,
+            isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
+        )
+
         /**
          * Of the shows that this was first made for, measured in 129 episodes. Nobody talks for a long time while
          * their title is up, but their recaps have long pauses as well.
          */
         val MEASURED = OpeningHabits(
             usualMs = 116_000f, betweenSeasonsMs = 18_000f, withinSeasonMs = 20_000f, longer = 1.25f, shortestMs = 25_000L,
-            endPause = floatArrayOf(-5.5f, -5.5f, -3.6f, -2.7f, -1.4f, 0f, 0.9f, 1.6f, 2.8f, 3.4f),
-            innerPause = floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, -0.4f, -0.6f, -1f, -2f),
-            hitCountsFor = 0.8f, missCountsFor = 0.3f, isCareful = false, isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
+            endPause = END_PAUSE, innerPause = INNER_PAUSE,
+            hitCountsFor = 0.8f, missCountsFor = 0.3f, isCareful = false, leastFound = 6, isCreditAtEnd = true, unannounced = UNANNOUNCED,
+            isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
         )
 
         /**
@@ -61,7 +82,8 @@ internal class OpeningHabits private constructor(
             usualMs = 75_000f, betweenSeasonsMs = 36_000f, withinSeasonMs = 15_000f, longer = 1.5f, shortestMs = 18_000L,
             endPause = floatArrayOf(-7.5f, -2.5f, -0.8f, -0.6f, -0.3f, 0f, 0.8f, 0.8f, 0.8f, 2f),
             innerPause = floatArrayOf(0f, -0.4f, -1f, -1f, -1.4f, -1.4f, -2f, -2f, -2f, -2f),
-            hitCountsFor = 0.8f, missCountsFor = 0.5f, isCareful = true, isInEveryEpisode = false, cards = emptyList(), version = 1,
+            hitCountsFor = 0.8f, missCountsFor = 0.5f, isCareful = true, leastFound = 6, isCreditAtEnd = false, unannounced = null,
+            isInEveryEpisode = false, cards = emptyList(), version = 1,
         )
 
         /** Two words in a row that the names of the measured shows have in them, as their hash. */

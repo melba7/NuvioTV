@@ -27,12 +27,14 @@ internal class OpeningFinder(
         val spoken = lines.indices.filter { lines[it].isSpoken && lines[it].startMs <= SEARCH_MS }
         if (spoken.size < MIN_LINES) return null
 
-        val foundAgain = FoundAgain(earlier, vocabulary, hints.habits)
-        val score = FloatArray(spoken.size) { foundAgain.scoreOf(stream.lineWords[spoken[it]]) }
         val announced = announcement(lines, spoken, hints)
-        val first = announced ?: firstRepeated(lines, spoken, score, foundAgain)
+        val hints = if (announced != null) hints else hints.unannounced
+        val foundAgain = FoundAgain(earlier, vocabulary, hints.habits.isCareful)
+        val score = FloatArray(spoken.size) { foundAgain.scoreOf(stream.lineWords[spoken[it]]) }
+        val repeatedUntil = if (announced != null) null else repeatedUntil(lines, spoken, score, hints)
+        val first = announced ?: firstRepeated(lines, spoken, score, foundAgain) ?: repeatedUntil?.let { 0 }
             ?: if (hints.isTold && earlier.none { it.second == 1 }) 0 else return null
-        val end = OpeningEnds(lines, spoken, first, score, foundAgain, hints, isAnnounced = announced != null).best ?: return null
+        val end = OpeningEnds(lines, spoken, first, score, foundAgain, hints, isAnnounced = announced != null, repeatedUntil).best ?: return null
         return Found(spoken[first], spoken[end.at], end.matched, end.judged)
     }
 
@@ -76,6 +78,29 @@ internal class OpeningFinder(
             return null
         }
 
+        /**
+         * Up to which of the [spoken] lines the episode reads like a recap: by how many of them were said before, and how many were
+         * not. Null when that is not more than new scenes have of them. A recap that goes back further than the episodes that are
+         * known can begin with lines which are not found, so this looks at more than its first ones.
+         */
+        fun repeatedUntil(lines: List<Line>, spoken: List<Int>, score: FloatArray, hints: OpeningHints): Int? {
+            // The figures are those of the shows that were measured.
+            if (hints.habits.isCareful) return null
+            var sum = 0f
+            var best = SURELY_REPEATED
+            var until: Int? = null
+            for (k in spoken.indices) {
+                if (lines[spoken[k]].startMs > REPEATED_MS) break
+                if (score[k].isNaN()) continue
+                sum += if (score[k] >= HIT) SAID_BEFORE else NOT_SAID_BEFORE
+                if (sum >= best) {
+                    best = sum
+                    until = k
+                }
+            }
+            return until
+        }
+
         const val SEARCH_MS = 330_000L
         const val MARKER_SEARCH_MS = 45_000L
         private const val MIN_LINES = 4
@@ -83,5 +108,17 @@ internal class OpeningFinder(
 
         /** Twenty times as likely, as a natural logarithm. */
         private const val SURELY = 3f
+
+        /** The longest recaps are about as long. */
+        private const val REPEATED_MS = 200_000L
+
+        /**
+         * What a line that was said before says for a recap, and one that was not, as natural logarithms. In 66 episodes of a show
+         * that announces none, 17 of the 18 with a recap came to 10 and more, and all others to 4 at most, compared with the four
+         * episodes before them. With only one of those known, others came to 6.
+         */
+        private const val SAID_BEFORE = 2.1f
+        private const val NOT_SAID_BEFORE = -0.6f
+        private const val SURELY_REPEATED = 8f
     }
 }
