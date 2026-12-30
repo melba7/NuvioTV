@@ -369,10 +369,10 @@ class RecapSubtitleSourcesTest {
         val video = RecapTestVideo.build(episode.cues)
 
         /** Where the recap ends when those of three other episodes, of the season and show given, are that long. */
-        suspend fun lastWordMs(othersEndMs: Long, showId: String, season: Int): Long {
+        suspend fun lastWordMs(othersEndMs: Long, showId: String, season: Int, kind: RecapSegmentKind = RecapSegmentKind.RECAP): Long {
             val store = RecapSubtitleStore(folder.newFolder())
             val recap = RecapSegment(
-                startMs = 0L, endMs = othersEndMs + 5_000, kind = RecapSegmentKind.RECAP, matchedLines = 30, judgedLines = 32,
+                startMs = 0L, endMs = othersEndMs + 5_000, kind = kind, matchedLines = 30, judgedLines = 32,
                 talk = RecapSegment.Talk(0L, 1_000L, othersEndMs, othersEndMs + 20_000),
             )
             // One that was on after this episode counts as well.
@@ -388,6 +388,94 @@ class RecapSubtitleSourcesTest {
         assertEquals(second.endMs, lastWordMs(second.endMs, "tt0000001", season = 4))
         assertEquals("another season", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 3))
         assertEquals("another show", first.endMs, lastWordMs(second.endMs, "tt0000002", season = 4))
+        assertEquals("something else", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 4, RecapSegmentKind.TRAILER))
+    }
+
+    /** The first episode of a season, with a trailer of which some lines are said again later on, or none. */
+    private class FirstOfSeason(isSaidAgain: Boolean) {
+        private val script = RecapTestScript(65)
+        private val scenes = script.sentences(400)
+        val lines = RecapTestEpisode().apply {
+            montage(List(64) { if (isSaidAgain && it % 5 == 4) scenes[40 + it * 5] else script.sentence() })
+            silence(14_000)
+            sayAll(scenes, pauseAfterMs = 1_500)
+        }.cues
+        val lastWordMs = lines[63].endMs
+
+        fun request(
+            video: ByteRangeSource,
+            showName: String? = RecapTestScript.NAME_WITH_TRAILERS,
+            isPlaying: Boolean = true,
+            onLikelyEnd: (Long) -> Unit = {},
+        ) = RecapSkipEngine.Request(
+            "tt0000001", 3, 1, video, fileName = "Show.S03E01.mkv", showName = showName, durationMs = { RecapTestVideo.lengthMs(lines) },
+            isPlaying = isPlaying, onLikelyEnd = onLikelyEnd,
+        )
+    }
+
+    @Test
+    fun `a trailer that all first episodes of the show have is known after a few lines, and taken back when none of it comes again`() = runBlocking {
+        for (isSaidAgain in listOf(true, false)) {
+            val episode = FirstOfSeason(isSaidAgain)
+            val video = SlowUntilKnown(source(RecapTestVideo.build(episode.lines)))
+            val store = RecapSubtitleStore(folder.newFolder())
+            val updates = ArrayList<RecapSkipEngine.Update>()
+
+            assertTrue(RecapSkipEngine(store) { _, _, _ -> null }.run(episode.request(video)) {
+                video.isKnown()
+                updates.add(it)
+            })
+
+            val firstLines = episode.lines.count { it.startMs < 4 * 60_000L }
+            assertTrue("${video.answersUntilKnown} answers for $firstLines lines", video.answersUntilKnown * 2 < firstLines)
+            assertEquals(RecapSegmentKind.TRAILER, updates.first().segments.single().kind)
+            assertEquals(episode.lastWordMs, updates.first().segments.single().talk!!.lastWordMs)
+            assertTrue(updates.last().complete)
+            assertEquals(listOf(episode.lastWordMs).filter { isSaidAgain }, updates.last().segments.map { it.talk!!.lastWordMs })
+            // It is the same the next time, and says nothing about the recaps of the show.
+            val again = store.loadFoundInSeason("tt0000001", 3, OpeningHabits.MEASURED).getValue(1)
+            assertEquals(updates.last().segments, again.segments)
+            assertNull(store.hadRecaps("tt0000001"))
+        }
+    }
+
+    @Test
+    fun `a slow server has the player go to the likely end of a trailer at once, where there has to be one`() = runBlocking {
+        val episode = FirstOfSeason(isSaidAgain = true)
+        val video = server(isSlow = true)(source(RecapTestVideo.build(episode.lines)))
+        for ((name, isLikely) in listOf(RecapTestScript.NAME_WITH_TRAILERS to true, RecapTestScript.MEASURED_NAME to false, "The Show" to false)) {
+            val ends = ArrayList<Long>()
+
+            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(episode.request(video, name) { ends += it }) {}
+
+            assertEquals(name, listOf(episode.lastWordMs).filter { isLikely }, ends)
+        }
+    }
+
+    @Test
+    fun `a first episode that is read ahead opens with the first picture after its trailer`() = runBlocking {
+        val episode = FirstOfSeason(isSaidAgain = true)
+        val firstNewMs = (episode.lastWordMs + 6_300) * 24 / 1_001 * 1_001 / 24
+        val pictures = List(24 * 170) { index ->
+            val timeMs = index * 1_001L / 24
+            val bytes = when {
+                index % 48 == 0 -> 9_000
+                timeMs < episode.lastWordMs + 1_000 -> 2_000 + index % 7 * 100
+                timeMs < firstNewMs -> 300 + index % 5 * 10
+                timeMs == firstNewMs -> 8_000
+                else -> 2_000 + index % 7 * 100
+            }
+            RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
+        }
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
+        val name = RecapTestScript.NAME_WITH_TRAILERS
+
+        engine.run(episode.request(source(RecapTestVideo.build(episode.lines, pictures = pictures)), isPlaying = false)) {}
+
+        assertTrue(engine.isReady("tt0000001", 3, 1, name))
+        val known = engine.known("tt0000001", 3, 1, name)!!
+        val start = PartPlanner(seenBefore = known.seenBefore).plan(known.segments, { null }, VideoPictureLog(), positionMs = 0L).first()
+        assertEquals(Triple(RecapSegmentKind.TRAILER, 0L, firstNewMs), Triple(start.kind, start.startMs, start.endMs))
     }
 
     @Test
@@ -455,24 +543,17 @@ class RecapSubtitleSourcesTest {
         }.cues
         val store = RecapSubtitleStore(folder.newFolder("store"))
         store.save("tt0000001", 1, 4, before.text())
-        val bytes = RecapTestVideo.build(lines)
-        val reads = java.util.concurrent.atomic.AtomicInteger()
-        val video = ByteRangeSource { start, length ->
-            // The first reads are those of the index.
-            if (reads.incrementAndGet() > 3) delay(150)
-            if (start >= bytes.size) null else bytes.copyOfRange(start.toInt(), minOf(bytes.size.toLong(), start + length).toInt())
-        }
+        val video = SlowUntilKnown(source(RecapTestVideo.build(lines)))
         val engine = RecapSkipEngine(store) { _, _, _ -> null }
         val updates = ArrayList<RecapSkipEngine.Update>()
-        var readsUntilKnown = 0
 
         engine.run(RecapSkipEngine.Request("tt0000001", 1, 5, video)) {
-            if (updates.isEmpty()) readsUntilKnown = reads.get()
+            video.isKnown()
             updates.add(it)
         }
 
         val firstLines = lines.count { it.startMs < 4 * 60_000L }
-        assertTrue("$readsUntilKnown reads for $firstLines lines", readsUntilKnown * 2 < firstLines)
+        assertTrue("${video.answersUntilKnown} answers for $firstLines lines", video.answersUntilKnown * 2 < firstLines)
         assertEquals(RecapSegmentKind.RECAP, updates.first().segments.single().kind)
         assertEquals(1, updates.first().earlierEpisodes)
         assertTrue(updates.last().complete)
@@ -1535,6 +1616,31 @@ class RecapSubtitleSourcesTest {
         }
     }
 
+    /**
+     * A server that takes its time to answer until it is told that enough is known, and counts how many answers that took.
+     * Those take long enough for a slow computer to be done with the ones before. What it is asked for right then does not count.
+     */
+    private class SlowUntilKnown(private val video: ByteRangeSource) : ByteRangeSource {
+        private val questions = java.util.concurrent.atomic.AtomicInteger()
+        private val answers = java.util.concurrent.atomic.AtomicInteger()
+        @Volatile private var isKnown = false
+
+        var answersUntilKnown = 0
+            private set
+
+        fun isKnown() {
+            if (!isKnown) answersUntilKnown = answers.get()
+            isKnown = true
+        }
+
+        override suspend fun read(start: Long, length: Int): ByteArray? {
+            // The first ones are about the index.
+            if (questions.incrementAndGet() > 3 && !isKnown) delay(500)
+            answers.incrementAndGet()
+            return video.read(start, length)
+        }
+    }
+
     /** A server that takes its time to answer. It has done so for all that it was asked for by the time that nobody asks for more. */
     private class SlowServer(private val video: ByteRangeSource) : ByteRangeSource {
         private val waiting = ArrayList<CompletableDeferred<Unit>>()
@@ -1576,7 +1682,7 @@ class RecapSubtitleSourcesTest {
         }
 
         val request = episode.request(
-            isPlaying = true, isExpected = true, showName = MEASURED_NAME,
+            isPlaying = true, isExpected = true, showName = RecapTestScript.MEASURED_NAME,
             server = { video -> SlowServer(video).also { server = it } },
             onLikelyEnd = { ends += it; isKnown("the likeliest end") },
         )
@@ -1835,10 +1941,5 @@ class RecapSubtitleSourcesTest {
         ) { updates.add(it) }
 
         assertEquals(late.first().startMs, updates.last().text.lines.first().startMs)
-    }
-
-    private companion object {
-        /** Made up, but it counts as the name of a show that [OpeningHabits.MEASURED] is for. */
-        const val MEASURED_NAME = "Known Ikocsm"
     }
 }

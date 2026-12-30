@@ -420,17 +420,17 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
     /** The parts [found], those that the viewer has made sure of as certain ones. */
     fun confirmed(): List<RecapSegment> = word.confirm(found, all = trust >= TRUSTED)
 
-    /** Where the recap ends, as well as that is known by now. */
-    val endOfRecapMs: Long? get() = planned.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.endMs
+    /** Where the recap ends, or the trailer that is there instead, as well as that is known by now. */
+    val endOfRecapMs: Long? get() = planned.firstOrNull { it.kind.isOpening }?.endMs
 
     /** The recap to skip, when the episode is at a place in it or right behind it. */
     fun recapAt(positionMs: Long): PlannedPart? =
-        planned.firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs in it.startMs..it.endMs + WORTH_SKIPPING_MS }
+        planned.firstOrNull { it.kind.isOpening && positionMs in it.startMs..it.endMs + WORTH_SKIPPING_MS }
 
     /** Leaves out what the viewer wants to see, and what the words alone have, when those were wrong before. */
     fun toSkip(parts: List<PlannedPart>): List<PlannedPart> = parts.filter { part ->
         !word.isWanted(part) && insistedOn?.overlaps(part) != true &&
-            (part.kind == RecapSegmentKind.RECAP || part.isSeen || trust > -TRUSTED)
+            (part.kind.isOpening || part.isSeen || trust > -TRUSTED)
     }
 
     private companion object {
@@ -504,7 +504,7 @@ private suspend fun PlayerRuntimeController.planParts(
         keptCard = card
         parts.isPlannedWithoutCard = isCardAwaited
         // The card can still tell of a recap that the words do not show.
-        if (!isCardAwaited || parts.planned.any { it.kind == RecapSegmentKind.RECAP }) parts.isOpeningKnown = true
+        if (!isCardAwaited || parts.planned.any { it.kind.isOpening }) parts.isOpeningKnown = true
         seamlessCuts.expected = parts.planned.map { SeamlessCut(it.startMs * 1_000L, it.endMs * 1_000L) }
         val cuts = if (canLeavePartsOut) parts.planned.mapNotNull { it.toCut() } else emptyList()
         if (cuts != seamlessCuts.planned) seamlessCuts.planned = cuts
@@ -595,7 +595,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     // A button that skips something else has led there.
     if (skipIntervals.any { !it.isFoundFromSubtitles && abs(it.endTime * 1000 - move.toMs) < BUTTON_SLACK_MS }) return
     val before = parts.word
-    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP }, parts.stoppedAtMs)
+    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind.isOpening }, parts.stoppedAtMs)
     SkipDiary.note(
         "the viewer went from ${move.fromMs} to ${move.toMs} ms" +
             (move.skipped?.let { ", right after the ${it.kind} that ends at ${it.endMs} ms" } ?: "") +
@@ -606,7 +606,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     parts.word = word
     val trust = when {
         word.passed != before.passed -> 1
-        word.wanted != before.wanted && move.skipped?.isSeen == false && move.skipped.kind == RecapSegmentKind.PREVIEW -> -1
+        word.wanted != before.wanted && move.skipped?.isSeen == false && !move.skipped.kind.isOpening -> -1
         else -> 0
     }
     if (trust != 0) {
@@ -701,7 +701,7 @@ private fun PlayerRuntimeController.recapJustBefore(positionMs: Long, parts: Rec
 }
 
 private fun List<PlannedPart>.recapJustBefore(positionMs: Long): PlannedPart? =
-    firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
+    firstOrNull { it.kind.isOpening && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
 
 /** The same for the episode on screen when it is opened again, see [positionPastKnownPart], if the viewer leaves it at [positionMs]. */
 internal fun PlayerRuntimeController.playedOnReturnTo(positionMs: Long): List<LongRange> {
@@ -1171,7 +1171,8 @@ private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
     endTime = endMs / 1000.0,
     type = when (kind) {
         RecapSegmentKind.RECAP -> "recap"
-        RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
+        // It shows what is to come as well.
+        RecapSegmentKind.TRAILER, RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
     },
     provider = RECAP_SKIP_PROVIDER,
 )

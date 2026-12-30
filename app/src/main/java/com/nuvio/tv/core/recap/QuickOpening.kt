@@ -5,15 +5,17 @@ import com.nuvio.tv.core.recap.RecapEpisodeText.LineKind
 import kotlin.math.abs
 
 /**
- * Tells where the recap ends while the lines of the episode are still being read, as soon as that is clear.
+ * Tells where the recap ends, or the trailer that is there instead, while the lines of the episode are still being read, as
+ * soon as that is clear.
  *
  * A slow server takes a second and more for every line, and all the while the viewer looks at the recap.
  * But the index of the video tells when each line is shown, and so where the pauses are. What has to be
  * read is the announcement, the lines around the likeliest pauses, and, where two of them are about as
  * likely, a few lines in between. So this says which lines to read first.
  *
- * Tried out on 129 episodes: compared with two earlier episodes, it gives the same answer as all of the
- * lines, after 18 of them on average instead of 75.
+ * Tried out on 268 episodes: compared with two earlier episodes, it gives the same answer as all of the
+ * lines in all but two of them, after 21 lines on average where a recap is announced and 64 where nothing
+ * announces one. The trailers of 15 of 17 first episodes were known after 5 to 17 lines.
  */
 internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : MatroskaSubtitleTextReader.Order {
     private val vocabulary = RecapVocabulary()
@@ -103,11 +105,12 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         val announced = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints)
         val mayBeAnnounced = announced != null || firstLines.any { !isRead[it] }
         isAnnounced = if (announced != null) true else if (mayBeAnnounced) null else false
-        val hints = if (mayBeAnnounced) hints else hints.unannounced
-        val repeatedUntil = if (mayBeAnnounced) null else OpeningFinder.repeatedUntil(lines, spoken, scores, hints)
+        val trailer = this.hints.trailer.takeIf { announced == null && this.hints.isTrailerExpected }
+        val hints = trailer ?: if (mayBeAnnounced) hints else hints.unannounced
+        val repeatedUntil = if (mayBeAnnounced || trailer != null) null else OpeningFinder.repeatedUntil(lines, spoken, scores, hints)
         val first = announced ?: when {
             // Until the announcement has been read, it is taken to be there.
-            mayBeAnnounced -> 0.also { telling.addAll(firstLines) }
+            mayBeAnnounced || trailer != null -> 0.also { telling.addAll(firstLines) }
             // Some recaps are not announced, but their first lines have been said before.
             earlier.isEmpty() -> return
             else -> OpeningFinder.firstRepeated(lines, spoken, scores, foundAgain) ?: repeatedUntil?.let { 0 } ?: run {
@@ -116,33 +119,40 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
             }
         }
         if (first !in spoken.indices) return
-        val ends = OpeningEnds(lines, spoken, first, scores, foundAgain, hints, mayBeAnnounced, repeatedUntil) { isRead[it] }
+        // What earlier episodes have in them says nothing about a trailer.
+        val isCompared = earlier.isNotEmpty() && trailer == null
+        if (trailer != null) scores.fill(Float.NaN)
+        val ends = OpeningEnds(lines, spoken, first, scores, hints, mayBeAnnounced || trailer != null, repeatedUntil, { isRead[it] }) { hits, sampled ->
+            foundAgain.evidence(hits, sampled, hints.habits)
+        }
         val likeliest = ends.likeliest ?: return
         val best = ends.best ?: likeliest
         // One of them settles it, whatever else there is to say for another end.
         telling.addAll(maybeCredits.map { it.first }.filter { it <= spoken[best.at] })
         // When it goes by the pauses alone, more lines change little.
         fun isRival(end: OpeningEnds.End) =
-            end.mostTotal > likeliest.total - if (end.at < best.at && earlier.isNotEmpty()) CLEARLY_BEFORE else CLEARLY
+            end.mostTotal > likeliest.total - if (end.at < best.at && isCompared) CLEARLY_BEFORE else CLEARLY
         val rivals = ends.all.filter { it !== best && isRival(it) }.sortedByDescending { it.mostTotal }
-        for (end in listOf(best) + rivals) telling.addAll(around(end, spoken))
-        if (earlier.isNotEmpty() && rivals.isNotEmpty()) {
+        for (end in listOf(best) + rivals) telling.addAll(around(end, spoken, withNeighbours = isCompared))
+        if (isCompared && rivals.isNotEmpty()) {
             for (rival in rivals) telling.addAll(between(minOf(rival.at, best.at) + 1, maxOf(rival.at, best.at), spoken))
             // What a line in between says goes by how many of the first ones are found.
             telling.addAll(spread(first, ends.sampleUntil, LINES_AT_FIRST, spoken))
         }
         wanted = telling.filter { !isRead[it] }
         // The other lines would change nothing any more.
-        if (wanted.isEmpty() && best === ends.best) found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged)
+        if (wanted.isNotEmpty() || best !== ends.best) return
+        val kind = if (trailer != null) RecapSegmentKind.TRAILER else RecapSegmentKind.RECAP
+        found = OpeningFinder.Found(spoken[first], spoken[best.at], best.matched, best.judged, kind)
     }
 
     /** The last words before the pause, the first ones after it, and what is in between. */
-    private fun around(end: OpeningEnds.End, spoken: List<Int>): List<Int> {
+    private fun around(end: OpeningEnds.End, spoken: List<Int>, withNeighbours: Boolean): List<Int> {
         val last = spoken[end.at]
         val next = spoken.getOrNull(end.at + 1) ?: last
         if (end.isSure) return (last..next).toList()
         val maybeSounds = if (end.mostTotal > end.total) 2 else 0
-        val neighbours = if (earlier.isEmpty()) emptyList() else listOf(last - 1, next + 1)
+        val neighbours = if (withNeighbours) listOf(last - 1, next + 1) else emptyList()
         return ((last..next + maybeSounds) + neighbours).filter { it in lines.indices }
     }
 
@@ -181,7 +191,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
 
         /**
          * The caption credit mostly is of two lines that follow on each other and take three seconds each, while nobody
-         * talks. Of 67 of them 54 look like that by their times, and only 21 other pairs of lines in 268 openings.
+         * talks. Of 67 of them 54 look like that by their times, and only 21 other pairs of lines in 337 openings.
          */
         const val CREDIT_MS = 6_000L
         const val CREDIT_SLACK_MS = 200L

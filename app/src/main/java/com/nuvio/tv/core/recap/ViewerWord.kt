@@ -23,7 +23,7 @@ internal data class ViewerWord(
         if (move.toMs < move.fromMs) {
             if (part == null || (move.toMs < part.startMs && !move.isInsisted)) return null
             val leftMs = part.endMs - move.toMs
-            val isInsideRecap = part.kind == RecapSegmentKind.RECAP && move.toMs - part.startMs > BEGINNING_MS
+            val isInsideRecap = part.kind.isOpening && move.toMs - part.startMs > BEGINNING_MS
             return when {
                 isInsideRecap && leftMs >= SHORTEST_STEP_MS -> copy(wentOn = WentOn(move.toMs, wentBack = true))
                 !isInsideRecap && leftMs >= ENOUGH_TO_SEE_MS -> copy(wanted = wanted + listOf(part.startMs..part.endMs))
@@ -36,7 +36,7 @@ internal data class ViewerWord(
         if (move.fromMs < RECAP_IS_OVER_MS && move.toMs <= RECAP_IS_OVER_MS + LONGEST_OVERSHOOT_MS) {
             // Whoever has just told that its end is not right, and goes on from there soon, tells more about that.
             val isCorrection = wentOn != null && move.fromMs - wentOn.atMs in 0..SOON_MS
-            val isAboutRecap = part?.kind == RecapSegmentKind.RECAP || !hasRecap || isCorrection
+            val isAboutRecap = part?.kind?.isOpening == true || !hasRecap || isCorrection
             return if (isAboutRecap) copy(wentOn = WentOn(move.toMs, wentBack = false)) else null
         }
         val past = move.fromMs..move.toMs

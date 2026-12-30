@@ -19,9 +19,8 @@ internal class OpeningEnds(
     private val spoken: List<Int>,
     /** Which of those the recap starts with. */
     private val first: Int,
-    /** How well each of those is found in an earlier episode; NaN when it tells nothing. */
+    /** How well each of those is found where the lines of a recap come from; NaN when it tells nothing. */
     private val score: FloatArray,
-    private val foundAgain: FoundAgain,
     private val hints: OpeningHints,
     /** False when only its words tell that there is a recap. */
     private val isAnnounced: Boolean,
@@ -29,6 +28,8 @@ internal class OpeningEnds(
     repeatedUntil: Int? = null,
     /** False for a line of which nothing but the time is known yet. */
     private val isRead: (line: Int) -> Boolean = { true },
+    /** What a line that is found says, and one that is not, when so many of the sampled ones are. */
+    private val evidence: (hits: Int, sampled: Int) -> FoundAgain.Evidence,
 ) {
     /** The recap ends with number [at] of the lines in which somebody talks. */
     class End(
@@ -106,7 +107,7 @@ internal class OpeningEnds(
             sampled++
             if (score[k] >= OpeningFinder.HIT) sampledHits++
         }
-        val evidence = foundAgain.evidence(sampledHits, sampled, habits)
+        val evidence = evidence(sampledHits, sampled)
         hidden.add(startMs to if (isAnnounced || hints.isTold) NONE_THOUGH_ANNOUNCED else NONE_UNLESS_SURE)
 
         val out = ArrayList<End>()

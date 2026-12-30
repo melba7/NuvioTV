@@ -593,6 +593,85 @@ class RecapDetectorTest {
         assertTrue(detect(episode).isEmpty())
     }
 
+    /** Opens with [before] new lines and [trailer] others, every [each]th of which is said again in one of the scenes to come. */
+    private class WithTrailer(seed: Long, trailer: Int = 64, each: Int = 5, before: Int = 0, firstLine: String? = null) {
+        private val script = RecapTestScript(seed)
+        private val scenes = script.sentences(400)
+        private val scene = script.sentences(before)
+        val episode = RecapTestEpisode()
+        val last: RecapCue
+
+        init {
+            firstLine?.let(episode::say)
+            episode.sayAll(scene)
+            last = episode.montage(List(trailer) { if (it % each == each - 1) scenes[40 + it * 5] else script.sentence() }).last()
+            episode.silence(16_000)
+            episode.sayAll(scenes)
+        }
+    }
+
+    @Test
+    fun `an episode that opens with a trailer is told by what is said in it again later on`() {
+        val hints = OpeningHints(habits = OpeningHabits.MEASURED)
+        val opening = WithTrailer(seed = 61)
+        val found = detect(opening.episode, hints = hints).single()
+
+        assertEquals(RecapSegmentKind.TRAILER, found.kind)
+        assertEquals(0L, found.startMs)
+        assertEquals(opening.last.endMs, found.talk!!.lastWordMs)
+        // One line in twenty is what any scene has of them.
+        assertEquals(emptyList<RecapSegment>(), detect(WithTrailer(seed = 61, each = 20).episode, hints = hints))
+        // Nobody has measured the trailers of other shows.
+        val elsewhere = detect(opening.episode, hints = OpeningHints(habits = OpeningHabits.OTHERS))
+        assertEquals(emptyList<RecapSegment>(), elsewhere.filter { it.kind.isOpening })
+    }
+
+    @Test
+    fun `a scene in front of the first preview is not taken for its beginning`() {
+        val opening = WithTrailer(seed = 62, trailer = 30, each = 1, before = 14)
+
+        val found = detect(opening.episode, hints = OpeningHints(habits = OpeningHabits.MEASURED))
+
+        assertEquals(emptyList<RecapSegment>(), found.filter { it.kind.isOpening })
+        // The pictures can still confirm the preview.
+        assertEquals(listOf(false), found.map { it.isCertain })
+    }
+
+    @Test
+    fun `the first episode of a season opens with a trailer in some shows, unless its words tell that there is none`() {
+        fun openingOf(opening: WithTrailer, name: String?, isFirst: Boolean, isComplete: Boolean): RecapSegment? {
+            val hints = OpeningHints(name, habits = OpeningHabits.MEASURED, isFirstOfSeason = isFirst)
+            return RecapDetector.Search(opening.episode.text(), emptyList(), hints = hints, isComplete = isComplete).opening
+        }
+        // Where there always is one, it takes fewer lines that are said again to be sure of it.
+        val some = WithTrailer(seed = 63, each = 9)
+        val none = WithTrailer(seed = 63, each = 100)
+        for (opening in listOf(some, none)) {
+            val sofar = openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = true, isComplete = false)
+            assertEquals(RecapSegmentKind.TRAILER, sofar?.kind)
+            assertEquals(opening.last.endMs, sofar?.talk?.lastWordMs)
+            val inTheEnd = openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = true, isComplete = true)
+            assertEquals(opening.last.endMs.takeIf { opening === some }, inTheEnd?.talk?.lastWordMs)
+            for (isComplete in listOf(true, false)) {
+                assertNull(openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = false, isComplete))
+                assertNull(openingOf(opening, RecapTestScript.MEASURED_NAME, isFirst = true, isComplete))
+                assertNull(openingOf(opening, null, isFirst = true, isComplete))
+            }
+        }
+    }
+
+    @Test
+    fun `the first episode of a season has a recap only where that is said`() {
+        for ((firstLine, kind) in listOf("Previously on the show" to RecapSegmentKind.RECAP, RecapTestScript.NAME_WITH_TRAILERS to RecapSegmentKind.TRAILER)) {
+            val opening = WithTrailer(seed = 64, trailer = 50, firstLine = firstLine)
+            val hints = OpeningHints(RecapTestScript.NAME_WITH_TRAILERS, habits = OpeningHabits.MEASURED, isFirstOfSeason = true)
+
+            val found = detect(opening.episode, hints = hints).single()
+
+            assertEquals(kind to opening.last.endMs, found.kind to found.talk!!.lastWordMs)
+        }
+    }
+
     @Test
     fun `sound descriptions and speaker labels do not count as words`() {
         assertTrue(RecapText.words("[dramatic music]").isEmpty())

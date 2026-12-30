@@ -187,6 +187,35 @@ class QuickOpeningTest {
     }
 
     @Test
+    fun `a trailer that has to be there is clear after a few lines, and a recap that is announced instead as well`() {
+        val script = RecapTestScript(61)
+        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
+        val hints = OpeningHints(RecapTestScript.NAME_WITH_TRAILERS, isFirstOfSeason = true)
+        for ((isAnnounced, usualLines) in listOf(false to 64, true to 48)) {
+            val current = RecapTestEpisode()
+            if (isAnnounced) current.say("Previously on the show")
+            val last = current.montage(script.sentences(usualLines)).last()
+            current.silence(4_000)
+            current.say("[title music]", pauseAfterMs = 12_000)
+            current.sayAll(script.sentences(16))
+            current.silence(9_000)
+            current.sayAll(script.sentences(40))
+            val quick = QuickOpening(hints).apply {
+                // It says nothing about a trailer that none of its lines is in it.
+                if (!isAnnounced) compareWith(EarlierEpisode(earlier.text(), EarlierEpisode.OF_EARLIER_SEASON))
+                begin(current.cues)
+            }
+
+            val reads = quick.readUntilClear(current.cues)
+
+            assertTrue("$reads of ${current.cues.size} lines read", reads <= 10)
+            assertEquals(if (isAnnounced) RecapSegmentKind.RECAP else RecapSegmentKind.TRAILER, quick.opening!!.kind)
+            assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
+            assertEquals(isAnnounced, quick.isAnnounced)
+        }
+    }
+
+    @Test
     fun `without earlier episodes the pauses alone have to tell`() = withAllHabits { hints ->
         val script = RecapTestScript(55)
         val sentences = script.sentences(90)

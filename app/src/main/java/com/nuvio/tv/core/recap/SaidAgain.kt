@@ -86,7 +86,7 @@ internal class SaidAgain(
         }
 
         /** A preview is never closer than this to the scenes it shows. */
-        private const val MIN_DISTANCE_MS = 45_000L
+        const val MIN_DISTANCE_MS = 45_000L
         private const val FOLLOWED_SCORE = 0.5f
         private const val FOUND_SCORE = 0.7f
         private const val SAME_CLIP_PAUSE_MS = 1_000L
