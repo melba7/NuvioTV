@@ -17,6 +17,11 @@ supported by the Nuvio team.
   wait for the whole piece of the file around it.
 - Shortly before an episode ends, the next one is prepared: its link is asked for, and the index of
   the file and the place behind its recap are loaded. It then begins there at once.
+- The start of the next episode is also kept on the device, and so is the place at which an episode
+  is left (four of them at most, in the app's cache). They play from there while their link is still
+  being asked, also after the app was closed.
+- An episode that was not prepared is opened with fewer requests one after the other when the server
+  takes long to answer each of them.
 - While the app is off the screen, it gives the memory of the video that was loaded ahead back.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
