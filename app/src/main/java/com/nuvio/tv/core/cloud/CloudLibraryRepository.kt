@@ -73,7 +73,7 @@ class CloudLibraryRepository @Inject constructor(
     ): CloudLibraryPlaybackResult {
         if (!file.playable) return CloudLibraryPlaybackResult.NotPlayable
         val settings = dataStore.settings.first()
-        if (!settings.cloudLibraryEnabled) {
+        if (!settings.cloudLibraryEnabled && !item.isFoundByWords) {
             return CloudLibraryPlaybackResult.Failed(
                 context.getString(R.string.cloud_library_error_disabled)
             )

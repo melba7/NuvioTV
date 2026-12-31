@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -146,7 +147,8 @@ fun SearchScreen(
     viewModel: SearchViewModel = hiltViewModel(),
     onNavigateToDetail: (String, String, String) -> Unit,
     onNavigateToSeeAll: (catalogId: String, addonId: String, type: String) -> Unit = { _, _, _ -> },
-    onOpenDiscover: () -> Unit = {}
+    onOpenDiscover: () -> Unit = {},
+    onOpenLinkSearch: (query: String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val watchedMovieIds by viewModel.watchedMovieIds.collectAsState()
@@ -684,6 +686,7 @@ fun SearchScreen(
                         pendingDiscoverRestoreOnResume = true
                         onOpenDiscover()
                     },
+                    onOpenLinkSearch = { onOpenLinkSearch(uiState.query.trim()) },
                     discoverFocusRequester = discoverButtonFocusRequester,
                     showDiscoverButton = uiState.discoverLocation == DiscoverLocation.IN_SEARCH,
                     keyboardController = keyboardController,
@@ -1209,6 +1212,7 @@ private fun SearchInputField(
     onVoiceSearch: () -> Unit,
     onMoveToResults: () -> Unit,
     onOpenDiscover: () -> Unit,
+    onOpenLinkSearch: () -> Unit,
     discoverFocusRequester: FocusRequester? = null,
     showDiscoverButton: Boolean,
     keyboardController: androidx.compose.ui.platform.SoftwareKeyboardController?,
@@ -1253,6 +1257,9 @@ private fun SearchInputField(
 
             Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
         }
+
+        LinkSearchButton(onClick = onOpenLinkSearch)
+        Spacer(modifier = Modifier.width(NuvioTheme.spacing.md))
 
         if (showVoiceSearch) {
             val themeAccent = NuvioTheme.colors.Secondary
@@ -1491,5 +1498,30 @@ private fun SearchInputField(
                 )
             }
         }
+    }
+}
+
+/** Takes the words that are typed so far to the search for links. */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun LinkSearchButton(onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.height(NuvioTheme.spacing.huge),
+        colors = ButtonDefaults.colors(
+            containerColor = NuvioTheme.colors.BackgroundCard,
+            contentColor = NuvioTheme.colors.TextPrimary,
+            focusedContainerColor = NuvioTheme.colors.FocusBackground,
+            focusedContentColor = NuvioTheme.colors.Primary
+        ),
+        shape = ButtonDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
+    ) {
+        Icon(
+            imageVector = Icons.Default.Link,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(NuvioTheme.spacing.sm))
+        Text(text = stringResource(R.string.link_search_open))
     }
 }

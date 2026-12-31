@@ -55,6 +55,8 @@ import com.nuvio.tv.ui.screens.player.playerBackOpensCurrentEpisodeStreams
 import com.nuvio.tv.ui.screens.party.PartyScreen
 import com.nuvio.tv.ui.screens.plugin.PluginScreen
 import com.nuvio.tv.ui.screens.search.DiscoverScreen
+import com.nuvio.tv.core.cloud.CloudLibraryPlaybackInfo
+import com.nuvio.tv.ui.screens.links.LinkSearchScreen
 import com.nuvio.tv.ui.screens.search.SearchScreen
 import com.nuvio.tv.ui.screens.settings.AboutScreen
 import com.nuvio.tv.ui.screens.settings.LayoutSettingsScreen
@@ -1325,8 +1327,16 @@ private fun PlaybackNavHost(
                         Screen.CatalogSeeAll.createRoute(catalogId, addonId, type, fromSearch = true)
                     )
                 },
-                onOpenDiscover = { navController.navigate(Screen.Discover.route) }
+                onOpenDiscover = { navController.navigate(Screen.Discover.route) },
+                onOpenLinkSearch = { query -> navController.navigate(Screen.LinkSearch.createRoute(query)) }
             )
+        }
+
+        composable(
+            route = Screen.LinkSearch.route,
+            arguments = listOf(navArgument("query") { type = NavType.StringType; defaultValue = "" })
+        ) {
+            LinkSearchScreen(onPlay = { info -> navController.navigate(cloudPlayerRoute(info)) })
         }
 
         rootComposable(Screen.Discover.route, withInset = discoverIsRoot) {
@@ -1370,27 +1380,7 @@ private fun PlaybackNavHost(
                 onNavigateToCatalogSeeAll = { catalogId, addonId, type ->
                     navController.navigate(Screen.CatalogSeeAll.createRoute(catalogId, addonId, type))
                 },
-                onCloudPlaybackResolved = { info ->
-                    val filename = info.filename ?: info.file.name
-                    navController.navigate(
-                        Screen.Player.createRoute(
-                            streamUrl = info.url,
-                            title = filename,
-                            streamName = filename,
-                            contentType = "cloud",
-                            contentName = info.item.name,
-                            videoId = "${info.item.stableKey}:${info.file.stableKey}",
-                            season = 1,
-                            episode = info.sequenceIndex + 1,
-                            episodeTitle = filename,
-                            filename = filename,
-                            videoSize = info.videoSizeBytes,
-                            addonName = info.item.providerName,
-                            streamDescription = info.item.name,
-                            cloudSessionToken = info.sessionToken
-                        )
-                    )
-                }
+                onCloudPlaybackResolved = { info -> navController.navigate(cloudPlayerRoute(info)) }
             )
         }
 
@@ -1666,4 +1656,25 @@ private fun PlaybackNavHost(
             )
         }
     }
+}
+
+/** The player for a file of the cloud library, or of a link that was found by its words. */
+private fun cloudPlayerRoute(info: CloudLibraryPlaybackInfo): String {
+    val filename = info.filename ?: info.file.name
+    return Screen.Player.createRoute(
+        streamUrl = info.url,
+        title = filename,
+        streamName = filename,
+        contentType = "cloud",
+        contentName = info.item.name,
+        videoId = "${info.item.stableKey}:${info.file.stableKey}",
+        season = 1,
+        episode = info.sequenceIndex + 1,
+        episodeTitle = filename,
+        filename = filename,
+        videoSize = info.videoSizeBytes,
+        addonName = info.item.providerName,
+        streamDescription = info.item.name,
+        cloudSessionToken = info.sessionToken
+    )
 }

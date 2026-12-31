@@ -3,6 +3,7 @@ package com.nuvio.tv.core.cloud
 import com.nuvio.tv.core.debrid.DebridProviders
 import com.nuvio.tv.data.remote.api.PremiumizeApi
 import com.nuvio.tv.data.remote.dto.PremiumizeCloudFileDto
+import com.nuvio.tv.data.remote.dto.PremiumizeDirectDownloadFileDto
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -32,6 +33,11 @@ class PremiumizeCloudLibraryProviderApi @Inject constructor(
         file: CloudLibraryFile
     ): CloudLibraryPlaybackResult {
         if (!file.playable) return CloudLibraryPlaybackResult.NotPlayable
+        if (item.isFoundByWords) {
+            val fresh = torrentItem(apiKey, infoHash = item.id, name = item.name)?.files?.firstOrNull { it.stableKey == file.stableKey }
+            val url = fresh?.playbackUrl ?: file.playbackUrl ?: return CloudLibraryPlaybackResult.Failed()
+            return CloudLibraryPlaybackResult.Success(url = url, filename = file.name, videoSizeBytes = file.sizeBytes)
+        }
         file.playbackUrl?.takeIf { it.isNotBlank() }?.let { url ->
             return CloudLibraryPlaybackResult.Success(
                 url = url,
@@ -59,7 +65,40 @@ class PremiumizeCloudLibraryProviderApi @Inject constructor(
             CloudLibraryPlaybackResult.Failed(error.message)
         }
     }
+
+    /** The videos of a torrent that Premiumize has, in their order. Null when it does not have it. */
+    suspend fun torrentItem(apiKey: String, infoHash: String, name: String): CloudLibraryItem? = try {
+        val body = api.directDownload("Bearer $apiKey", "magnet:?xt=urn:btih:$infoHash").takeIf { it.isSuccessful }?.body()
+        premiumizeTorrentItem(body?.content.orEmpty(), infoHash, name).takeIf { it.files.isNotEmpty() }
+    } catch (error: Exception) {
+        if (error is CancellationException) throw error
+        null
+    }
 }
+
+/** An item that is not in the cloud library: a torrent that was found by its words, whose id is its info hash. */
+val CloudLibraryItem.isFoundByWords: Boolean
+    get() = providerId == DebridProviders.PREMIUMIZE_ID && type == CloudLibraryItemType.Torrent
+
+internal fun premiumizeTorrentItem(files: List<PremiumizeDirectDownloadFileDto>, infoHash: String, name: String): CloudLibraryItem {
+    val videos = files.filter { !it.link.isNullOrBlank() && isPlayablePremiumizeCloudFile(it.displayName(), mimeType = null) }
+    // Samples only count when there is nothing else.
+    val whole = videos.filterNot { it.displayName().contains("sample", ignoreCase = true) && (it.size ?: 0) < MOST_SAMPLE_BYTES }.ifEmpty { videos }
+    return CloudLibraryItem(
+        providerId = DebridProviders.PREMIUMIZE_ID,
+        providerName = DebridProviders.Premiumize.displayName,
+        id = infoHash,
+        type = CloudLibraryItemType.Torrent,
+        name = name,
+        sizeBytes = whole.sumOf { it.size ?: 0 },
+        // "Episode 10" comes after "Episode 9".
+        files = whole.sortedBy { file -> file.path.orEmpty().lowercase().replace(NUMBER) { it.value.padStart(8, '0') } }
+            .map { CloudLibraryFile(id = it.path, name = it.displayName(), sizeBytes = it.size, playbackUrl = it.link) },
+    )
+}
+
+private const val MOST_SAMPLE_BYTES = 200L * 1024 * 1024
+private val NUMBER = Regex("\\d+")
 
 fun premiumizeCloudItemsFromFiles(
     files: List<PremiumizeCloudFileDto>,
