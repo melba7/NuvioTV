@@ -23,6 +23,8 @@ supported by the Nuvio team.
 - An episode that was not prepared is opened with fewer requests one after the other when the server
   takes long to answer each of them.
 - While the app is off the screen, it gives the memory of the video that was loaded ahead back.
+- Leaving a video, or going on to the next one, no longer closes the app when a download that is broken
+  off by that has just begun to read (`closeWhileInUse` in `ParallelRangeDataSource.kt`).
 - Skipping ahead or back shows a small picture of the place above the seek bar. The pictures are made while
   the video plays, one about every ten seconds, from its own key pictures: only while enough of it is loaded, on the
   processor and not in the TV's video chip, and not at all for a while after the video had to stop. They stay in the app's cache
