@@ -183,7 +183,7 @@ internal class ParallelRangeDataSource(
             @Volatile var lastDepthStepAtMs: Long = 0L
             @Volatile var depthStepIntervalMs: Long = RATE_LIMIT_DEPTH_STEP_BASE_MS
             val rateLimitEscalation = AtomicInteger(0)
-            val activeSources: MutableSet<DataSource> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+            val downloads: MutableSet<BreakableRequests.Download> = ConcurrentHashMap.newKeySet()
 
             val inFlight = ConcurrentHashMap<Long, InFlightChunk>()
             @Volatile var lastUsedAtMs: Long = SystemClock.uptimeMillis()
@@ -310,22 +310,10 @@ internal class ParallelRangeDataSource(
             }
         }
 
-        /**
-         * A connection that is closed by one thread at the very moment at which another one begins to read from it
-         * makes okio throw an AssertionError in either of them, and that would close the app.
-         */
-        private fun closeWhileInUse(source: DataSource) {
-            try {
-                source.close()
-            } catch (_: Exception) {
-            } catch (_: AssertionError) {
-            }
-        }
-
         private fun teardownSessionLocked(session: ChunkSession, poolCap: Int) {
             session.abandoned.set(true)
-            session.activeSources.forEach { closeWhileInUse(it) }
-            session.activeSources.clear()
+            // Each of them closes its source by itself, see BreakableRequests.
+            session.downloads.forEach { it.breakOff() }
             val indices = session.futures.keys.toList()
             for (index in indices) {
                 evictFuture(session, index, poolCap)
@@ -1340,7 +1328,8 @@ internal class ParallelRangeDataSource(
 
         val ds = upstreamFactory.createDataSource()
         transferListeners.forEach { ds.addTransferListener(it) }
-        activeSession.activeSources.add(ds)
+        val download = BreakableRequests.Download()
+        activeSession.downloads.add(download)
         try {
             val uri = addressOf(activeSession)
             val spec = DataSpec.Builder()
@@ -1351,18 +1340,23 @@ internal class ParallelRangeDataSource(
 
             if (future.isCancelled || activeSession.abandoned.get()) throw IOException("Cancelled")
             Log.d(TAG, "Starting chunk download: idx=$chunkIndex, range=$start-$end")
-            ds.open(spec)
+            download.asking { ds.open(spec) }
 
             val expectedBytes = if (sessionLength > 0L) end - start else -1L
             val chunk = readIntoChunk(activeSession, chunkIndex, ds, future, expectedBytes, allowStallRestart)
             Log.d(TAG, "Successfully downloaded chunk $chunkIndex, size=${chunk.size} bytes")
             return chunk
         } catch (e: AssertionError) {
-            // See closeWhileInUse.
+            // From okio, when a connection is closed at the very moment at which a read from it begins. Nobody would
+            // catch it on this thread, and the app would close.
             throw IOException("Closed while it was read", e)
         } finally {
-            activeSession.activeSources.remove(ds)
-            closeWhileInUse(ds)
+            activeSession.downloads.remove(download)
+            try {
+                ds.close()
+            } catch (_: Exception) {
+            } catch (_: AssertionError) {
+            }
         }
     }
 

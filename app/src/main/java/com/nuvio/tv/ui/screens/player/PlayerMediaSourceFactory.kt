@@ -294,7 +294,7 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
         helpWithSlowLink = help
         val networkProgressiveFactory: DataSource.Factory = if (useChunkSessionSource) {
             val sessionConnections = parallelConnectionCount
-            val okHttpFactory = OkHttpDataSource.Factory(patientOpener ?: playbackHttpClient).apply {
+            val okHttpFactory = OkHttpDataSource.Factory(BreakableRequests(patientOpener ?: playbackHttpClient)).apply {
                 setDefaultRequestProperties(sanitizedHeaders)
                 if (sanitizedHeaders.none { it.key.equals("User-Agent", ignoreCase = true) }) {
                     setUserAgent(DEFAULT_USER_AGENT)
