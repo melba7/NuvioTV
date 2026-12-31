@@ -1787,7 +1787,7 @@ fun PlayerRuntimeController.onEvent(
                 }
                 seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
                 updatePlaybackTimeline(currentPosition = target)
-                showSeekPicture(target)
+                showSeekPicture(target, isThereSoon = wasHeld)
                 pendingPreviewSeekPosition = null
                 scheduleProgressSyncAfterSeek()
                 publishPartyPlayback(positionMs = target)

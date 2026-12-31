@@ -13,8 +13,8 @@ internal object NativePictures {
         }
     }
 
-    /** 0 when there is no such decoder here. */
-    external fun open(decoder: String, setUp: ByteArray?, width: Int, height: Int): Long
+    /** 0 when there is no such decoder here. Its [threads] work together on one picture, if it is stored in a way that lets them. */
+    external fun open(decoder: String, setUp: ByteArray?, width: Int, height: Int, threads: Int): Long
 
     /**
      * The key picture in the first [length] bytes of [stored], made to fit into [mostWide] times [mostHigh] points: its

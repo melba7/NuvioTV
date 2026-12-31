@@ -142,6 +142,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     playbackFirst = PlaybackFirst { hasVideoInStore() },
                     isAwaited = parts.canHaveRecap,
                     onKeyPictures = { parts.keyPictures = it },
+                    onIndex = { indexOfVideo = url to it },
                     onReadingBeginning = { parts.isBeginningRead = true },
                     onLikelyEnd = { parts.likelyEndMs = it },
                     onKnownForLength = { lengthMs, known -> parts.knownForLength = lengthMs to known },

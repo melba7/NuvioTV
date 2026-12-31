@@ -45,9 +45,11 @@ internal class MatroskaKeyPictures private constructor(
 
     companion object {
         /** Null when the video in this file cannot be read that way. */
-        suspend fun open(file: ByteRangeSource): MatroskaKeyPictures? {
-            val reader = MatroskaSubtitleTextReader(file)
-            if (!reader.open()) return null
+        suspend fun open(file: ByteRangeSource): MatroskaKeyPictures? =
+            MatroskaSubtitleTextReader(file).takeIf { it.open() }?.let { of(it) }
+
+        /** The same with a [reader] that has read the index already. */
+        suspend fun of(reader: MatroskaSubtitleTextReader): MatroskaKeyPictures? {
             val video = reader.videoFormat ?: return null
             val coding = PictureCoding(DECODERS[video.codecId] ?: return null, video.setUp)
             // How much the last one takes is not known.

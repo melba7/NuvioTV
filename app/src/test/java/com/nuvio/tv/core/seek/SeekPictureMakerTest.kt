@@ -26,6 +26,7 @@ class SeekPictureMakerTest {
     private var positionMs = 0L
     private var soughtMs: Long? = null
     private var hasRoom = true
+    private var isTimeFor: (PictureNeed) -> Boolean = { hasRoom }
 
     @Before
     fun open() {
@@ -61,19 +62,21 @@ class SeekPictureMakerTest {
 
     private class Shrinker : PictureShrinker {
         var rests = 0
-        val awaited = ArrayList<Boolean>()
-        override suspend fun shrink(coding: PictureCoding, stored: ByteArray, isAwaited: Boolean): ByteArray {
-            awaited += isAwaited
-            delay(80)
+        val needs = ArrayList<PictureNeed>()
+        var takesMs = 80L
+        override suspend fun shrink(coding: PictureCoding, stored: ByteArray, need: PictureNeed): ByteArray {
+            needs += need
+            delay(takesMs)
             return stored + 7
         }
+        override fun hurry() = Unit
         override suspend fun rest() {
             rests++
         }
     }
 
     private fun TestScope.maker(source: Source, shrinker: Shrinker) =
-        SeekPictureMaker(source, store, shrinker, { positionMs }, { soughtMs }, { hasRoom }, { currentTime })
+        SeekPictureMaker(source, store, shrinker, { positionMs }, { soughtMs?.let { listOf(it, it + 10_000, it - 10_000) }.orEmpty() }, { isTimeFor(it) }, { currentTime })
 
     @Test
     fun `all pictures are made while there is room, and then it rests`() = runTest {
@@ -106,18 +109,82 @@ class SeekPictureMakerTest {
     }
 
     @Test
-    fun `half of the time at least is a rest`() = runTest {
+    fun `half of the time at least is a rest when they take long`() = runTest {
+        // What is close by is there.
+        for (timeMs in 0L..60_000L step 10_000L) store.add(timeMs, byteArrayOf(1))
         val source = Source(canReadMany = false)
-        val job = launch { maker(source, Shrinker()).run() }
-        testScheduler.advanceTimeBy(3_600)
-        // Each takes 180 ms.
+        val job = launch { maker(source, Shrinker().apply { takesMs = 400 }).run() }
+        testScheduler.advanceTimeBy(10_000)
         assertTrue("${source.asked.size}", source.asked.size in 9..11)
         assertEquals(1, source.mostAtOnce)
         job.cancel()
     }
 
     @Test
+    fun `what the next presses lead to is there within a moment, without a rest`() = runTest {
+        positionMs = 300_000
+        isTimeFor = { it == PictureNeed.NEAR || currentTime > 2_000 }
+        val shrinker = Shrinker()
+        val job = launch { maker(Source(), shrinker).run() }
+        // Two are read at once, and made one after the other.
+        testScheduler.advanceTimeBy(270)
+        assertTrue(store.nearest(310_000, 0) != null && store.nearest(290_000, 0) != null)
+        testScheduler.advanceTimeBy(1_000)
+        for (timeMs in 240_000L..360_000L step 10_000L) assertTrue("$timeMs", store.nearest(timeMs, 10_000) != null)
+        assertEquals(12, store.size)
+        assertEquals(setOf(PictureNeed.NEAR), shrinker.needs.toSet())
+        job.cancel()
+    }
+
+    @Test
+    fun `the place that is looked at does not wait for more than the one that is being made`() = runTest {
+        // One at a time, as on the TV, and as slow as in 4K.
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val shrinker = object : PictureShrinker {
+            override suspend fun shrink(coding: PictureCoding, stored: ByteArray, need: PictureNeed): ByteArray {
+                lock.lock()
+                delay(500)
+                lock.unlock()
+                return stored
+            }
+            override fun hurry() = Unit
+            override suspend fun rest() = Unit
+        }
+        val maker = SeekPictureMaker(Source(), store, shrinker, { positionMs }, { listOfNotNull(soughtMs) }, { true }, { currentTime })
+        val job = launch { maker.run() }
+        testScheduler.advanceTimeBy(2_350)
+        soughtMs = 400_000
+        maker.hurry()
+        testScheduler.advanceTimeBy(1_010)
+        assertTrue("$currentTime", store.nearest(400_000, 0) != null)
+        testScheduler.advanceTimeBy(60_000)
+        assertEquals(60, store.size)
+        job.cancel()
+    }
+
+    @Test
+    fun `nobody rests or waits once the viewer looks for a place`() = runTest {
+        val source = Source(canReadMany = false)
+        val shrinker = Shrinker().apply { takesMs = 1_500 }
+        val maker = maker(source, shrinker)
+        val job = launch { maker.run() }
+        // It rests after one of those that are far away.
+        while (PictureNeed.SPARSE !in shrinker.needs) testScheduler.advanceTimeBy(100)
+        testScheduler.advanceTimeBy(1_600)
+        val asked = source.asked.size
+        soughtMs = 400_000
+        testScheduler.advanceTimeBy(50)
+        assertEquals(asked, source.asked.size)
+        maker.hurry()
+        testScheduler.advanceTimeBy(1)
+        assertEquals(400_000L, source.asked.last())
+        job.cancel()
+    }
+
+    @Test
     fun `what is being read makes way for a jump and is read later`() = runTest {
+        // What is close by is there. That would be read on.
+        for (timeMs in 0L..60_000L step 10_000L) store.add(timeMs, byteArrayOf(1))
         val source = Source().apply { readsMs = 1_000 }
         val maker = maker(source, Shrinker())
         val job = launch { maker.run() }
@@ -141,11 +208,11 @@ class SeekPictureMakerTest {
         val shrinker = Shrinker()
         val job = launch { maker(source, shrinker).run() }
         testScheduler.advanceTimeBy(1_000)
-        assertFalse(true in shrinker.awaited)
+        assertFalse(PictureNeed.SOUGHT in shrinker.needs)
         soughtMs = 400_000
         testScheduler.advanceTimeBy(1_000)
         assertTrue(store.nearest(400_000, 0) != null && store.nearest(410_000, 0) != null && store.nearest(390_000, 0) != null)
-        assertTrue(true in shrinker.awaited)
+        assertTrue(PictureNeed.SOUGHT in shrinker.needs)
         job.cancel()
     }
 

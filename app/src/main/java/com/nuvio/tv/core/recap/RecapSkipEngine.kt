@@ -72,6 +72,8 @@ class RecapSkipEngine(
         val options: RecapDetector.Options = RecapDetector.Options(),
         /** Given the video's key pictures once the file's index has been read. */
         val onKeyPictures: (List<MatroskaSubtitleTextReader.KeyPicture>) -> Unit = {},
+        /** Told once the index of the [video] is read, with null when it has none that can be. */
+        val onIndex: (MatroskaSubtitleTextReader?) -> Unit = {},
         /** Told when the words of the beginning are being read, so that a recap there is about to be known. */
         val onReadingBeginning: () -> Unit = {},
         /** Told where the recap most likely ends, while nothing is known yet but when somebody talks. Only where the [video] is slow to answer. */
@@ -535,6 +537,7 @@ class RecapSkipEngine(
             launch(Dispatchers.Default) { known.forEach(reading::compareWith) }
         }
         val matroska = opened.await()
+        request.onIndex(reader?.takeIf { matroska })
         if (matroska && reader != null) {
             request.note("index read after ${sinceStartMs()} ms, ${reader.keyPictures.size} key pictures")
             request.onKeyPictures(reader.keyPictures)

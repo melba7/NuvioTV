@@ -26,9 +26,10 @@ supported by the Nuvio team.
 - Leaving a video, or going on to the next one, no longer closes the app when a download that is broken
   off by that has just begun to read (`closeWhileInUse` in `ParallelRangeDataSource.kt`).
 - Skipping ahead or back shows a small picture of the place above the seek bar. The pictures are made while
-  the video plays, one about every ten seconds, from its own key pictures: only while enough of it is loaded, on the
-  processor and not in the TV's video chip, and not at all for a while after the video had to stop. They stay in the app's cache
-  (400 MB at most), so they are there at once the next time. The switch is in Settings > Playback, "Pictures While
+  the video plays, one about every ten seconds, from its own key pictures, on the processor and not in the TV's video chip. Those
+  within a minute of the place that is watched are made as soon as the video appears, and where the viewer looks for a place, that
+  one is made next. All others wait until enough of the video is loaded, and for a while after it had to stop. They stay in the app's
+  cache (400 MB at most), so they are there at once the next time. The switch is in Settings > Playback, "Pictures While
   Skipping Ahead". See `core/seek` and `native/seekpictures`.
 - A left or right key that is held begins slowly and gets faster without steps, and lets go at the picture that was shown.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They

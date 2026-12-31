@@ -629,6 +629,9 @@ class PlayerRuntimeController(
     internal val seekPictureView = SeekPictureView()
     /** The one that is about to be shown. */
     internal var seekPictureJob: Job? = null
+    /** What the search for recaps has read of the video behind this link, or null when its index cannot be read that way. */
+    @Volatile
+    internal var indexOfVideo: Pair<String, com.nuvio.tv.core.recap.MatroskaSubtitleTextReader?>? = null
     /** From where a key that is held down goes on, while it is. */
     internal var heldSeekFromMs: Long? = null
     /** When the last automatic skip was asked for, until its first new picture is on screen. */

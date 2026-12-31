@@ -22,7 +22,9 @@ import com.nuvio.tv.core.seek.KeyPictureSource
 import com.nuvio.tv.core.seek.LoadedKeyPictures
 import com.nuvio.tv.core.seek.MatroskaKeyPictures
 import com.nuvio.tv.core.seek.NativePictures
+import com.nuvio.tv.core.seek.PictureNeed
 import com.nuvio.tv.core.seek.SeekPictureMaker
+import com.nuvio.tv.core.seek.SeekPictureOrder
 import com.nuvio.tv.core.seek.SeekPicturePreferences
 import com.nuvio.tv.core.seek.SeekPictureShelf
 import com.nuvio.tv.core.seek.SeekPictureStore
@@ -36,6 +38,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The little picture that stands above the seek bar while the viewer looks for a place. Only used on the main thread. */
 internal class SeekPictureView {
@@ -51,6 +54,25 @@ internal class SeekPictureView {
     /** When the one that is shown is from. */
     var pictureMs: Long? = null
     var job: Job? = null
+
+    /** When [soughtMs] was changed last, and how many milliseconds of the video go by in one while a key is held. */
+    var movedAtMs = 0L
+    var pace = 0f
+
+    fun moveTo(positionMs: Long, isHeld: Boolean) {
+        val nowMs = SystemClock.elapsedRealtime()
+        val tookMs = nowMs - movedAtMs
+        pace = if (isHeld && tookMs in 1..LONGEST_STEP_MS) (positionMs - soughtMs).toFloat() / tookMs else 0f
+        movedAtMs = nowMs
+        soughtMs = positionMs
+    }
+
+    /** What the viewer looks at, and what may come next. While a key is held, it is where that will be once a picture is made. */
+    fun placesMs(): List<Long> = when {
+        !isShown -> emptyList()
+        pace == 0f -> listOf(soughtMs, soughtMs + SeekPictureOrder.STEP_MS, soughtMs - SeekPictureOrder.STEP_MS)
+        else -> List(3) { (soughtMs + pace * (MAKING_MS + it * EVERY_MS)).toLong() }
+    }
 }
 
 /** The little pictures of the video at [url], and what is under way to get more of them. Only used on the main thread. */
@@ -68,14 +90,18 @@ internal class SeekPictures(val url: String) {
     var restsUntilMs = 0L
     var stops = 0
     var jumpedAtMs = 0L
+
+    /** False once it is clear that no more pictures of this video are to be had. */
+    var canCome = false
     var isShortOfMemory = false
+    var isOutOfMemory = false
     var droppedMeanwhile = 0
     var made = 0
 }
 
 /**
  * Begins to collect little pictures of the video that is opened, so that they are on the device before the viewer looks for
- * a place. That is done with what playback leaves over, see [hasRoomFor].
+ * a place. That is done with what playback leaves over, see [isTimeFor].
  */
 internal fun PlayerRuntimeController.startSeekPictures(url: String) {
     if (seekPictures?.url == url) return
@@ -87,6 +113,7 @@ internal fun PlayerRuntimeController.startSeekPictures(url: String) {
     val isReadable = isReadableInPieces(url)
     val pictures = SeekPictures(url)
     if (!isReadable) pictures.loaded = LoadedKeyPictures()
+    pictures.canCome = isReadable
     seekPictures = pictures
     SkipDiary.open(context)
     pictures.job = scope.launch {
@@ -94,6 +121,7 @@ internal fun PlayerRuntimeController.startSeekPictures(url: String) {
             coroutineScope {
                 launch { quietly { watchPlayback(pictures) } }
                 quietly { if (isReadable) readPictures(pictures, headers, name) else takeLoadedPictures(pictures) }
+                pictures.canCome = false
                 pictures.loaded?.isWanted = false
             }
         } finally {
@@ -139,15 +167,15 @@ private suspend fun PlayerRuntimeController.readPictures(pictures: SeekPictures,
     // What is there from another time can be shown at once.
     var mark = withContext(Dispatchers.IO) { name?.let(shelf::markOf) }
     if (mark != null) pictures.store = withContext(Dispatchers.IO) { shelf.open(mark!!) }
-    // The start of the video comes first, and what the skipping needs of it.
-    while (!hasRenderedFirstFrame) delay(LOOK_EVERY_MS)
-    delay(BEGINS_AFTER_MS)
+    // The video itself comes first. But then the viewer may skip at any moment.
+    while (!hasRenderedFirstFrame) delay(LOOK_SOON_MS)
+    val sinceMs = SystemClock.elapsedRealtime()
     if (!withContext(Dispatchers.IO) { NativePictures.isLoaded }) {
         SkipDiary.note("seek pictures: there is no decoder for them")
         return
     }
     for (attempt in 1..MOST_ATTEMPTS) {
-        while (!hasRoomFor(pictures)) delay(LOOK_EVERY_MS)
+        while (!isTimeFor(PictureNeed.NEAR, pictures)) delay(LOOK_SOON_MS)
         val source = openKeyPictures(pictures.url, headers)
         if (source == null) {
             SkipDiary.note("seek pictures: none can be read of this video")
@@ -166,22 +194,37 @@ private suspend fun PlayerRuntimeController.readPictures(pictures: SeekPictures,
         val store = pictures.store ?: return
         if (name != null) withContext(Dispatchers.IO) { shelf.rememberName(name, source.mark) }
         val step = source.timesMs.last() / source.timesMs.size
-        SkipDiary.note("seek pictures: ${store.size} there, ${source.timesMs.size} key pictures, $step ms apart, ${source.coding.decoder}")
+        SkipDiary.note(
+            "seek pictures: ${store.size} there, ${source.timesMs.size} key pictures, $step ms apart, ${source.coding.decoder}, " +
+                "known ${SystemClock.elapsedRealtime() - sinceMs} ms after the first picture"
+        )
         pictures.maker?.let { noteMade(pictures) }
         val maker = SeekPictureMaker(
             source = source,
             store = store,
             shrinker = pictures.shrinker,
             positionMs = { currentPlaybackPositionMs() ?: 0L },
-            soughtMs = { pendingPreviewSeekPosition },
-            hasRoom = { hasRoomFor(pictures) },
+            soughtMs = seekPictureView::placesMs,
+            isTimeFor = { isTimeFor(it, pictures) },
             nowMs = SystemClock::elapsedRealtime,
         )
         pictures.maker = maker
-        maker.run()
+        coroutineScope {
+            val first = launch { noteFirst(maker, sinceMs) }
+            maker.run()
+            first.cancel()
+        }
         SkipDiary.note("seek pictures: too many could not be read or made")
         pictures.shrinker.rest()
         delay(AGAIN_AFTER_MS)
+    }
+}
+
+/** Tells the diary how long the viewer would have had to wait for them. */
+private suspend fun noteFirst(maker: SeekPictureMaker, sinceMs: Long) {
+    for (count in intArrayOf(1, 12, 40)) {
+        while (maker.made < count) delay(LOOK_AGAIN_MS)
+        SkipDiary.note("seek pictures: $count made ${SystemClock.elapsedRealtime() - sinceMs} ms after the first picture, ${maker.madeInMs / maker.made} ms for each")
     }
 }
 
@@ -195,7 +238,14 @@ private suspend fun PlayerRuntimeController.openKeyPictures(url: String, headers
             withContext(Dispatchers.IO) { ParallelRangeDataSource.holdLoaded(uri)?.use { it.read(start, length) } }
                 ?: server.read(start, length)
     }
-    return withContext(Dispatchers.Default) { MatroskaKeyPictures.open(file) ?: ExtractorKeyPictures.open(file) }
+    // The search for recaps reads the same index, and most of the time it has done so before the video plays.
+    if (recapSkipJob?.isActive == true) withTimeoutOrNull(INDEX_PATIENCE_MS) {
+        while (indexOfVideo?.first != url) delay(LOOK_SOON_MS)
+    }
+    val known = indexOfVideo?.takeIf { it.first == url }?.second
+    return withContext(Dispatchers.Default) {
+        (if (known != null) MatroskaKeyPictures.of(known.readingFrom(file)) else MatroskaKeyPictures.open(file)) ?: ExtractorKeyPictures.open(file)
+    }
 }
 
 private suspend fun PlayerRuntimeController.takeLoadedPictures(pictures: SeekPictures) {
@@ -212,8 +262,8 @@ private suspend fun PlayerRuntimeController.takeLoadedPictures(pictures: SeekPic
     var failures = 0
     while (failures < MOST_FAILURES) {
         val taken = loaded.next()
-        while (!hasRoomFor(pictures)) delay(LOOK_EVERY_MS)
-        val jpeg = pictures.shrinker.shrink(taken.coding, taken.stored, isAwaited = false)
+        while (!isTimeFor(PictureNeed.GAP, pictures)) delay(LOOK_EVERY_MS)
+        val jpeg = pictures.shrinker.shrink(taken.coding, taken.stored, PictureNeed.GAP)
         if (jpeg == null) {
             failures++
         } else {
@@ -232,17 +282,25 @@ internal fun PlayerRuntimeController.withLoadedKeyPictures(factory: ExtractorsFa
 }
 
 /** True when playback has more than it needs right now, of the connection, the processor and the memory. */
-private fun PlayerRuntimeController.hasRoomFor(pictures: SeekPictures): Boolean {
+private fun PlayerRuntimeController.isTimeFor(need: PictureNeed, pictures: SeekPictures): Boolean {
     if (!hasRenderedFirstFrame || isInBackground || isReleasingPlayer || isStartHeld || isAutomaticSkipUnderWay) return false
-    if (pictures.isShortOfMemory || SystemClock.elapsedRealtime() < pictures.restsUntilMs) return false
+    if (if (need.isUrgent) pictures.isOutOfMemory else pictures.isShortOfMemory) return false
+    // Where the viewer looks for a place, a missing picture is worse than one more that is made after the video had to rest.
+    if (need != PictureNeed.SOUGHT && SystemClock.elapsedRealtime() < pictures.restsUntilMs) return false
+    // Whether the episode opens with a recap is found out by looking at pictures, too, and that decides where it goes on.
+    if (need == PictureNeed.NEAR && recapParts?.run { isCardAwaited || isLookingCloser } == true) return false
     if (_playbackTimeline.value.isLive) return false
     val positionMs = currentPlaybackPositionMs() ?: return false
     val aheadMs = loadedAheadMs()
     val leftMs = currentPlaybackDurationMs() - positionMs
     if (leftMs > 0L && aheadMs >= leftMs - 1_000L) return true
-    // While the player fills up its memory, it has the connection to itself until there is plenty.
-    val needsConnection = !isUsingMpvEngine() && _exoPlayer?.isLoading == true && pendingPreviewSeekPosition == null
-    return aheadMs >= if (needsConnection) PLENTY_MS else ENOUGH_MS
+    return aheadMs >= when (need) {
+        // It is one, and as much as the player loads in some milliseconds.
+        PictureNeed.SOUGHT -> 0L
+        PictureNeed.NEAR -> LEAST_FOR_NEAR_MS
+        // While the player fills up its memory, it has the connection to itself until there is plenty.
+        else -> if (!isUsingMpvEngine() && _exoPlayer?.isLoading == true) PLENTY_MS else ENOUGH_MS
+    }
 }
 
 private fun PlayerRuntimeController.loadedAheadMs(): Long =
@@ -285,6 +343,7 @@ private suspend fun PlayerRuntimeController.watchPlayback(pictures: SeekPictures
                     isShortageNoted = true
                 }
                 pictures.isShortOfMemory = isShort
+                pictures.isOutOfMemory = now.availMem < LEAST_BYTES
             }
             val droppedNow = player?.videoDecoderCounters?.droppedBufferCount ?: 0
             val more = droppedNow - dropped
@@ -315,27 +374,33 @@ internal fun PlayerRuntimeController.previewSeekTo(positionMs: Long) {
     val target = positionMs.coerceIn(0L, currentPlaybackDurationMs().takeIf { it >= 0L } ?: Long.MAX_VALUE)
     pendingPreviewSeekPosition = target
     updatePlaybackTimeline(currentPosition = target)
-    showSeekPicture(target)
+    showSeekPicture(target, isHeld = heldSeekFromMs != null)
     if (_uiState.value.showControls) showControlsTemporarily() else showSeekOverlayTemporarily()
 }
 
-/** Shows what is at [soughtMs], for as long as the seek bar stays. */
-internal fun PlayerRuntimeController.showSeekPicture(soughtMs: Long) {
+/**
+ * Shows what is at [soughtMs], for as long as the seek bar stays. One that is missing there is made next, unless the video
+ * [isThereSoon] itself.
+ */
+internal fun PlayerRuntimeController.showSeekPicture(soughtMs: Long, isHeld: Boolean = false, isThereSoon: Boolean = false) {
     val pictures = seekPictures ?: return
     val view = seekPictureView
-    if ((pictures.store?.size ?: 0) < FEWEST_TO_SHOW) return
-    view.soughtMs = soughtMs
+    view.moveTo(soughtMs, isHeld)
     showClosest(pictures)
-    // Where only some places can have one, there is nothing to wait for at the others.
-    view.isShown = pictures.loaded == null || view.bitmap != null || seekPictureJob?.isActive == true
+    // Where none can come any more, there is nothing to wait for.
+    fun isWorthShowing() = pictures.canCome && !isThereSoon || view.bitmap != null || seekPictureJob?.isActive == true
+    view.isShown = isWorthShowing()
+    pictures.maker?.hurry()
     view.job?.cancel()
     view.job = scope.launch {
         val untilMs = SystemClock.elapsedRealtime() + SHOWN_MS
         while (SystemClock.elapsedRealtime() < untilMs) {
             delay(LOOK_AGAIN_MS)
+            // A key that is held tells every 50 ms that it still is.
+            if (SystemClock.elapsedRealtime() - view.movedAtMs > LONGEST_STEP_MS) view.pace = 0f
             // A closer one can come in while the viewer waits.
             showClosest(pictures)
-            if (pictures.loaded != null) view.isShown = view.bitmap != null
+            view.isShown = isWorthShowing()
         }
         view.isShown = false
     }
@@ -344,9 +409,9 @@ internal fun PlayerRuntimeController.showSeekPicture(soughtMs: Long) {
 /** The one that is not at hand is there a moment later. Until then the last one stays. */
 private fun PlayerRuntimeController.showClosest(pictures: SeekPictures) {
     val view = seekPictureView
-    val store = pictures.store ?: return
-    val timeMs = store.nearest(view.soughtMs, FARTHEST_MS)
-    if (timeMs == null) {
+    val timeMs = pictures.store?.nearest(view.soughtMs, if (view.pace != 0f) FARTHEST_WHILE_HELD_MS else FARTHEST_MS)
+    val store = pictures.store
+    if (timeMs == null || store == null) {
         view.pictureMs = null
         view.bitmap = null
         return
@@ -390,14 +455,18 @@ internal fun PlayerRuntimeController.placeOfSeekPicture(soughtMs: Long): Long {
 
 private const val FOLDER = "seek-pictures"
 private const val LOOK_EVERY_MS = 500L
-private const val LOOK_AGAIN_MS = 200L
-private const val BEGINS_AFTER_MS = 5_000L
+private const val LOOK_SOON_MS = 50L
+private const val LOOK_AGAIN_MS = 80L
+
+/** How long the search for recaps may take to read the index before it is read here. */
+private const val INDEX_PATIENCE_MS = 1_500L
 private const val AGAIN_AFTER_MS = 300_000L
 private const val MOST_ATTEMPTS = 3
 private const val MOST_FAILURES = 6
 private const val REST_MS = 500L
 
-/** How much of the video is loaded ahead before anything else is read. */
+/** How much of the video is loaded ahead before anything else is read. The few that are needed soon take a second of it. */
+private const val LEAST_FOR_NEAR_MS = 3_000L
 private const val ENOUGH_MS = 10_000L
 private const val PLENTY_MS = 20_000L
 
@@ -410,12 +479,20 @@ private const val AFTER_JUMP_MS = 10_000L
 /** What it takes to decode a picture of 3840 times 2160 points, and some more. */
 private const val SPARE_BYTES = 64L * 1024 * 1024
 
-/** With fewer than these, most places would have none. */
-private const val FEWEST_TO_SHOW = 6
+/** With less than this left on the device, not even those are made that the viewer looks for. */
+private const val LEAST_BYTES = 96L * 1024 * 1024
+
+/** What it takes to read and make one, more or less, how often one gets done, and the longest time between two steps of a held key. */
+private const val MAKING_MS = 300f
+private const val EVERY_MS = 150f
+private const val LONGEST_STEP_MS = 250L
 
 /** As long as the seek bar stays. */
 private const val SHOWN_MS = 1_500L
 
 /** At first they are up to two minutes apart. One that is farther away than this does not tell of the place any more. */
 private const val FARTHEST_MS = 30_000L
+
+/** Unless the viewer rushes past. */
+private const val FARTHEST_WHILE_HELD_MS = 60_000L
 private const val CLOSE_MS = 6_000L

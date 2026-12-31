@@ -14,7 +14,9 @@ class SeekPictureOrderTest {
         listOfNotNull(there.floor(timeMs), there.ceiling(timeMs)).minByOrNull { abs(it - timeMs) }?.takeIf { abs(it - timeMs) <= withinMs }
     }
 
-    private fun SeekPictureOrder.make(positionMs: Long, soughtMs: Long? = null): Long? = next(positionMs, soughtMs)?.also { there.add(it) }
+    private fun SeekPictureOrder.make(positionMs: Long, soughtMs: Long? = null): Long? = next(positionMs, around(soughtMs))?.timeMs?.also { there.add(it) }
+
+    private fun around(placeMs: Long?) = placeMs?.let { listOf(it, it + 10_000, it - 10_000) }.orEmpty()
 
     /** Every two seconds, for an hour. */
     private val often = (0L until 3_600_000L step 2_000L).toList()
@@ -22,9 +24,9 @@ class SeekPictureOrderTest {
     @Test
     fun `it begins around the position and goes on over the whole video`() {
         val order = order(often)
-        val first = List(13) { checkNotNull(order.make(1_000_000)) }
-        assertEquals((940_000L..1_060_000L step 10_000).toList(), first.sorted())
-        assertEquals("the closest one comes first", 1_000_000L, first[0])
+        val first = List(12) { checkNotNull(order.make(1_000_000)) }
+        assertEquals((940_000L..1_060_000L step 10_000).toList() - 1_000_000L, first.sorted())
+        assertEquals("where the next press goes comes first", listOf(1_010_000L, 990_000L, 1_020_000L), first.take(3))
         // These are two minutes apart, from the beginning to the end, and one of them is there already.
         repeat(30) { order.make(1_000_000) }
         for (placeMs in 0L until 3_600_000L step 10_000L) assertTrue("$placeMs", there.any { abs(it - placeMs) <= 120_000 })
@@ -50,10 +52,10 @@ class SeekPictureOrderTest {
     @Test
     fun `one that is being made is not made twice, and one that was given back is`() {
         val order = order(often)
-        val first = checkNotNull(order.next(1_000_000, null))
-        assertTrue(order.next(1_000_000, null) != first)
+        val first = checkNotNull(order.next(1_000_000)).timeMs
+        assertTrue(order.next(1_000_000)?.timeMs != first)
         order.giveBack(first)
-        assertEquals(first, order.next(1_000_000, null))
+        assertEquals(first, order.next(1_000_000)?.timeMs)
     }
 
     @Test
@@ -61,10 +63,26 @@ class SeekPictureOrderTest {
         val order = order(often)
         var last = 0L
         while (true) last = order.make(0) ?: break
-        assertNull(order.next(2_000_000, null))
+        assertNull(order.next(2_000_000))
         there.remove(last)
         order.giveBack(last)
-        assertEquals(last, order.next(0, null))
+        assertEquals(last, order.next(0)?.timeMs)
+    }
+
+    @Test
+    fun `only what there is time for is made`() {
+        val order = order(often)
+        assertNull(order.next(1_000_000, around(3_000_000)) { false })
+        assertEquals(3_000_000L, order.next(1_000_000, around(3_000_000)) { it == PictureNeed.SOUGHT }?.timeMs)
+        assertNull(order.next(1_000_000) { it == PictureNeed.SOUGHT })
+        val near = generateSequence { order.next(1_000_000) { it == PictureNeed.NEAR }?.also { there.add(it.timeMs) } }.toList()
+        assertEquals(12, near.size)
+        assertTrue(near.all { it.need == PictureNeed.NEAR })
+        val needs = generateSequence { order.next(1_000_000)?.also { there.add(it.timeMs) }?.need }.toList()
+        assertEquals("few that are far apart come first", needs.sorted(), needs)
+        assertEquals(setOf(PictureNeed.SPARSE, PictureNeed.GAP), needs.toSet())
+        // One a minute, but for what is there already.
+        assertTrue("${needs.count { it == PictureNeed.SPARSE }}", needs.count { it == PictureNeed.SPARSE } in 57..61)
     }
 
     @Test
@@ -73,6 +91,6 @@ class SeekPictureOrderTest {
         val order = order(seldom)
         while (order.make(100_000) != null) Unit
         assertEquals(seldom, there.toList())
-        assertNull(order(emptyList()).next(0, null))
+        assertNull(order(emptyList()).next(0))
     }
 }

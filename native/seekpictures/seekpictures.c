@@ -311,8 +311,8 @@ static jintArray small_picture(JNIEnv *env, const AVFrame *frame, int most_wide,
     return result;
 }
 
-/* A decoder by its name, with what the file says about all of its pictures. 0 when there is none. */
-JNIEXPORT jlong JNICALL Java_com_nuvio_tv_core_seek_NativePictures_open(JNIEnv *env, jobject self, jstring name, jbyteArray set_up, jint width, jint height) {
+/* A decoder by its name, with what the file says about all of its pictures, on so many [threads]. 0 when there is none. */
+JNIEXPORT jlong JNICALL Java_com_nuvio_tv_core_seek_NativePictures_open(JNIEnv *env, jobject self, jstring name, jbyteArray set_up, jint width, jint height, jint threads) {
     (void) self;
     pthread_once(&looked_up, look_up);
     if (!is_ready) return 0;
@@ -333,7 +333,9 @@ JNIEXPORT jlong JNICALL Java_com_nuvio_tv_core_seek_NativePictures_open(JNIEnv *
     AVCodecContext *context = maker->context;
     context->width = width;
     context->height = height;
-    context->thread_count = 1;
+    /* They share the one picture. With a picture for each of them, all would have to wait for the ones that come after. */
+    context->thread_count = threads;
+    context->thread_type = FF_THREAD_SLICE;
     /* A picture that others lean on is shown even if one it leans on itself is missing. */
     context->flags |= AV_CODEC_FLAG_LOW_DELAY | AV_CODEC_FLAG_OUTPUT_CORRUPT;
     context->flags2 |= AV_CODEC_FLAG2_FAST | AV_CODEC_FLAG2_SHOW_ALL;

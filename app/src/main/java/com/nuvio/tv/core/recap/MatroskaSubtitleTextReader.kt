@@ -174,6 +174,18 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
         return true
     }
 
+    /** Reads the same file from another [source], without having to [open] it again. */
+    internal fun readingFrom(source: ByteRangeSource): MatroskaSubtitleTextReader = MatroskaSubtitleTextReader(source).also {
+        it.segmentDataStart = segmentDataStart
+        it.timestampScaleNs = timestampScaleNs
+        it.videoTrackNumber = videoTrackNumber
+        it.unreadIndexAt = unreadIndexAt
+        it.tracks = tracks
+        it.keyPictures = keyPictures
+        it.videoFormat = videoFormat
+        it.lengthMs = lengthMs
+    }
+
     private fun parseTracks(bytes: ByteArray): List<Track> {
         val out = ArrayList<Track>()
         val root = Ebml.element(bytes, 0) ?: return out
