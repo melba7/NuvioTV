@@ -68,6 +68,44 @@ class OtherCopiesTest {
     }
 
     @Test
+    fun `an add-on that marks those that are ready says that the others are not`() {
+        val chosen = stream("A 1080p")
+        val (ready, not) = stream("[PM] \u26A1 B 480p") to stream("[PM] C 1080p")
+        assertEquals(listOf("C of another one 720p", ready.name, not.name), others(chosen, chosen, not, ready, stream("C of another one 720p").copy(addonName = "Other")))
+        assertEquals("without any such mark nothing is known", listOf(chosen, not), listOf(chosen, not).withoutMarkedAsNotReady())
+    }
+
+    @Test
+    fun `of those that are not ready the one that most people share comes first`() {
+        val chosen = stream("A 1080p \u23F3")
+        assertEquals(
+            listOf("C 1080p \u23F3 \uD83D\uDC64 16", "B 1080p \u23F3 \uD83D\uDC64 1", "D 720p \u23F3 \uD83D\uDC64 90", "E 1080p \u23F3 \uD83D\uDC64 0"),
+            others(
+                chosen, chosen, stream("E 1080p \u23F3 \uD83D\uDC64 0"), stream("B 1080p \u23F3 \uD83D\uDC64 1"), stream("C 1080p \u23F3 \uD83D\uDC64 16"),
+                stream("D 720p \u23F3 \uD83D\uDC64 90"), stream("F 1080p"),
+            ).filter { it != "F 1080p" },
+        )
+    }
+
+    /** The player is not told of the title, which is where some add-ons say it. */
+    @Test
+    fun `the language of the chosen one is also read in the list`() {
+        val chosen = stream("A 1080p").copy(title = "\uD83C\uDDEB\uD83C\uDDF7")
+        val other = stream("B 1080p").copy(title = "\uD83C\uDDEB\uD83C\uDDF7")
+        assertEquals(listOf("B 1080p"), others(chosen, chosen, other))
+        assertEquals("not when it is not there", emptyList<String>(), others(chosen, other))
+    }
+
+    @Test
+    fun `one that only has subtitles in another language comes after those without`() {
+        val chosen = stream("A 1080p")
+        assertEquals(
+            listOf("D 720p", "B 1080p VOSTFR \uD83C\uDDEB\uD83C\uDDF7"),
+            others(chosen, chosen, stream("B 1080p VOSTFR \uD83C\uDDEB\uD83C\uDDF7"), stream("C 1080p TRUEFRENCH \uD83C\uDDEB\uD83C\uDDF7"), stream("D 720p")),
+        )
+    }
+
+    @Test
     fun `the same torrent is known by its link`() {
         val hash = "7db44b3713094e622246b715de410bb9b6d91230"
         val chosen = stream("A 1080p", link = "https://addon.example/premiumize/key/$hash/a.mkv")
