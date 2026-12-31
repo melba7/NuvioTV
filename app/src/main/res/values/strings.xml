@@ -3678,4 +3678,46 @@
         <item quantity="one">%d clip</item>
         <item quantity="other">%d clips</item>
     </plurals>
+    <string name="link_search_open">Links</string>
+    <string name="link_search_placeholder">Search for links with your own words</string>
+    <string name="link_search_start_title">Search for links</string>
+    <string name="link_search_start_subtitle">Type any words, and your own search server asks all of its sites for them.</string>
+    <string name="link_search_starting">Asking your search server\u2026</string>
+    <string name="link_search_progress">%1$s so far, %2$d of %3$d sites have answered\u2026</string>
+    <string name="link_search_done">%1$s from %2$s</string>
+    <string name="link_search_done_with_failures">%1$s. %2$d of %3$d sites did not answer.</string>
+    <plurals name="link_search_links">
+        <item quantity="one">%d link</item>
+        <item quantity="other">%d links</item>
+    </plurals>
+    <plurals name="link_search_sites">
+        <item quantity="one">%d site</item>
+        <item quantity="other">%d sites</item>
+    </plurals>
+    <string name="link_search_nothing_title">No links found</string>
+    <string name="link_search_nothing_subtitle">Try fewer words, or another spelling.</string>
+    <string name="link_search_ready">Ready to play</string>
+    <plurals name="link_search_seeds">
+        <item quantity="one">%d seed</item>
+        <item quantity="other">%d seeds</item>
+    </plurals>
+    <string name="link_search_looking_for_server">Looking for your search server on the home network\u2026</string>
+    <string name="link_search_no_server">No search server (Jackett) was found on your home network. The computer that it runs on has to be on.</string>
+    <string name="link_search_server_silent">Your search server at %1$s does not answer. The computer that it runs on has to be on.</string>
+    <string name="link_search_needs_key">Your search server at %1$s asks for its key. It stands at the top of its page.</string>
+    <string name="link_search_not_a_server">There is no Jackett at this address.</string>
+    <string name="link_search_no_sites">No site for films or shows is set up on your search server.</string>
+    <string name="link_search_find_server">Look for it</string>
+    <string name="link_search_enter_server">Enter address</string>
+    <string name="link_search_server">Search server</string>
+    <string name="link_search_server_help">The Jackett that searches for you. \u201CLook for it\u201D finds it on your home network by itself. Without a password on its page, the key can stay empty.</string>
+    <string name="link_search_server_address">Address, such as 192.168.1.20:9117</string>
+    <string name="link_search_server_key">Key</string>
+    <string name="link_search_opening">Opening\u2026</string>
+    <string name="link_search_downloading">Premiumize does not have this video yet and is downloading it: %1$d%%. It starts by itself as soon as it is ready. If you close this, the download goes on.</string>
+    <string name="link_search_download_stuck">Premiumize has tried to download this video for a minute, and nothing has come yet. Maybe nobody shares it right now. Another link may be quicker.</string>
+    <string name="link_search_not_connected">Connect Premiumize in Settings, Connected Services, to play links.</string>
+    <string name="link_search_no_torrent">The site did not hand out this link. Please try another one.</string>
+    <string name="link_search_no_video">There is no video in this link that can be played.</string>
+    <string name="link_search_refused">Premiumize could not get this video. %1$s</string>
 </resources>

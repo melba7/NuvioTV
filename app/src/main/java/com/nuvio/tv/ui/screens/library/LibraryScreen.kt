@@ -1083,7 +1083,7 @@ private fun cloudLibraryMetadata(item: CloudLibraryItem): String {
     return parts.joinToString(" • ")
 }
 
-private fun formatCloudSize(sizeBytes: Long?): String? {
+internal fun formatCloudSize(sizeBytes: Long?): String? {
     val bytes = sizeBytes ?: return null
     if (bytes <= 0L) return null
     val gb = bytes / 1_000_000_000.0
@@ -1097,7 +1097,7 @@ private fun formatCloudSize(sizeBytes: Long?): String? {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun CloudFilePickerDialog(
+internal fun CloudFilePickerDialog(
     item: CloudLibraryItem,
     resolvingFileKey: String?,
     onPlay: (CloudLibraryFile) -> Unit,

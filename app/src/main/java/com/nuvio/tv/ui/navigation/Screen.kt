@@ -161,6 +161,9 @@ sealed class Screen(val route: String) {
         }
     }
     data object Search : Screen("search")
+    data object LinkSearch : Screen("link_search?query={query}") {
+        fun createRoute(query: String): String = "link_search?query=" + URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+    }
     data object Discover : Screen("discover")
     data object Library : Screen("library")
     data object Calendar : Screen("calendar")
