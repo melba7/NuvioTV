@@ -11,11 +11,14 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -109,8 +112,8 @@ class ParallelRangeJumpTest {
 
     private val fileUri by lazy { uriOf(server.url("/file").toString()) }
 
-    private fun source(isNative: Boolean) =
-        ParallelRangeDataSource(OkHttpDataSource.Factory(OkHttpClient()), parallelConnections = 2, chunkSize = CHUNK.toLong(), useNativeMemory = isNative)
+    private fun source(isNative: Boolean, client: OkHttpClient = OkHttpClient()) =
+        ParallelRangeDataSource(OkHttpDataSource.Factory(client), parallelConnections = 2, chunkSize = CHUNK.toLong(), useNativeMemory = isNative)
 
     /** Reads [length] bytes from [position] on, as the player does after a jump. Returns how long that took. */
     private fun ParallelRangeDataSource.readAt(position: Int, length: Int): Long {
@@ -342,6 +345,44 @@ class ParallelRangeJumpTest {
             loaded.close()
             releaseAll()
             assertNull("nothing is played", ParallelRangeDataSource.holdLoaded(fileUri))
+        }
+    }
+
+    /** What okio does when another thread closes a connection just as a read from it begins. */
+    @Test
+    fun `an answer that is closed just as it is read does not take the app along`() {
+        val uncaught = ConcurrentLinkedQueue<Throwable>()
+        val handlerBefore = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, error -> uncaught += error }
+        try {
+            for (failsAtReading in listOf(true, false)) {
+                val toFail = AtomicInteger(1)
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val answer = chain.proceed(chain.request())
+                    val isSecondChunk = chain.request().header("Range").orEmpty().startsWith("bytes=$CHUNK-")
+                    if (!isSecondChunk || toFail.getAndDecrement() <= 0) return@addInterceptor answer
+                    val body = answer.body!!
+                    val failing = object : ForwardingSource(body.source()) {
+                        override fun read(sink: Buffer, byteCount: Long): Long =
+                            if (failsAtReading) throw AssertionError("read") else super.read(sink, byteCount)
+
+                        override fun close() {
+                            super.close()
+                            throw AssertionError("close")
+                        }
+                    }
+                    answer.newBuilder().body(failing.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
+                }.build()
+
+                val reading = CompletableFuture.runAsync { source(isNative = false, client).readAt(0, CHUNK + 1_000) }
+                reading.get(20, TimeUnit.SECONDS)
+
+                assertTrue("it was not tried", toFail.get() <= 0)
+                releaseAll()
+            }
+            assertEquals("$uncaught", 0, uncaught.size)
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(handlerBefore)
         }
     }
 

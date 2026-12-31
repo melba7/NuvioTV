@@ -310,11 +310,21 @@ internal class ParallelRangeDataSource(
             }
         }
 
+        /**
+         * A connection that is closed by one thread at the very moment at which another one begins to read from it
+         * makes okio throw an AssertionError in either of them, and that would close the app.
+         */
+        private fun closeWhileInUse(source: DataSource) {
+            try {
+                source.close()
+            } catch (_: Exception) {
+            } catch (_: AssertionError) {
+            }
+        }
+
         private fun teardownSessionLocked(session: ChunkSession, poolCap: Int) {
             session.abandoned.set(true)
-            session.activeSources.forEach { ds ->
-                try { ds.close() } catch (_: Exception) {}
-            }
+            session.activeSources.forEach { closeWhileInUse(it) }
             session.activeSources.clear()
             val indices = session.futures.keys.toList()
             for (index in indices) {
@@ -1349,9 +1359,12 @@ internal class ParallelRangeDataSource(
             val chunk = readIntoChunk(activeSession, chunkIndex, ds, future, expectedBytes, allowStallRestart)
             Log.d(TAG, "Successfully downloaded chunk $chunkIndex, size=${chunk.size} bytes")
             return chunk
+        } catch (e: AssertionError) {
+            // See closeWhileInUse.
+            throw IOException("Closed while it was read", e)
         } finally {
             activeSession.activeSources.remove(ds)
-            try { ds.close() } catch (_: Exception) {}
+            closeWhileInUse(ds)
         }
     }
 
@@ -1579,7 +1592,7 @@ internal class ParallelRangeDataSource(
             if (expectedBytes > 0L && totalRead < expectedBytes && !activeSession.abandoned.get()) {
                 throw IOException("Short chunk: read $totalRead of $expectedBytes bytes")
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             releaseInFlightBuffer(activeSession, chunkIndex, inFlight, buffer)
             if (activeSession.abandoned.get()) throw IOException("Session abandoned")
             throw e
