@@ -195,7 +195,7 @@ private suspend fun PlayerRuntimeController.linkOf(stream: Stream, next: Video):
     .also { if (it == null) SkipDiary.note("next episode: a link that cannot be read ahead") }
 
 /** Where the next episode can be read. */
-private class NextStreams(
+internal class NextStreams(
     /** The same release from the same source, which is what plays next. */
     val same: Stream? = null,
     /**
@@ -203,7 +203,24 @@ private class NextStreams(
      * same times, and that shows as soon as it is opened.
      */
     val others: List<Stream> = emptyList(),
-)
+) {
+    companion object {
+        /** Of the [streams] in the order in which the player looks for what plays next. */
+        fun among(streams: List<Stream>, bingeGroup: String?, fileName: String?): NextStreams {
+            // A mark that all of them have says something else.
+            val ready = streams.withoutMarkedAsNotReady().ifEmpty { streams }
+            fun List<Stream>.withFileName() = firstOrNull { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, fileName) }
+            // This one plays next, also when it only lacks the mark of those that are ready. Then being asked for it has the
+            // source fetch it while there is still time.
+            val same = ready.filter { bingeGroup != null && it.behaviorHints?.bingeGroup == bingeGroup }.withFileName()
+                ?: bingeGroup?.let { StreamAutoPlaySelector.selectBingeGroupMatch(ready, it) }
+                ?: ready.withFileName()
+            // These are only read, which is not worth having the source fetch one.
+            val others = streams.thatLookReady().filter { it.getStreamUrl() != null || it.isDirectDebrid() }.take(MAX_OTHER_RELEASES)
+            return NextStreams(same, others)
+        }
+    }
+}
 
 private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams {
     val type = contentType ?: return NextStreams()
@@ -236,20 +253,15 @@ private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams 
     val streams = StreamAutoPlaySelector.orderAddonStreams(results, emptyList(), firstAddonName = currentAddonName)
         .flattenInSearchOrder()
         .filter { !it.isExternal() && !it.isUsenet() }
-    // Opening one that the source would first have to fetch makes it do so. A mark that all of them have says something else.
-    val unmarked = streams.withoutMarkedAsNotReady()
-    val ready = unmarked.ifEmpty { streams }
-    val sameGroup = if (bingeGroup != null) ready.filter { it.behaviorHints?.bingeGroup == bingeGroup } else emptyList()
-    fun List<Stream>.withFileName() = firstOrNull { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, fileName) }
-    val same = sameGroup.withFileName()
-        ?: bingeGroup?.let { StreamAutoPlaySelector.selectBingeGroupMatch(ready, it) }
-        ?: ready.withFileName()
-    val others = unmarked.filter { it.getStreamUrl() != null || it.isDirectDebrid() }.take(MAX_OTHER_RELEASES)
+    val next = NextStreams.among(streams, bingeGroup, fileName)
+    val ready = streams.thatLookReady()
     SkipDiary.note(
-        "next episode: ${results.size} sources, ${unmarked.size} of ${streams.size} streams ready, ${sameGroup.size} of the same group, " +
-            if (same != null) "the same release is there" else "trying ${others.size} other releases"
+        "next episode: ${results.size} sources, ${ready.size} of ${streams.size} streams ready, " +
+            "${streams.count { bingeGroup != null && it.behaviorHints?.bingeGroup == bingeGroup }} of the same group, " +
+            if (next.same == null) "trying ${next.others.size} other releases"
+            else "the same release is there" + if (next.same in ready) "" else ", but not marked as ready"
     )
-    return NextStreams(same, others)
+    return next
 }
 
 private const val MAX_OTHER_RELEASES = 2

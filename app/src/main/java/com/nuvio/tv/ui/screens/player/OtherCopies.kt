@@ -9,14 +9,15 @@ private val NOT_READY = Regex("uncached|download|\u23F3|\u2B07", RegexOption.IGN
 
 private const val READY = '\u26A1'
 
-/**
- * The streams that no add-on has marked as one that would first have to be fetched. Some add-ons only mark those that are
- * ready, so one without that mark is not when others of the same add-on have it.
- */
-internal fun List<Stream>.withoutMarkedAsNotReady(): List<Stream> {
-    fun Stream.words() = "$name $title $description"
+private fun Stream.words() = "$name $title $description"
+
+/** The streams that no add-on has marked as one that would first have to be fetched. */
+internal fun List<Stream>.withoutMarkedAsNotReady(): List<Stream> = filterNot { NOT_READY.containsMatchIn(it.words()) }
+
+/** Some add-ons only mark those that are ready, so one without that mark is not when others of the same add-on have it. */
+internal fun List<Stream>.thatLookReady(): List<Stream> {
     val markReadyOnes = filter { READY in it.words() }.mapTo(HashSet()) { it.addonName }
-    return filterNot { NOT_READY.containsMatchIn(it.words()) || it.addonName in markReadyOnes && READY !in it.words() }
+    return withoutMarkedAsNotReady().filter { it.addonName !in markReadyOnes || READY in it.words() }
 }
 
 /** Finds what can be played instead of a stream that turns out not to be ready. */
@@ -42,7 +43,7 @@ internal object OtherCopies {
         val chosenAt = streams.indexOfFirst(chosen::isSameAs).coerceAtLeast(0)
         val text = wordsOf(chosen, streams)
         val height = heightIn(text)
-        val unmarked = streams.withoutMarkedAsNotReady().toSet()
+        val unmarked = streams.thatLookReady().toSet()
         return streams.withIndex()
             .filter { (_, it) -> reasonAgainst(it, chosen, text) == null }
             .distinctBy { it.value.sourceFallbackKey() }

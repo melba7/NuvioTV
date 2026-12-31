@@ -72,7 +72,7 @@ class OtherCopiesTest {
         val chosen = stream("A 1080p")
         val (ready, not) = stream("[PM] \u26A1 B 480p") to stream("[PM] C 1080p")
         assertEquals(listOf("C of another one 720p", ready.name, not.name), others(chosen, chosen, not, ready, stream("C of another one 720p").copy(addonName = "Other")))
-        assertEquals("without any such mark nothing is known", listOf(chosen, not), listOf(chosen, not).withoutMarkedAsNotReady())
+        assertEquals("without any such mark nothing is known", listOf(chosen, not), listOf(chosen, not).thatLookReady())
     }
 
     @Test
