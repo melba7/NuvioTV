@@ -369,6 +369,20 @@ class PartPlannerTest {
     }
 
     @Test
+    fun `a sign in what a season opens with tells of no preview`() {
+        val start = signedPreview()
+        val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
+        for ((previewsFromMs, count) in listOf(0L to 1, start - 1_000 to 1, start + 1_000 to 0, SeasonOpening.OVER_MS to 0)) {
+            planner = PartPlanner(previewsFromMs = previewsFromMs)
+            assertEquals(count, plan(emptyList()).size)
+
+            planner = PartPlanner(seenBefore = SeenEdges.decode(planner.seen.encode(video), video), previewsFromMs = previewsFromMs)
+            assertEquals(count, planner.plan(emptyList(), NOTHING, VideoPictureLog(), positionMs = 0).size)
+            assertEquals(listOf(previewsFromMs..Long.MAX_VALUE), planner.stretchesForSigns(emptyList()))
+        }
+    }
+
+    @Test
     fun `a sign tells where a preview starts whose first words the search has missed`() {
         val start = signedPreview()
         val part = preview(beforeEndMs = 78_000, firstWordMs = 80_000, lastWordMs = 90_000, nextMs = 104_000)

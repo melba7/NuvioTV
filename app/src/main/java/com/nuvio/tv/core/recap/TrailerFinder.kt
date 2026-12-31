@@ -4,11 +4,11 @@ import com.nuvio.tv.core.recap.RecapEpisodeText.Line
 import kotlin.math.pow
 
 /**
- * Finds the trailer that an episode opens with instead of a recap. The first episode of a season shows bits of the whole season
- * for two or three minutes, before its title and its first scene. Some reunions begin like that as well.
+ * Finds the trailer of itself that an episode opens with instead of a recap. Some reunions show bits of what comes in them for
+ * two or three minutes, before their title and their first scene.
  *
  * It ends like a recap does, see [OpeningEnds]. What proves it are lines that are said again later in the same episode, which
- * is rare for those of a new scene. In shows where all first episodes have one it is taken to be there until all words are known.
+ * is rare for those of a new scene.
  */
 internal class TrailerFinder(
     private val lines: List<Line>,
@@ -25,13 +25,12 @@ internal class TrailerFinder(
         val score = FloatArray(spoken.size) { saidAgain(spoken[it]) }
         val says = FoundAgain.Evidence(ofHit = SAID_AGAIN, ofMiss = if (isComplete) NOT_SAID_AGAIN else 0f)
         val end = OpeningEnds(lines, spoken, first = 0, score, hintsForIt, isAnnounced = true) { _, _ -> says }.best ?: return null
-        if (!isProven(end, score) && (isComplete || !hints.isTrailerExpected)) return null
+        if (!isProven(end, score)) return null
         return OpeningFinder.Found(spoken[0], spoken[end.at], end.matched, end.judged, RecapSegmentKind.TRAILER)
     }
 
     private fun isProven(end: OpeningEnds.End, score: FloatArray): Boolean {
-        val (leastLines, leastShare) = if (hints.isTrailerExpected) LEAST_WHERE_EXPECTED else LEAST_ELSEWHERE
-        if (end.matched < leastLines || end.matched * 100 < end.judged * leastShare) return false
+        if (end.matched < LEAST_LINES || end.matched * 100 < end.judged * LEAST_SHARE) return false
         // Where it opens with a scene and shows a preview then, the lines that are said again do not begin soon enough for their number.
         val before = score.filterNot { it.isNaN() }.indexOfFirst { it >= OpeningFinder.HIT }
         return (1.0 - end.matched.toDouble() / end.judged).pow(before) >= LEAST_LIKELY
@@ -60,8 +59,8 @@ internal class TrailerFinder(
          * So many lines before the title have to be said again, and so many of 100. In 26 episodes with a trailer it was 4 to 15
          * lines and 16 to 60 of 100, and at most 9 of 100 where the episode begins with a scene.
          */
-        val LEAST_ELSEWHERE = 4 to 15
-        val LEAST_WHERE_EXPECTED = 3 to 10
+        const val LEAST_LINES = 4
+        const val LEAST_SHARE = 15
 
         /**
          * How likely it has to be that none of the first lines is said again, as far as that goes. Of 26 trailers one came to 0.03

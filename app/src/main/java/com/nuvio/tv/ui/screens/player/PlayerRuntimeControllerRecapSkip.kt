@@ -21,6 +21,7 @@ import com.nuvio.tv.core.recap.RecapShowFormat
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
 import com.nuvio.tv.core.recap.RecapVideoMark
+import com.nuvio.tv.core.recap.SeasonOpening
 import com.nuvio.tv.core.recap.SeenEdges
 import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.core.recap.TitleCards
@@ -85,7 +86,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
     val episodeName = "S${season}E$episode"
-    val parts = RecapParts(showId, episodeKey)
+    val parts = RecapParts(showId, episodeKey, SeasonOpening.previewsFromMs(season, episode))
     recapParts = parts
     SkipDiary.open(context)
     SkipDiary.note("$showId $episodeName is opened" + if (readable) "" else ", cannot be read in pieces")
@@ -108,8 +109,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
         withoutDisturbing {
             parts.trust = RecapSkipPreferences.trustIn(context, showId)
             parts.word = recapSkipRepository.wordAbout(showId, season, episode)
-            parts.canHaveRecap = recapSkipRepository.canOpenWithRecap(showId, showName)
-            if (!parts.canHaveRecap) SkipDiary.note("the episodes before had no recap, so the start does not wait for one")
+            parts.canHaveRecap = recapSkipRepository.canOpenWithRecap(showId, season, episode, showName)
+            if (!parts.canHaveRecap) SkipDiary.note("no recap is expected here, so the start does not wait for one")
             for (attempt in 1..MAX_ATTEMPTS) {
                 val request = RecapSkipEngine.Request(
                     showId = showId,
@@ -311,7 +312,12 @@ private suspend fun withoutDisturbing(block: suspend () -> Unit) {
 }
 
 /** What is known about the parts to skip in the episode being played. Only used on the main thread. */
-internal class RecapParts(val showId: String, val episodeKey: String) {
+internal class RecapParts(
+    val showId: String,
+    val episodeKey: String,
+    /** From when on there can be previews in it. */
+    val previewsFromMs: Long,
+) {
     val openedAtMs = SystemClock.elapsedRealtime()
 
     /** True once the loading screen has gone away. */
@@ -338,7 +344,7 @@ internal class RecapParts(val showId: String, val episodeKey: String) {
     /** What the viewer has come back for, so that it is not to be skipped the next time. */
     var insistedOn: PlannedPart? = null
 
-    /** False when the episodes before this one had no recap, so that nobody has to wait for the one of this one. */
+    /** False when no recap is to be expected in this episode, so that nobody has to wait for one. */
     var canHaveRecap = true
 
     /** True when there can be a recap although the words tell of none. */
@@ -456,7 +462,9 @@ private suspend fun PlayerRuntimeController.planParts(
     val signs = PreviewSigns(RecapSkipPreferences.signsOf(context, showId), SkipDiary::note)
     var keptSigns = signs.learned
     var keptCard = cards.ofThisEpisode
-    var planner = PartPlanner(previewsEndInBlack, null, signs, cards, isCareful, SkipDiary::note)
+    fun plannerWith(seenBefore: SeenEdges?) =
+        PartPlanner(previewsEndInBlack, seenBefore, signs, cards, isCareful, parts.previewsFromMs, SkipDiary::note)
+    var planner = plannerWith(seenBefore = null)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
     var plannedWith: List<Any?> = emptyList()
@@ -467,7 +475,7 @@ private suspend fun PlayerRuntimeController.planParts(
         seamlessCuts.isLooking = true
         if (parts.seenBefore !== seenBefore) {
             seenBefore = parts.seenBefore
-            planner = PartPlanner(previewsEndInBlack, seenBefore, signs, cards, isCareful, SkipDiary::note)
+            planner = plannerWith(seenBefore)
             keptCount = planner.seenCount
         }
         val found = parts.confirmed()
@@ -655,7 +663,8 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
     val planned = parts.planned.ifEmpty {
         val known = ofOtherFile?.second
         val before = if (known != null) known.seenBefore else parts.seenBefore
-        parts.toSkip(planBefore(parts.showId, known?.segments ?: parts.found, before, known?.canMissRecap ?: parts.canMissRecap, positionMs))
+        val canMissRecap = known?.canMissRecap ?: parts.canMissRecap
+        parts.toSkip(planBefore(parts.showId, known?.segments ?: parts.found, before, canMissRecap, parts.previewsFromMs, positionMs))
     }
     val part = planned.at(positionMs) ?: recapJustBefore(positionMs, parts, planned) ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
@@ -673,8 +682,9 @@ private fun PlayerRuntimeController.planBefore(
     found: List<RecapSegment>,
     seenBefore: SeenEdges?,
     canMissRecap: Boolean,
+    previewsFromMs: Long,
     positionMs: Long,
-): List<PlannedPart> = PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, showId), seenBefore)
+): List<PlannedPart> = PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, showId), seenBefore, previewsFromMs = previewsFromMs)
     .plan(found, { null }, VideoPictureLog(), positionMs, canMissRecap = canMissRecap)
 
 private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
@@ -683,7 +693,8 @@ private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
 /** What is played first of an episode that is played next, see [KeptStarts.playedFrom], as far as that is known by now. */
 internal suspend fun PlayerRuntimeController.playedFirstOf(showId: String, season: Int, episode: Int): List<LongRange> {
     val known = recapSkipRepository.known(showId, season, episode, contentName)
-    val planned = known?.let { planBefore(showId, it.segments, it.seenBefore, it.canMissRecap, positionMs = 0L) }.orEmpty()
+    val previewsFromMs = SeasonOpening.previewsFromMs(season, episode)
+    val planned = known?.let { planBefore(showId, it.segments, it.seenBefore, it.canMissRecap, previewsFromMs, positionMs = 0L) }.orEmpty()
     return KeptStarts.playedFrom(planned.at(0L)?.endMs ?: 0L, planned.map { it.startMs..it.endMs })
 }
 

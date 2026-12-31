@@ -40,6 +40,8 @@ internal class PartPlanner(
     private val cards: TitleCards = TitleCards(),
     /** True when nobody has measured how long the previews of this show go on after their last word. */
     private val isCareful: Boolean = false,
+    /** What looks like a preview before that is none, see [SeasonOpening]. */
+    private val previewsFromMs: Long = 0L,
     private val note: (String) -> Unit = {},
 ) {
     // What the pictures have settled. It stays when those pictures are long gone.
@@ -128,7 +130,7 @@ internal class PartPlanner(
      */
     fun stretchesForSigns(parts: List<RecapSegment>): List<LongRange> {
         val out = ArrayList<LongRange>()
-        var fromMs = 0L
+        var fromMs = previewsFromMs
         for (part in parts.filter { it.isCertain }.sortedBy { it.startMs }) {
             if (part.startMs - BREAKS_APART_MS > fromMs) out.add(fromMs..part.startMs - BREAKS_APART_MS)
             fromMs = max(fromMs, part.endMs + BREAKS_APART_MS)
@@ -265,7 +267,7 @@ internal class PartPlanner(
 
     /** The last start that a sign was seen for between two times. After a black screen, it is another preview. */
     private fun signedStart(fromMs: Long, untilMs: Long): Long? {
-        val startMs = signed.lastIn(fromMs, untilMs) ?: return null
+        val startMs = signed.lastIn(max(fromMs, previewsFromMs), untilMs) ?: return null
         return startMs.takeIf { blacks.subMap(it, untilMs).isEmpty() }
     }
 

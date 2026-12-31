@@ -58,8 +58,9 @@ class RecapSkipRepository @Inject constructor(
     internal suspend fun known(showId: String, season: Int, episode: Int, showName: String?): RecapSkipEngine.Update? =
         engine.known(showId, season, episode, showName)
 
-    /** False when the start of an episode does not have to wait for a recap, as the ones before had none. */
-    suspend fun canOpenWithRecap(showId: String, showName: String?): Boolean = engine.canOpenWithRecap(showId, showName)
+    /** False when the start of an episode does not have to wait for a recap, as none is to be expected. */
+    suspend fun canOpenWithRecap(showId: String, season: Int, episode: Int, showName: String?): Boolean =
+        engine.canOpenWithRecap(showId, season, episode, showName)
 
     /** To be called when the app starts, as an update of it can find other parts than before. */
     suspend fun renewParts() {

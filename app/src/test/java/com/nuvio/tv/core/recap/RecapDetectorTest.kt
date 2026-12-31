@@ -638,37 +638,61 @@ class RecapDetectorTest {
     }
 
     @Test
-    fun `the first episode of a season opens with a trailer in some shows, unless its words tell that there is none`() {
-        fun openingOf(opening: WithTrailer, name: String?, isFirst: Boolean, isComplete: Boolean): RecapSegment? {
-            val hints = OpeningHints(name, habits = OpeningHabits.MEASURED, isFirstOfSeason = isFirst)
-            return RecapDetector.Search(opening.episode.text(), emptyList(), hints = hints, isComplete = isComplete).opening
-        }
-        // Where there always is one, it takes fewer lines that are said again to be sure of it.
-        val some = WithTrailer(seed = 63, each = 9)
-        val none = WithTrailer(seed = 63, each = 100)
-        for (opening in listOf(some, none)) {
-            val sofar = openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = true, isComplete = false)
-            assertEquals(RecapSegmentKind.TRAILER, sofar?.kind)
-            assertEquals(opening.last.endMs, sofar?.talk?.lastWordMs)
-            val inTheEnd = openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = true, isComplete = true)
-            assertEquals(opening.last.endMs.takeIf { opening === some }, inTheEnd?.talk?.lastWordMs)
-            for (isComplete in listOf(true, false)) {
-                assertNull(openingOf(opening, RecapTestScript.NAME_WITH_TRAILERS, isFirst = false, isComplete))
-                assertNull(openingOf(opening, RecapTestScript.MEASURED_NAME, isFirst = true, isComplete))
-                assertNull(openingOf(opening, null, isFirst = true, isComplete))
+    fun `nothing of the trailer that a season opens with is found, whatever there is to go by`() {
+        for (name in listOf(RecapTestScript.MEASURED_NAME, "The Show", null)) {
+            // The narrator can begin it with the name of the show, like a recap.
+            val opening = WithTrailer(seed = 63, firstLine = name)
+            // Its lines can have been said in the season before, and the viewer can have gone past it.
+            val before = RecapTestEpisode().apply { sayAll(opening.episode.cues.take(120).map { it.text }) }
+            val wentOn = WentOn(opening.last.endMs + 9_000, wentBack = false)
+            for (isFirst in listOf(true, false)) for (isComplete in listOf(true, false)) {
+                val found = RecapDetector.search(
+                    opening.episode.text(),
+                    listOf(EarlierEpisode(before.text(), EarlierEpisode.OF_EARLIER_SEASON)),
+                    hints = OpeningHints(name, wentOn = wentOn, isFirstOfSeason = isFirst),
+                    isComplete = isComplete,
+                ).segments
+                assertEquals("$name", listOf(RecapSegmentKind.RECAP).filterNot { isFirst }, found.map { it.kind })
             }
         }
     }
 
     @Test
     fun `the first episode of a season has a recap only where that is said`() {
-        for ((firstLine, kind) in listOf("Previously on the show" to RecapSegmentKind.RECAP, RecapTestScript.NAME_WITH_TRAILERS to RecapSegmentKind.TRAILER)) {
-            val opening = WithTrailer(seed = 64, trailer = 50, firstLine = firstLine)
-            val hints = OpeningHints(RecapTestScript.NAME_WITH_TRAILERS, habits = OpeningHabits.MEASURED, isFirstOfSeason = true)
+        for (name in listOf(RecapTestScript.MEASURED_NAME, "The Show")) for (firstLine in listOf("Previously on the show", name)) {
+            val opening = WithTrailer(seed = 64, trailer = 50, each = 100, firstLine = firstLine)
 
-            val found = detect(opening.episode, hints = hints).single()
+            val found = detect(opening.episode, hints = OpeningHints(name, isFirstOfSeason = true))
 
-            assertEquals(kind to opening.last.endMs, found.kind to found.talk!!.lastWordMs)
+            val expected = listOf(RecapSegmentKind.RECAP to opening.last.endMs).filter { firstLine != name }
+            assertEquals("$firstLine, in $name", expected, found.map { it.kind to it.talk!!.lastWordMs })
+        }
+    }
+
+    @Test
+    fun `there are no previews in the first five minutes of a season`() {
+        val script = RecapTestScript(66)
+        val scene = script.sentences(60)
+        val episode = RecapTestEpisode()
+        fun preview(from: Int): RecapCue {
+            episode.silence(6_000)
+            return episode.montage(scene.subList(from, from + 8)).last().also { episode.silence(9_000) }
+        }
+        episode.sayAll(script.sentences(80))
+        val early = preview(from = 10)
+        episode.sayAll(script.sentences(40))
+        val late = preview(from = 30)
+        episode.sayAll(script.sentences(40))
+        episode.sayAll(scene)
+        assertTrue(early.endMs < SeasonOpening.OVER_MS && late.startMs > SeasonOpening.OVER_MS)
+
+        for (habits in ALL_HABITS) for (isFirst in listOf(true, false)) {
+            val found = RecapDetector.search(episode.text(), emptyList(), hints = OpeningHints(habits = habits, isFirstOfSeason = isFirst))
+
+            assertEquals(listOfNotNull(early.takeUnless { isFirst }, late).map { it.endMs }, found.segments.map { it.talk!!.lastWordMs })
+            // A black screen changes nothing about that.
+            assertEquals(early.endMs.takeUnless { isFirst }, found.previewEndingAt(early.endMs + 2_000)?.talk?.lastWordMs)
+            assertEquals(late.endMs, found.previewEndingAt(late.endMs + 2_000)?.talk?.lastWordMs)
         }
     }
 

@@ -17,6 +17,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -391,8 +392,8 @@ class RecapSubtitleSourcesTest {
         assertEquals("something else", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 4, RecapSegmentKind.TRAILER))
     }
 
-    /** The first episode of a season, with a trailer of which some lines are said again later on, or none. */
-    private class FirstOfSeason(isSaidAgain: Boolean) {
+    /** Opens with a trailer of which some lines are said again later on, or none. */
+    private class WithTrailer(isSaidAgain: Boolean = true) {
         private val script = RecapTestScript(65)
         private val scenes = script.sentences(400)
         val lines = RecapTestEpisode().apply {
@@ -403,77 +404,66 @@ class RecapSubtitleSourcesTest {
         val lastWordMs = lines[63].endMs
 
         fun request(
+            season: Int,
+            episode: Int,
             video: ByteRangeSource,
-            showName: String? = RecapTestScript.NAME_WITH_TRAILERS,
             isPlaying: Boolean = true,
-            season: Int = 3,
             onLikelyEnd: (Long) -> Unit = {},
         ) = RecapSkipEngine.Request(
-            "tt0000001", season, 1, video, fileName = "Show.S03E01.mkv", showName = showName, durationMs = { RecapTestVideo.lengthMs(lines) },
-            isPlaying = isPlaying, onLikelyEnd = onLikelyEnd,
+            "tt0000001", season, episode, video, fileName = "Show.S03E01.mkv", showName = RecapTestScript.MEASURED_NAME,
+            durationMs = { RecapTestVideo.lengthMs(lines) }, isPlaying = isPlaying, onLikelyEnd = onLikelyEnd,
         )
     }
 
     @Test
-    fun `a trailer that all first episodes of the show have is known after a few lines, and taken back when none of it comes again`() = runBlocking {
-        for (isSaidAgain in listOf(true, false)) {
-            val episode = FirstOfSeason(isSaidAgain)
-            val video = SlowUntilKnown(source(RecapTestVideo.build(episode.lines)))
+    fun `a trailer that a season opens with is shown, whatever is known of it from before`() = runBlocking {
+        val episode = WithTrailer()
+        val name = RecapTestScript.MEASURED_NAME
+        for (season in listOf(1, 3)) for (isSlow in listOf(true, false)) for (isCardKnown in listOf(true, false)) {
+            val directory = folder.newFolder()
+            val store = RecapSubtitleStore(directory)
+            val engine = RecapSkipEngine(store) { _, _, _ -> null }
+            val request = episode.request(season, 1, server(isSlow)(source(RecapTestVideo.build(episode.lines)))) { fail("the player goes to $it") }
+            val video = RecapVideoMark(RecapTestVideo.lengthMs(episode.lines), RecapVideoMark.hashOf(request.fileName))
+            if (isCardKnown) store.saveSeen("tt0000001", season, 1, video, SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = 150_000))
+            assertNull(engine.known("tt0000001", season, 1, name))
+            assertFalse(engine.canOpenWithRecap("tt0000001", season, 1, name))
+            val updates = ArrayList<RecapSkipEngine.Update>()
+
+            assertTrue(engine.run(request) { updates += it })
+
+            assertTrue(updates.last().complete)
+            for (update in updates) assertEquals(emptyList<Pair<Long, Long>>() to false, update.planned() to update.isCardAwaited)
+            // An update of the app finds the parts again, without the video.
+            for (isUpdated in listOf(false, true)) {
+                if (isUpdated) directory.walk().filter { it.extension == "parts" }.toList().also { assertEquals(1, it.size) }.forEach { it.delete() }
+                assertTrue(engine.isReady("tt0000001", season, 1, name))
+                assertEquals(emptyList<Pair<Long, Long>>(), engine.known("tt0000001", season, 1, name)?.planned())
+            }
+        }
+    }
+
+    @Test
+    fun `a trailer that a reunion or a special opens with is told once its words prove it`() = runBlocking {
+        for ((season, number) in listOf(3 to 14, 0 to 1)) for (isSaidAgain in listOf(true, false)) {
+            val episode = WithTrailer(isSaidAgain)
             val store = RecapSubtitleStore(folder.newFolder())
             val updates = ArrayList<RecapSkipEngine.Update>()
 
-            assertTrue(RecapSkipEngine(store) { _, _, _ -> null }.run(episode.request(video)) {
-                video.isKnown()
-                updates.add(it)
-            })
+            assertTrue(RecapSkipEngine(store) { _, _, _ -> null }.run(episode.request(season, number, source(RecapTestVideo.build(episode.lines)))) { updates += it })
 
-            val firstLines = episode.lines.count { it.startMs < 4 * 60_000L }
-            assertTrue("${video.answersUntilKnown} answers for $firstLines lines", video.answersUntilKnown * 2 < firstLines)
-            assertEquals(RecapSegmentKind.TRAILER, updates.first().segments.single().kind)
-            assertEquals(episode.lastWordMs, updates.first().segments.single().talk!!.lastWordMs)
-            assertTrue(updates.last().complete)
-            assertEquals(listOf(episode.lastWordMs).filter { isSaidAgain }, updates.last().segments.map { it.talk!!.lastWordMs })
+            val openings = updates.map { update -> update.segments.firstOrNull { it.kind == RecapSegmentKind.TRAILER }?.talk?.lastWordMs }
+            assertEquals("S${season}E$number", episode.lastWordMs.takeIf { isSaidAgain }, openings.last())
+            assertTrue("S${season}E$number: $openings", openings.first() == null && openings.all { it == null || it == openings.last() })
             // It is the same the next time, and says nothing about the recaps of the show.
-            val again = store.loadFoundInSeason("tt0000001", 3, OpeningHabits.MEASURED).getValue(1)
-            assertEquals(updates.last().segments, again.segments)
+            assertEquals(updates.last().segments, store.loadFoundInSeason("tt0000001", season, OpeningHabits.MEASURED).getValue(number).segments)
             assertNull(store.hadRecaps("tt0000001"))
         }
     }
 
     @Test
-    fun `a slow server has the player go to the likely end of a trailer at once, where there has to be one`() = runBlocking {
-        val episode = FirstOfSeason(isSaidAgain = true)
-        val video = server(isSlow = true)(source(RecapTestVideo.build(episode.lines)))
-        val withTrailers = RecapTestScript.NAME_WITH_TRAILERS
-        for ((name, season) in listOf(withTrailers to 3, withTrailers to 1, withTrailers to 0, RecapTestScript.MEASURED_NAME to 3, "The Show" to 3)) {
-            val isLikely = name == withTrailers && season == 3
-            val ends = ArrayList<Long>()
-
-            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
-                .run(episode.request(video, name, season = season) { ends += it }) {}
-
-            assertEquals("$name, season $season", listOf(episode.lastWordMs).filter { isLikely }, ends)
-        }
-    }
-
-    @Test
-    fun `the first season of a show and a special only have a trailer when their words prove it`() = runBlocking {
-        for (season in 0..1) for (isSaidAgain in listOf(true, false)) {
-            val episode = FirstOfSeason(isSaidAgain)
-            val updates = ArrayList<RecapSkipEngine.Update>()
-
-            RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
-                .run(episode.request(source(RecapTestVideo.build(episode.lines)), season = season)) { updates.add(it) }
-
-            val openings = updates.map { update -> update.segments.firstOrNull { it.kind == RecapSegmentKind.TRAILER }?.talk?.lastWordMs }
-            assertEquals("season $season", episode.lastWordMs.takeIf { isSaidAgain }, openings.last())
-            assertTrue("season $season: $openings", openings.first() == null && openings.all { it == null || it == openings.last() })
-        }
-    }
-
-    @Test
-    fun `a first episode that is read ahead opens with the first picture after its trailer`() = runBlocking {
-        val episode = FirstOfSeason(isSaidAgain = true)
+    fun `a reunion that is read ahead opens with the first picture after its trailer, and a season with its trailer`() = runBlocking {
+        val episode = WithTrailer()
         val firstNewMs = (episode.lastWordMs + 6_300) * 24 / 1_001 * 1_001 / 24
         val pictures = List(24 * 170) { index ->
             val timeMs = index * 1_001L / 24
@@ -486,15 +476,15 @@ class RecapSubtitleSourcesTest {
             }
             RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
         }
-        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
-        val name = RecapTestScript.NAME_WITH_TRAILERS
+        val video = source(RecapTestVideo.build(episode.lines, pictures = pictures))
+        for ((number, planned) in listOf(14 to listOf(0L to firstNewMs), 1 to emptyList())) {
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
 
-        engine.run(episode.request(source(RecapTestVideo.build(episode.lines, pictures = pictures)), isPlaying = false)) {}
+            engine.run(episode.request(3, number, video, isPlaying = false)) {}
 
-        assertTrue(engine.isReady("tt0000001", 3, 1, name))
-        val known = engine.known("tt0000001", 3, 1, name)!!
-        val start = PartPlanner(seenBefore = known.seenBefore).plan(known.segments, { null }, VideoPictureLog(), positionMs = 0L).first()
-        assertEquals(Triple(RecapSegmentKind.TRAILER, 0L, firstNewMs), Triple(start.kind, start.startMs, start.endMs))
+            assertTrue(engine.isReady("tt0000001", 3, number, RecapTestScript.MEASURED_NAME))
+            assertEquals(planned, engine.known("tt0000001", 3, number, RecapTestScript.MEASURED_NAME)?.planned())
+        }
     }
 
     @Test
@@ -1292,7 +1282,7 @@ class RecapSubtitleSourcesTest {
         val store = RecapSubtitleStore(folder.newFolder("store"))
         val words = HashMap<Int, List<RecapCue>>()
         val engine = RecapSkipEngine(store) { _, _, number -> words[number] }
-        suspend fun canOpenWithRecap() = engine.canOpenWithRecap("tt0000001", "The Show")
+        suspend fun canOpenWithRecap() = engine.canOpenWithRecap("tt0000001", 1, 12, "The Show")
         suspend fun open(episode: Int, hasCard: Boolean = false) {
             val known = if (hasCard) TitleCard.KNOWN.first() else TitleCard.KNOWN.last()
             engine.run(Silent(cardMs = 118_000).request(episode, cards = TitleCards(season = 1, episode = episode, known = listOf(known)))) {}
@@ -1309,6 +1299,15 @@ class RecapSubtitleSourcesTest {
         assertTrue(canOpenWithRecap())
         open(episode = 11)
         assertFalse("that was long ago", canOpenWithRecap())
+    }
+
+    @Test
+    fun `where all episodes have a recap the start waits for it, but not in the first one of a season`() = runBlocking {
+        val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder("store"))) { _, _, _ -> null }
+        for (name in listOf(RecapTestScript.MEASURED_NAME, "The Show")) {
+            for ((season, episode) in listOf(1 to 2, 3 to 14, 0 to 1)) assertTrue(engine.canOpenWithRecap("tt0000001", season, episode, name))
+            for (season in listOf(1, 3)) assertFalse(engine.canOpenWithRecap("tt0000001", season, 1, name))
+        }
     }
 
     @Test

@@ -14,7 +14,7 @@ enum class RecapSegmentKind {
     /** "Previously on ..." montage at the start of an episode. */
     RECAP,
 
-    /** What some episodes start with instead: bits of the whole season, or of the reunion that this is. */
+    /** What some reunions start with instead: bits of what comes in them. */
     TRAILER,
 
     /** "Coming up" montage before a break: bits of scenes that come later in the episode. */

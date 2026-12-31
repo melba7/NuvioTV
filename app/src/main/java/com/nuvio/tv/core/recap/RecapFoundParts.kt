@@ -38,7 +38,7 @@ internal class RecapFoundParts(
 
     companion object {
         /** Goes up whenever the search finds other parts in the same words than before, unless only [OpeningHabits] have changed. */
-        private const val HEADER = "recap-parts-6"
+        private const val HEADER = "recap-parts-7"
 
         /** A row of its own for every place the part before it can start at. */
         private const val START = "start"

@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 /**
  * Finds the parts of an episode that only show other material, using nothing but subtitle text:
  *
- *  - the opening recap, see [OpeningFinder], or a trailer instead of it, see [TrailerFinder];
+ *  - the opening recap, see [OpeningFinder], or a trailer of the episode instead of it, see [TrailerFinder];
  *  - the previews before the breaks, see [PreviewFinder].
  *
  * The words say which lines belong to such a part. Its pictures start a little before the first
@@ -28,9 +28,11 @@ object RecapDetector {
         private val lines: List<Line>,
         private val previews: PreviewFinder?,
         private val isCareful: Boolean,
+        private val previewsFromMs: Long,
     ) {
         /** The preview that ends where the screen goes black at [blackMs], if the words before it are those of one. */
-        internal fun previewEndingAt(blackMs: Long): RecapSegment? = previews?.endingAt(blackMs)?.let { preview(lines, it, isCareful) }
+        internal fun previewEndingAt(blackMs: Long): RecapSegment? =
+            previews?.endingAt(blackMs)?.let { preview(lines, it, isCareful) }?.takeIf { it.startMs >= previewsFromMs }
     }
 
     internal fun search(
@@ -71,9 +73,10 @@ object RecapDetector {
             val isCareful = hints.habits.isCareful
             val finder = if (isWorthIt && options.findPreviews) PreviewFinder(lines, stream, vocabulary, isCareful) else null
             val previews = finder?.find().orEmpty().map { preview(lines, it, isCareful) }
+            val previewsFromMs = if (hints.isFirstOfSeason) SeasonOpening.OVER_MS else 0L
             // The opening can show lines that are said again in this episode; that part is covered already.
-            val segments = listOfNotNull(opening) + previews.filter { opening == null || it.startMs >= opening.endMs }
-            return Result(segments, lines, finder, isCareful)
+            val fromMs = max(previewsFromMs, opening?.endMs ?: 0L)
+            return Result(listOfNotNull(opening) + previews.filter { it.startMs >= fromMs }, lines, finder, isCareful, previewsFromMs)
         }
     }
 

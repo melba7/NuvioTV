@@ -31,7 +31,7 @@ internal class OpeningHabits private constructor(
     val isCreditAtEnd: Boolean,
     /** What goes for a recap that nothing announces, where that is another matter. */
     val unannounced: OpeningHabits?,
-    /** What goes for a trailer that an episode opens with instead of a recap. Null where nobody has measured any. */
+    /** What goes for a trailer of itself that an episode opens with instead of a recap. Null where nobody has measured any. */
     val trailer: OpeningHabits?,
     /** Whether all episodes but the first of a season open with one. */
     val isInEveryEpisode: Boolean,
@@ -67,8 +67,8 @@ internal class OpeningHabits private constructor(
         )
 
         /**
-         * Of the trailers that the first episodes of their seasons open with, and some reunions as well, measured in 27 episodes.
-         * What is said in them is looked for in the episode itself, see [TrailerFinder].
+         * Of the trailers of themselves that some of their reunions open with, see [TrailerFinder]. Those of their seasons are
+         * like that as well, so this was measured in 27 episodes.
          */
         private val TRAILER = OpeningHabits(
             usualMs = 150_000f, betweenSeasonsMs = 18_000f, withinSeasonMs = 18_000f, longer = 1f, shortestMs = 40_000L,
@@ -103,9 +103,6 @@ internal class OpeningHabits private constructor(
             isInEveryEpisode = false, cards = emptyList(), version = 1,
         )
 
-        /** The shows that open every season with a trailer of it, by the hash of their whole name. All 17 first episodes that were measured do. */
-        private val WITH_TRAILERS = setOf(770_268_735, 314_888_399, -875_525_263, 1_603_163_006)
-
         /** Two words in a row that the names of the measured shows have in them, as their hash. */
         private val NAMES = setOf(1_677_243_155, 454_930_368, 33_154_765, -608_205_963)
 
@@ -113,9 +110,5 @@ internal class OpeningHabits private constructor(
             val words = showName?.let(RecapText::words).orEmpty()
             return if (words.windowed(2).any { RecapText.join(it).hashCode() in NAMES }) MEASURED else OTHERS
         }
-
-        /** Whether the first episode of each season opens with a trailer of all of it. */
-        fun opensSeasonsWithTrailer(showName: String?): Boolean =
-            showName != null && RecapText.join(RecapText.words(showName)).hashCode() in WITH_TRAILERS
     }
 }

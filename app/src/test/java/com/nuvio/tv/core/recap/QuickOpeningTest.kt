@@ -187,31 +187,26 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `a trailer that has to be there is clear after a few lines, and a recap that is announced instead as well`() {
+    fun `the first episode of a season has nothing more to tell once its first lines announce no recap`() = withAllHabits { hints ->
         val script = RecapTestScript(61)
-        val earlier = RecapTestEpisode().apply { sayAll(script.sentences(300)) }
-        val hints = OpeningHints(RecapTestScript.NAME_WITH_TRAILERS, isFirstOfSeason = true)
-        for ((isAnnounced, usualLines) in listOf(false to 64, true to 48)) {
+        val opening = script.sentences(64)
+        val earlier = RecapTestEpisode().apply { sayAll(opening) }
+        for (isAnnounced in listOf(true, false)) {
             val current = RecapTestEpisode()
             if (isAnnounced) current.say("Previously on the show")
-            val last = current.montage(script.sentences(usualLines)).last()
-            current.silence(4_000)
-            current.say("[title music]", pauseAfterMs = 12_000)
-            current.sayAll(script.sentences(16))
-            current.silence(9_000)
+            val last = current.montage(opening).last()
+            current.silence(16_000)
             current.sayAll(script.sentences(40))
-            val quick = QuickOpening(hints).apply {
-                // It says nothing about a trailer that none of its lines is in it.
-                if (!isAnnounced) compareWith(EarlierEpisode(earlier.text(), EarlierEpisode.OF_EARLIER_SEASON))
+            val quick = QuickOpening(OpeningHints(habits = hints.habits, isFirstOfSeason = true)).apply {
+                compareWith(EarlierEpisode(earlier.text(), EarlierEpisode.OF_EARLIER_SEASON))
                 begin(current.cues)
             }
+            for (index in 0..2) quick.onRead(index, current.cues[index])
 
-            val reads = quick.readUntilClear(current.cues)
-
-            assertTrue("$reads of ${current.cues.size} lines read", reads <= 10)
-            assertEquals(if (isAnnounced) RecapSegmentKind.RECAP else RecapSegmentKind.TRAILER, quick.opening!!.kind)
-            assertEquals(last.endMs, quick.opening!!.talk!!.lastWordMs)
             assertEquals(isAnnounced, quick.isAnnounced)
+            assertEquals(isAnnounced, quick.next { true } != null)
+            quick.readUntilClear(current.cues)
+            assertEquals(last.endMs.takeIf { isAnnounced }, quick.opening?.talk?.lastWordMs)
         }
     }
 

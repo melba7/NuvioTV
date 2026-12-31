@@ -28,9 +28,7 @@ internal class OpeningFinder(
         if (spoken.size < MIN_LINES) return null
 
         val announced = announcement(lines, spoken, hints)
-        // Such an episode has none, unless it says so.
-        if (announced == null && hints.isTrailerExpected) return null
-        val hints = if (announced != null) hints else hints.unannounced
+        val hints = (if (announced != null) hints else hints.unannounced) ?: return null
         val foundAgain = FoundAgain(earlier, vocabulary, hints.habits.isCareful)
         val score = FloatArray(spoken.size) { foundAgain.scoreOf(stream.lineWords[spoken[it]]) }
         val repeatedUntil = if (announced != null) null else repeatedUntil(lines, spoken, score, hints)

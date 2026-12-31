@@ -20,11 +20,8 @@ internal class RecapTestScript(seed: Long) {
     fun sentences(count: Int): List<String> = List(count) { sentence() }
 
     companion object {
-        /** Made up, but it counts as the name of a show that [OpeningHabits.MEASURED] is for ... */
+        /** Made up, but it counts as the name of a show that [OpeningHabits.MEASURED] is for. */
         const val MEASURED_NAME = "Known Ikocsm"
-
-        /** ... and this one as well, and for a show that opens each of its seasons with a trailer. */
-        const val NAME_WITH_TRAILERS = "Known Ikocsm Venik Ropom"
     }
 }
 
