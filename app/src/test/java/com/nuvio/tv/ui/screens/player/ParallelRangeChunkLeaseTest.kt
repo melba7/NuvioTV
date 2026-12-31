@@ -71,6 +71,9 @@ class ParallelRangeChunkLeaseTest {
         every { Uri.parse(any()) } answers { uriOf(firstArg()) }
         every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000L }
         every { SystemClock.uptimeMillis() } answers { System.nanoTime() / 1_000_000L + clockOffsetMs.get() }
+        // What other tests of this process have left loaded does not count here.
+        teardownSessions()
+        ParallelRangeDataSource.letGoOfLoadedChunks()
         allocateBefore = ParallelRangeDataSource.allocateChunk
         freeBefore = ParallelRangeDataSource.freeChunk
         ParallelRangeDataSource.allocateChunk = memory::allocate
@@ -426,6 +429,27 @@ class ParallelRangeChunkLeaseTest {
         reader.close()
         assertEquals("bytes read from freed chunk memory, ${reader.stats()}", 0, reader.mismatches)
         assertAllMemoryReturned()
+    }
+
+    @Test
+    fun `a chunk that was on its way when the player was closed gives its memory back by itself`() {
+        serve()
+        val answers = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                answers.dispatch(request).throttleBody(CHUNK / 4, 200, TimeUnit.MILLISECONDS)
+        }
+        val reader = Reader(source())
+        reader.readTo(CHUNK + 1_000)
+        assertTrue("nothing is on its way", futuresOf(reader).values.any { !(it as CompletableFuture<*>).isDone })
+
+        reader.close()
+        teardownSessions()
+
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (memory.freed.get() < memory.allocated.get() && System.nanoTime() < end) Thread.sleep(10)
+        assertEquals(memory.allocated.get(), memory.freed.get())
+        assertEquals(0, memory.badFrees.get())
     }
 
     private companion object {

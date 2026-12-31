@@ -516,13 +516,9 @@ internal class ParallelRangeDataSource(
             }
         }
 
+        /** The pools themselves stay: a download that is just being broken off can be about to put its buffer into one. */
         private fun clearGlobalPool() {
-            globalBufferPool.values.forEach { pool ->
-                while (true) {
-                    freeBuffer(pool.pollFirst() ?: break)
-                }
-            }
-            globalBufferPool.clear()
+            globalBufferPool.keys.forEach { drainIdleBuffers(it) }
             Log.d(TAG, "Cleared global buffer pool as all ParallelRangeDataSource instances are closed")
         }
     }
@@ -1294,6 +1290,8 @@ internal class ParallelRangeDataSource(
             }
             future
         }
+        // It may have been added just after the session was cleared out.
+        if (activeSession.abandoned.get()) evictFuture(activeSession, chunkIndex, poolCap = 0)
     }
 
     private fun downloadChunk(activeSession: ChunkSession, chunkIndex: Long, future: CompletableFuture<*>): DownloadedChunk {
@@ -1659,6 +1657,8 @@ internal class ParallelRangeDataSource(
 
     private fun releaseBuffer(buffer: PooledBuffer) {
         releaseSessionBuffer(buffer, chunkSize, maxPoolSize)
+        // Too late for clearGlobalPool, and nobody is left who would use it again.
+        if (activeInstances.get() <= 0) drainIdleBuffers(chunkSize)
     }
 
     private fun resetLocalReadState() {
