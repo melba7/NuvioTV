@@ -7,6 +7,8 @@ import com.nuvio.tv.data.remote.dto.PremiumizeDeviceTokenDto
 import com.nuvio.tv.data.remote.dto.PremiumizeDirectDownloadDto
 import com.nuvio.tv.data.remote.dto.PremiumizeItemDetailsDto
 import com.nuvio.tv.data.remote.dto.PremiumizeItemListAllDto
+import com.nuvio.tv.data.remote.dto.PremiumizeTransferCreatedDto
+import com.nuvio.tv.data.remote.dto.PremiumizeTransferListDto
 import retrofit2.Response
 import retrofit2.http.Field
 import retrofit2.http.FormUrlEncoded
@@ -60,4 +62,18 @@ interface PremiumizeApi {
         @Header("Authorization") authorization: String,
         @Field("src") source: String
     ): Response<PremiumizeDirectDownloadDto>
+
+    // Fork
+    @GET("api/transfer/list")
+    suspend fun listTransfers(
+        @Header("Authorization") authorization: String
+    ): Response<PremiumizeTransferListDto>
+
+    // Fork
+    @FormUrlEncoded
+    @POST("api/transfer/create")
+    suspend fun createTransfer(
+        @Header("Authorization") authorization: String,
+        @Field("src") source: String
+    ): Response<PremiumizeTransferCreatedDto>
 }

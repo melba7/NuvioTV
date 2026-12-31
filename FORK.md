@@ -15,8 +15,11 @@ supported by the Nuvio team.
   would otherwise start over every 15 seconds.
 - Where an add-on sends a short clip that asks to wait, as a debrid service still has to download the
   video, the link is asked again until it leads to the video, which then starts by itself. After about
-  half a minute other copies are asked for as well (first those of the same resolution), and the first one
-  that is ready is played. OK opens the list of sources in the meantime (`waitIfNotReady`).
+  half a minute other copies are asked for as well (first those that are ready and that somebody shares, of
+  the same resolution), and the first one that is ready is played. OK opens the list of sources in the meantime (`waitIfNotReady`).
+- Where such a link names Premiumize and its account is connected, the app asks Premiumize itself how far the
+  download is, has it begin when it has not, and says on the screen how far it is or that it cannot be had. It
+  asks for up to two other copies when nothing comes of the chosen one (`PremiumizeDownloads`).
 - A jump to a place that is not loaded yet asks for that place itself, where it would otherwise
   wait for the whole piece of the file around it.
 - Shortly before an episode ends, the next one is prepared: its link is asked for, and the index of

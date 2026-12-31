@@ -91,6 +91,7 @@ class PlayerViewModel @Inject constructor(
     private val simklRelatedService: com.nuvio.tv.data.simkl.SimklRelatedService,
     private val simklAuthRepository: com.nuvio.tv.data.simkl.SimklAuthRepository,
     private val directDebridResolver: DirectDebridResolver,
+    premiumizeDownloads: com.nuvio.tv.core.debrid.PremiumizeDownloads, // Fork
     private val youTubeStreamResolver: com.nuvio.tv.core.streams.YouTubeStreamResolver,
     private val directDebridStreamPreparer: DirectDebridStreamPreparer,
     private val cloudLibraryRepository: CloudLibraryRepository,
@@ -145,6 +146,7 @@ class PlayerViewModel @Inject constructor(
         tmdbMetadataService = tmdbMetadataService,
         tmdbSettingsDataStore = tmdbSettingsDataStore,
         directDebridResolver = directDebridResolver,
+        premiumizeDownloads = premiumizeDownloads, // Fork
         youTubeStreamResolver = youTubeStreamResolver,
         directDebridStreamPreparer = directDebridStreamPreparer,
         cloudLibraryRepository = cloudLibraryRepository,

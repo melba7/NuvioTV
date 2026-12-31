@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.debrid.PremiumizeFile
 import com.nuvio.tv.domain.model.Stream
 import kotlin.math.abs
 
@@ -16,24 +17,40 @@ internal object OtherCopies {
     class Chosen(val url: String, val infoHash: String?, name: String?, description: String?, fileName: String?) {
         val text = "$name $description $fileName"
 
-        fun isSameAs(stream: Stream): Boolean =
-            stream.getStreamUrl() == url || infoHash != null && stream.getEffectiveInfoHash().equals(infoHash, ignoreCase = true)
+        fun isSameAs(stream: Stream): Boolean {
+            val link = stream.getStreamUrl()
+            val hash = stream.getEffectiveInfoHash() ?: link?.let { PremiumizeFile.behind(it)?.infoHash }
+            return link == url || infoHash != null && hash.equals(infoHash, ignoreCase = true)
+        }
     }
 
     /**
      * Those of the [streams] that are most like the [chosen] one, the best first: of the same resolution, or else of the next
-     * lower one, and close to it in the list, as add-ons sort that by quality. None in a language that it does not have.
+     * lower one, and close to it in the list, as add-ons sort that by quality. None in a language that it does not have. Those
+     * that are marked as not ready come last, and of these the ones that nobody shares: a debrid service cannot get them either.
      */
     fun of(chosen: Chosen, streams: List<Stream>): List<Stream> {
         val chosenAt = streams.indexOfFirst(chosen::isSameAs).coerceAtLeast(0)
         val height = heightIn(chosen.text)
-        val ready = streams.withoutMarkedAsNotReady().ifEmpty { streams }.toSet()
+        val unmarked = streams.withoutMarkedAsNotReady().toSet()
         return streams.withIndex()
-            .filter { (_, it) -> it in ready && it.canBeAsked() && !chosen.isSameAs(it) && !isWorse(textOf(it), chosen.text) }
+            .filter { (_, it) -> reasonAgainst(it, chosen) == null }
             .distinctBy { it.value.sourceFallbackKey() }
-            .sortedWith(compareBy({ stepsFrom(height, heightIn(textOf(it.value))) }, { abs(it.index - chosenAt) }))
-            .take(MOST)
+            .sortedWith(
+                compareBy({ it.value !in unmarked }, { sharersIn(textOf(it.value)) == 0 }, { stepsFrom(height, heightIn(textOf(it.value))) }, { abs(it.index - chosenAt) })
+            )
             .map { it.value }
+    }
+
+    /** For the diary: why the others of the [streams] are none. */
+    fun whyNot(chosen: Chosen, streams: List<Stream>): String =
+        streams.mapNotNull { reasonAgainst(it, chosen) }.groupingBy { it }.eachCount().entries.joinToString { "${it.value} ${it.key}" }.ifEmpty { "all" }
+
+    private fun reasonAgainst(stream: Stream, chosen: Chosen): String? = when {
+        chosen.isSameAs(stream) -> "the same"
+        !stream.canBeAsked() -> "without a link"
+        isWorse(textOf(stream), chosen.text) -> "in another language or from a cinema"
+        else -> null
     }
 
     /** Only a link tells whether there is a video behind it. */
@@ -67,9 +84,10 @@ internal object OtherCopies {
         return LANGUAGE.findAll(other).any { it.value.lowercase() !in known }
     }
 
-    /** Asking each of them has the debrid service look for it, too. */
-    private const val MOST = 6
+    /** Null when the [text] does not tell how many people share the file. */
+    private fun sharersIn(text: String): Int? = SHARERS.find(text)?.let { (it.groupValues[1] + it.groupValues[2]).toIntOrNull() }
 
+    private val SHARERS = Regex("(?:\uD83D\uDC64|\uD83D\uDC65|\uD83C\uDF31|(?<![a-z])seed(?:er)?s?\\s*[:=])\\s*(\\d{1,6})|(?<!\\d)(\\d{1,6})\\s*seed(?:er)?s?(?![a-z])", RegexOption.IGNORE_CASE)
     private val HEIGHTS = listOf("2160p", "1440p", "1080[pi]", "720p", "576[pi]|540p|480[pi]|360p").map(::word)
     private val HEIGHT_NAMES = listOf("4k|uhd", "2k", "fhd|full ?hd", "hd", "sd").map(::word)
     private val FROM_CINEMA = word("cam|camrip|hdcam|hdts|telesync|telecine|hdtc|screener|dvdscr")

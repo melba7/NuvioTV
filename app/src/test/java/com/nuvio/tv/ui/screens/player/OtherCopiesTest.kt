@@ -57,11 +57,32 @@ class OtherCopiesTest {
     }
 
     @Test
-    fun `those that are marked as not ready are left out, unless all are`() {
+    fun `those that are marked as not ready come last`() {
         val chosen = stream("A 1080p")
-        assertEquals(listOf("C 720p"), others(chosen, chosen, stream("B 1080p uncached"), stream("C 720p"), stream("D 1080p \u23F3")))
+        assertEquals(
+            listOf("C 720p", "B 1080p uncached", "D 1080p \u23F3"),
+            others(chosen, chosen, stream("B 1080p uncached"), stream("C 720p"), stream("D 1080p \u23F3")),
+        )
         val marked = stream("A 1080p uncached")
         assertEquals(listOf("B 1080p uncached"), others(marked, marked, stream("B 1080p uncached")))
+    }
+
+    @Test
+    fun `the same torrent is known by its link`() {
+        val hash = "7db44b3713094e622246b715de410bb9b6d91230"
+        val chosen = stream("A 1080p", link = "https://addon.example/premiumize/key/$hash/a.mkv")
+        val again = stream("B 1080p", link = "https://addon.example/premiumize/key/$hash/b.mkv")
+        val other = stream("C 1080p", link = "https://addon.example/premiumize/key/${hash.reversed()}/a.mkv")
+        val known = OtherCopies.Chosen(chosen.url!!, hash, chosen.name, null, null)
+        assertEquals(listOf("C 1080p"), OtherCopies.of(known, listOf(chosen, again, other)).map { it.name })
+    }
+
+    @Test
+    fun `the diary tells why the others are none`() {
+        val chosen = stream("A 1080p")
+        val streams = listOf(chosen, stream("B 1080p FRENCH"), stream("C 1080p", link = null, page = "https://page.example"), stream("D 1080p GERMAN"))
+        assertEquals("1 the same, 2 in another language or from a cinema, 1 without a link", OtherCopies.whyNot(chosen(chosen), streams))
+        assertEquals("all", OtherCopies.whyNot(chosen(chosen), listOf(stream("E 1080p"))))
     }
 
     @Test
@@ -86,9 +107,11 @@ class OtherCopiesTest {
     }
 
     @Test
-    fun `no more than six are asked`() {
+    fun `those that nobody shares come after the others`() {
         val chosen = stream("A 1080p")
-        assertEquals(6, others(chosen, chosen, *Array(20) { stream("B$it 1080p") }).size)
+        val none = arrayOf("B 1080p \uD83D\uDC64 0 \uD83D\uDCBE 4 GB", "C 1080p Seeders: 0", "D 1080p 0 seeds").map { stream(it) }.toTypedArray()
+        val some = arrayOf("E 720p \uD83D\uDC64 10", "F 720p \uD83D\uDC65 3", "G 720p 20 seeders", "H 720p").map { stream(it) }.toTypedArray()
+        assertEquals((some + none).map { it.name }, others(chosen, chosen, *none, *some))
     }
 
     @Test
