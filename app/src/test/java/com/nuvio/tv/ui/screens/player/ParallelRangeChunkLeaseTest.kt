@@ -11,6 +11,7 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.unmockkStatic
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -115,8 +116,8 @@ class ParallelRangeChunkLeaseTest {
         server.start()
     }
 
-    private fun source(continuation: Boolean = true) = ParallelRangeDataSource(
-        OkHttpDataSource.Factory(OkHttpClient()),
+    private fun source(continuation: Boolean = true, client: OkHttpClient = OkHttpClient()) = ParallelRangeDataSource(
+        OkHttpDataSource.Factory(BreakableRequests(client)),
         parallelConnections = 2,
         chunkSize = CHUNK,
         useNativeMemory = true,
@@ -452,7 +453,60 @@ class ParallelRangeChunkLeaseTest {
         assertEquals(0, memory.badFrees.get())
     }
 
+    @Test
+    fun `leaving a video lets go of the connections that were loading it`() {
+        serve()
+        val answers = server.dispatcher
+        server.dispatcher = object : Dispatcher() {
+            // Of all but the first piece, a quarter comes at once and the rest after a while.
+            override fun dispatch(request: RecordedRequest) = answers.dispatch(request).also {
+                if (!request.getHeader("Range").orEmpty().startsWith("bytes=0-")) it.throttleBody(CHUNK / 4, 3, TimeUnit.SECONDS)
+            }
+        }
+        val connections = OkHttpClient().connectionPool
+        val reader = Reader(source(client = OkHttpClient.Builder().connectionPool(connections).build()))
+        reader.readTo(CHUNK + 1_000)
+        Thread.sleep(300)
+        assertTrue("nothing is on its way", futuresOf(reader).values.any { !(it as CompletableFuture<*>).isDone })
+
+        val sinceNs = System.nanoTime()
+        reader.close()
+        teardownSessions()
+        fun inUse() = connections.connectionCount() - connections.idleConnectionCount()
+        while (inUse() > 0 && System.nanoTime() - sinceNs < 20_000_000_000L) Thread.sleep(5)
+
+        val tookMs = (System.nanoTime() - sinceNs) / 1_000_000
+        assertEquals("connections in use after $tookMs ms", 0, inUse())
+        assertTrue("$tookMs ms", tookMs < 1_000)
+    }
+
+    @Test
+    fun `a connection that was loading a video that is left brings nothing wrong to the next request`() {
+        serve()
+        val client = OkHttpClient()
+        val failures = ArrayList<String>()
+        repeat(ROUNDS_OF_LEAVING) { round ->
+            val reader = Reader(source(client = client))
+            reader.readTo(CHUNK / 2 + round * 200L)
+            reader.close()
+            // While the pieces behind it are being read.
+            LockSupport.parkNanos(Random.nextLong(1_500_000L))
+            teardownSessions()
+            if (reader.reopens > 0 || reader.mismatches > 0) failures += "round $round: ${reader.stats()}"
+
+            try {
+                val request = Request.Builder().url(server.url("/file")).header("Range", "bytes=1000-1999").build()
+                val bytes = client.newCall(request).execute().use { it.body.bytes() }
+                if (!bytes.contentEquals(file.copyOfRange(1_000, 2_000))) failures += "round $round: other bytes"
+            } catch (e: IOException) {
+                failures += "round $round: $e"
+            }
+        }
+        assertEquals("$failures", 0, failures.size)
+    }
+
     private companion object {
+        const val ROUNDS_OF_LEAVING = 300
         const val CHUNK = 64L * 1024L
         const val POISON: Byte = 0x5A
     }

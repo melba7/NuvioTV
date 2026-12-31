@@ -113,7 +113,7 @@ class ParallelRangeJumpTest {
     private val fileUri by lazy { uriOf(server.url("/file").toString()) }
 
     private fun source(isNative: Boolean, client: OkHttpClient = OkHttpClient()) =
-        ParallelRangeDataSource(OkHttpDataSource.Factory(client), parallelConnections = 2, chunkSize = CHUNK.toLong(), useNativeMemory = isNative)
+        ParallelRangeDataSource(OkHttpDataSource.Factory(BreakableRequests(client)), parallelConnections = 2, chunkSize = CHUNK.toLong(), useNativeMemory = isNative)
 
     /** Reads [length] bytes from [position] on, as the player does after a jump. Returns how long that took. */
     private fun ParallelRangeDataSource.readAt(position: Int, length: Int): Long {
