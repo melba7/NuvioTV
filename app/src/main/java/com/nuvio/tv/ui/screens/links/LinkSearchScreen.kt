@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -172,11 +173,14 @@ fun LinkSearchScreen(viewModel: LinkSearchViewModel = hiltViewModel(), onPlay: (
 private fun statusOf(state: LinkSearchUiState): String = when {
     state.isLookingForServer -> stringResource(R.string.link_search_looking_for_server)
     state.isSearching && state.sites == 0 -> stringResource(R.string.link_search_starting)
-    state.isSearching -> stringResource(R.string.link_search_progress, state.links.size, state.answered, state.sites)
-    state.sites > 0 && state.failed > 0 -> stringResource(R.string.link_search_done_with_failures, state.links.size, state.sites, state.failed)
-    state.sites > 0 -> stringResource(R.string.link_search_done, state.links.size, state.sites)
+    state.isSearching -> stringResource(R.string.link_search_progress, linksOf(state), state.answered, state.sites)
+    state.sites > 0 && state.failed > 0 -> stringResource(R.string.link_search_done_with_failures, linksOf(state), state.failed, state.sites)
+    state.sites > 0 -> stringResource(R.string.link_search_done, linksOf(state), pluralStringResource(R.plurals.link_search_sites, state.sites, state.sites))
     else -> ""
 }
+
+@Composable
+private fun linksOf(state: LinkSearchUiState): String = pluralStringResource(R.plurals.link_search_links, state.links.size, state.links.size)
 
 @Composable
 private fun WordsField(words: String, onChange: (String) -> Unit, onSubmit: () -> Unit, modifier: Modifier) {
@@ -257,7 +261,8 @@ private fun Links(
                 if (key.action == KeyEvent.ACTION_DOWN && key.keyCode in ARROWS) onMove()
                 false
             },
-            contentPadding = PaddingValues(bottom = NuvioTheme.spacing.xxxl),
+            // The frame of the first link needs some room too.
+            contentPadding = PaddingValues(top = NuvioTheme.spacing.xs, bottom = NuvioTheme.spacing.xxxl),
             verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
         ) {
             itemsIndexed(state.links, key = { _, link -> link.key }) { _, link ->
@@ -301,9 +306,10 @@ private fun LinkRow(link: FoundLink, isReady: Boolean, onClick: () -> Unit, modi
                 Text(factsOf(link), style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary, maxLines = 1)
             }
             if (isReady) {
-                Text(
-                    stringResource(R.string.link_search_ready), style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.Primary,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = NuvioTheme.colors.TextPrimary, modifier = Modifier.size(20.dp))
+                    Text(stringResource(R.string.link_search_ready), style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextPrimary)
+                }
             }
         }
     }

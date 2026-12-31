@@ -48,6 +48,10 @@ supported by the Nuvio team.
   `app/src/main/assets/top_ten_nielsen.json` on `dev`; they are updated every week, without a
   release. The numbers in `StreamingServiceSizes.kt` and `NetflixViews.kt` are reviewed every
   quarter.
+- "Links" on the search screen looks for links with words of your own. It asks a [Jackett](https://github.com/Jackett/Jackett)
+  on your home network, which has the sites that you set up there; the app names none and comes with none. It looks for
+  that server by itself, or takes its address. What Premiumize has already comes first and plays at once; anything else it
+  downloads first, with the percentage on the screen. See `core/links` and `ui/screens/links`.
 - Updates come from this repository's releases, and "Install updates automatically" is on from
   the start.
 

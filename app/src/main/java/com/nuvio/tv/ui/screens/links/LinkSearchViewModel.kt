@@ -96,25 +96,34 @@ class LinkSearchViewModel @Inject constructor(
     fun search(typed: String) {
         val words = SearchWords(typed)
         if (words.text.length < 2) return
-        searchJob?.cancel()
-        searchJob = viewModelScope.launch {
+        insteadOfSearch {
             _state.update { LinkSearchUiState(words = words.text, isSearching = true, serverAddress = it.serverAddress) }
             try {
-                val known = server ?: lookForServer() ?: return@launch
+                val known = server ?: lookForServer() ?: return@insteadOfSearch
                 try {
                     collect(known, words)
                 } catch (e: SearchServerException) {
                     // Its address or key can have changed since.
                     val moved = if (e.kind == SearchServerException.Kind.NO_SITES) null else foundAgain(known, e.kind)
-                    if (moved == null) return@launch show(e.kind)
+                    if (moved == null) return@insteadOfSearch show(e.kind)
                     use(moved)
                     collect(moved, words)
                 }
             } catch (e: SearchServerException) {
                 show(e.kind)
             } finally {
-                _state.update { if (it.words == words.text) it.copy(isSearching = false) else it }
+                _state.update { it.copy(isSearching = false) }
             }
+        }
+    }
+
+    /** Ends what is being searched for, and only then begins with [next], so that the end of the one does not look like the end of the other. */
+    private fun insteadOfSearch(next: suspend () -> Unit) {
+        val before = searchJob
+        before?.cancel()
+        searchJob = viewModelScope.launch {
+            before?.join()
+            next()
         }
     }
 
@@ -144,19 +153,17 @@ class LinkSearchViewModel @Inject constructor(
 
     /** Looks on the home network for the server, for the button that asks for it. */
     fun findServer() {
-        if (searchJob?.isActive == true) searchJob?.cancel()
         val words = _state.value.words
-        searchJob = viewModelScope.launch {
-            _state.update { it.copy(isSearching = false, problem = null) }
+        insteadOfSearch {
+            _state.update { it.copy(problem = null) }
             if (lookForServer() != null && words.isNotEmpty()) search(words)
         }
     }
 
     fun setServer(address: String, key: String) {
         val url = SearchServer.addressOf(address) ?: return _state.update { it.copy(problem = LinkSearchUiState.Problem.NOT_A_SERVER) }
-        searchJob?.cancel()
         val words = _state.value.words
-        searchJob = viewModelScope.launch {
+        insteadOfSearch {
             val typedKey = key.trim()
             use(if (typedKey.isEmpty()) jackett.meet(url) ?: SearchServer(url, "") else SearchServer(url, typedKey))
             _state.update { it.copy(problem = null) }

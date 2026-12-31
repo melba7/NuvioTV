@@ -3683,9 +3683,17 @@
     <string name="link_search_start_title">Search for links</string>
     <string name="link_search_start_subtitle">Type any words, and your own search server asks all of its sites for them.</string>
     <string name="link_search_starting">Asking your search server\u2026</string>
-    <string name="link_search_progress">%1$d links so far, %2$d of %3$d sites have answered\u2026</string>
-    <string name="link_search_done">%1$d links from %2$d sites</string>
-    <string name="link_search_done_with_failures">%1$d links. %3$d of %2$d sites did not answer.</string>
+    <string name="link_search_progress">%1$s so far, %2$d of %3$d sites have answered\u2026</string>
+    <string name="link_search_done">%1$s from %2$s</string>
+    <string name="link_search_done_with_failures">%1$s. %2$d of %3$d sites did not answer.</string>
+    <plurals name="link_search_links">
+        <item quantity="one">%d link</item>
+        <item quantity="other">%d links</item>
+    </plurals>
+    <plurals name="link_search_sites">
+        <item quantity="one">%d site</item>
+        <item quantity="other">%d sites</item>
+    </plurals>
     <string name="link_search_nothing_title">No links found</string>
     <string name="link_search_nothing_subtitle">Try fewer words, or another spelling.</string>
     <string name="link_search_ready">Ready to play</string>

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -109,6 +110,7 @@ import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.IconButton as TvIconButton
 import androidx.tv.material3.IconButtonDefaults as TvIconButtonDefaults
+import androidx.tv.material3.LocalContentColor
 import androidx.tv.material3.Text
 import com.nuvio.tv.ui.components.CatalogRowSection
 import com.nuvio.tv.ui.components.EmptyScreenState
@@ -1516,12 +1518,15 @@ private fun LinkSearchButton(onClick: () -> Unit) {
         ),
         shape = ButtonDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
     ) {
-        Icon(
-            imageVector = Icons.Default.Link,
-            contentDescription = null,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(modifier = Modifier.width(NuvioTheme.spacing.sm))
-        Text(text = stringResource(R.string.link_search_open))
+        Row(modifier = Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Default.Link,
+                contentDescription = null,
+                tint = LocalContentColor.current,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(NuvioTheme.spacing.sm))
+            Text(text = stringResource(R.string.link_search_open))
+        }
     }
 }
