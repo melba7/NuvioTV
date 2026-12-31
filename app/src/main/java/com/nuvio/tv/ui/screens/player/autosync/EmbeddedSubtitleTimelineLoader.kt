@@ -211,6 +211,11 @@ internal object EmbeddedSubtitleTimelineLoader {
         }
     }
 
+    /** For when the same [sourceUrl] leads to another video now. */
+    fun forget(sourceUrl: String) {
+        synchronized(cacheLock) { cache.keys.removeAll { it.substringBeforeLast('#') == sourceUrl } }
+    }
+
     private suspend fun loadAndCache(
         cacheKey: String,
         sourceUrl: String,

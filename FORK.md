@@ -13,6 +13,10 @@ supported by the Nuvio team.
   (`Android/data/com.melba7.nuviotv/files/recap-skip-diary/diary.txt`). It is sent nowhere.
 - A link that is slow to answer is given more time and asked again on the side, where the player
   would otherwise start over every 15 seconds.
+- Where an add-on sends a short clip that asks to wait, as a debrid service still has to download the
+  video, the link is asked again until it leads to the video, which then starts by itself. After about
+  half a minute other copies are asked for as well (first those of the same resolution), and the first one
+  that is ready is played. OK opens the list of sources in the meantime (`waitIfNotReady`).
 - A jump to a place that is not loaded yet asks for that place itself, where it would otherwise
   wait for the whole piece of the file around it.
 - Shortly before an episode ends, the next one is prepared: its link is asked for, and the index of

@@ -224,6 +224,8 @@ data class PlayerUiState(
     // Stream source badge
     val showStreamSourceIndicator: Boolean = false,
     val streamSourceIndicatorText: String = "",
+    // Set while there is only a clip that asks to wait for the video. // Fork
+    val notReady: NotReady? = null,
     val showPlayerEngineSwitchInfo: Boolean = false,
     val playerEngineSwitchInfoText: String = "",
     // Frame rate matching
@@ -293,6 +295,16 @@ data class PlayerUiState(
     val playerControlsBrightness: Float
         get() = subtitleStyle.playerControlsBrightness(isHdrVideo)
 }
+
+/** What the viewer is told while the copy of the video that they chose is not ready. */
+enum class NotReady { WAITING, GAVE_UP }
+
+/** Not over the controls, a list or a dialog, except that the loading screen hides the controls. */
+internal val PlayerUiState.isNotReadyNoteShown: Boolean
+    get() = notReady != null && error == null && (showLoadingOverlay || !showControls) &&
+        !showSourcesPanel && !showEpisodesPanel && !showChaptersPanel && !showPartyPanel && !showAudioOverlay && !showSubtitleOverlay &&
+        !showSubtitleStylePanel && !showSubtitleDelayOverlay && !showSubtitleTimingDialog && !showSpeedDialog && !showDiscTitlesDialog &&
+        !showMoreDialog && !showStreamInfoOverlay
 
 internal fun PlayerUiState.clearFrameRateDetection(): PlayerUiState = copy(
     detectedFrameRateRaw = 0f,

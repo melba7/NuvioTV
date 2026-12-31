@@ -876,6 +876,15 @@ fun PlayerScreen(
                         uiState.error != null
                 if (panelOrDialogOpen) return@onKeyEvent false
 
+                // There is nothing to pause while the video is not ready, but another source to choose. // Fork
+                if (uiState.isNotReadyNoteShown && !uiState.showPauseOverlay &&
+                    keyEvent.nativeKeyEvent.keyCode in listOf(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER)
+                ) {
+                    // Once the key is let go of, as the list would take that for a click.
+                    if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP) viewModel.onEvent(PlayerEvent.OnShowSourcesPanel)
+                    return@onKeyEvent true
+                }
+
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_UP) {
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_LEFT,
@@ -1325,6 +1334,16 @@ fun PlayerScreen(
                     .zIndex(2.4f)
             )
         }
+
+        NotReadyNote(
+            notReady = uiState.notReady,
+            isVisible = uiState.isNotReadyNoteShown && !uiState.showPauseOverlay && !postPlayRecommendationState.isVisible,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 72.dp)
+                .zIndex(2.4f)
+                .then(playerControlsDim)
+        )
 
         PauseOverlay(
             visible = uiState.showPauseOverlay && uiState.error == null &&
@@ -1878,11 +1897,13 @@ fun PlayerScreen(
             }
         }
 
-        // Sources panel scrim
+        // Sources panel scrim. While the video is not ready, it can be opened on top of the loading screen. // Fork
+        val sourcesPanelZ = if (uiState.showLoadingOverlay) 2.45f else 0f
         AnimatedVisibility(
             visible = uiState.showSourcesPanel && uiState.error == null,
             enter = fadeIn(animationSpec = tween(120)),
-            exit = fadeOut(animationSpec = tween(120))
+            exit = fadeOut(animationSpec = tween(120)),
+            modifier = Modifier.zIndex(sourcesPanelZ)
 ) {
     Box(
         modifier = Modifier
@@ -1902,7 +1923,7 @@ fun PlayerScreen(
                 animationSpec = tween(220),
                 targetOffsetX = { it.towardEnd(isRtl) }
             ),
-            modifier = playerControlsDim
+            modifier = Modifier.zIndex(sourcesPanelZ).then(playerControlsDim)
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 StreamSourcesSidePanel(

@@ -201,6 +201,7 @@ internal fun PlayerRuntimeController.initializePlayer(
         return
     }
     mpvMediaLoadPrepared = false
+    stopWaitingForVideo() // Fork
     styledSubtitles.clear()
     // Tells of another source of the same episode before it is opened. // Recap skip hook
     if (playerSettingsInitialized) startRecapSkipDetection()
@@ -1290,6 +1291,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         if (playerDuration > lastKnownDuration) { lastKnownDuration = playerDuration }
                         val isBuffering = playbackState == Player.STATE_BUFFERING
                         updatePlaybackTimeline(duration = playerDuration.coerceAtLeast(0L))
+                        if (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) waitIfNotReady(playerDuration) // Fork
                         // Only mark playbackEnded for real finishes so PlayerScreen does not
                         // dispatch next-episode navigation for short debrid/error placeholders.
                         val naturalEnded = playbackState == Player.STATE_ENDED &&

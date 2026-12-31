@@ -154,6 +154,14 @@ object FrameRateUtils {
         }
     }
 
+    /** For when the same link leads to another video now. */
+    fun forgetFrameRate(url: String, headers: Map<String, String>, filename: String?) {
+        val key = buildCacheKey(url, headers, filename)
+        synchronized(frameRateCache) {
+            frameRateCache.remove(key)
+        }
+    }
+
     /** Test-only: wipe the in-memory FPS cache between unit tests. */
     internal fun clearFrameRateCache() {
         synchronized(frameRateCache) {

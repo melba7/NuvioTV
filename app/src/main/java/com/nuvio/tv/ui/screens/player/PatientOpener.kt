@@ -172,7 +172,7 @@ internal class LinkHead(val servedFrom: String, val totalBytes: Long, val bytes:
         private const val PATIENCE_SECONDS = 60L
 
         /** Add-ons answer with a short clip when they cannot play a video, for example because it is still on its way. */
-        private const val MIN_VIDEO_BYTES = 30L * 1024 * 1024
+        const val MIN_VIDEO_BYTES = 30L * 1024 * 1024
         private val CONTENT_RANGE = Regex("bytes 0-(\\d+)/(\\d+)")
 
         /** Asks the [link], and waits for longer than the player does. Null when it does not lead to a video. */

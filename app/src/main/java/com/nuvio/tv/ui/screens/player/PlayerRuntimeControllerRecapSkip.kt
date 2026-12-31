@@ -68,7 +68,9 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val episode = currentEpisode
     val url = currentStreamUrl
     if (!recapSkipEnabled || showId == null || season == null || episode == null || url.isBlank() ||
-        contentType.equals("movie", ignoreCase = true) || !isShowWithRecapsAndPreviews(showId)
+        contentType.equals("movie", ignoreCase = true) || !isShowWithRecapsAndPreviews(showId) ||
+        // What plays is only a clip that asks to wait for the episode.
+        _uiState.value.notReady != null
     ) {
         stopRecapSkipDetection()
         return

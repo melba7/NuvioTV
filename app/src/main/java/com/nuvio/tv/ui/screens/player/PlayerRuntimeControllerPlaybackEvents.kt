@@ -912,7 +912,7 @@ internal fun PlayerRuntimeController.getEffectiveDuration(position: Long): Long 
     return effectiveDuration
 }
 
-private fun PlayerRuntimeController.isShortPlaceholderStream(): Boolean {
+internal fun PlayerRuntimeController.isShortPlaceholderStream(): Boolean {
     val position = currentPlaybackPositionMs() ?: return false
     return isShortPlaceholderDuration(getEffectiveDuration(position))
 }

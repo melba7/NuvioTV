@@ -214,6 +214,12 @@ class PlayerRuntimeController(
     /** The one that has turned out to lead somewhere else. */
     internal var linkWithoutKeptStart: String? = null
 
+    /** Waits for the video while its link leads to a clip that asks for patience. */
+    internal var notReadyJob: Job? = null
+
+    /** The one that was opened then. A video behind it that is short all the same is one that really is. */
+    internal var linkWaitedFor: String? = null
+
     /** Stores where the viewer leaves the episode, once it is ready for that. */
     internal var placeKeeper: PlaceKeeper? = null
 

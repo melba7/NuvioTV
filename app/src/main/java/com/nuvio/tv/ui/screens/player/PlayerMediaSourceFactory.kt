@@ -651,6 +651,12 @@ internal class PlayerMediaSourceFactory(private val context: Context) {
             }
         }
 
+        /** For when the same link leads to another video now. The [key] is the link, or what the stream is cached by instead. */
+        fun forgetCached(key: String) {
+            val cache = synchronized(vodCacheLock) { sharedSimpleCache } ?: return
+            runCatching { cache.removeResource(key) }
+        }
+
         data class NormalizedPlaybackRequest(
             val url: String,
             val headers: Map<String, String>

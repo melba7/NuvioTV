@@ -178,20 +178,21 @@ private fun videoBehind(link: PlayableLink, head: LinkHead): ByteRangeSource {
     }
 }
 
-/** What the player is given to open a stream. */
-private class PlayableLink(val url: String, val headers: Map<String, String>, val fileName: String?)
+/** What the player is given to open a [stream]. */
+internal class PlayableLink(val url: String, val headers: Map<String, String>, val fileName: String?, val stream: Stream)
 
-private suspend fun PlayerRuntimeController.linkOf(stream: Stream, next: Video): PlayableLink? {
-    val ready = (directDebridResolver.resolveToPlayableStream(stream, next.season, next.episode) as? DirectDebridPlayableResult.Success)?.stream
+/** Null when there is none that can be read in pieces. */
+internal suspend fun PlayerRuntimeController.linkOf(stream: Stream, season: Int?, episode: Int?): PlayableLink? {
+    val ready = (directDebridResolver.resolveToPlayableStream(stream, season, episode) as? DirectDebridPlayableResult.Success)?.stream
     val request = ready?.getStreamUrl()?.let {
         PlayerMediaSourceFactory.normalizePlaybackRequest(it, ready.behaviorHints?.proxyHeaders?.request)
     }
-    if (request == null || !isReadableInPieces(request.url)) {
-        SkipDiary.note("next episode: a link that cannot be read ahead")
-        return null
-    }
-    return PlayableLink(request.url, request.headers, ready.behaviorHints?.filename ?: streamFilenameFromUrl(request.url))
+    if (request == null || !isReadableInPieces(request.url)) return null
+    return PlayableLink(request.url, request.headers, ready.behaviorHints?.filename ?: streamFilenameFromUrl(request.url), ready)
 }
+
+private suspend fun PlayerRuntimeController.linkOf(stream: Stream, next: Video): PlayableLink? = linkOf(stream, next.season, next.episode)
+    .also { if (it == null) SkipDiary.note("next episode: a link that cannot be read ahead") }
 
 /** Where the next episode can be read. */
 private class NextStreams(
@@ -236,7 +237,7 @@ private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams 
         .flattenInSearchOrder()
         .filter { !it.isExternal() && !it.isUsenet() }
     // Opening one that the source would first have to fetch makes it do so. A mark that all of them have says something else.
-    val unmarked = streams.filterNot { NOT_READY.containsMatchIn("${it.name} ${it.title} ${it.description}") }
+    val unmarked = streams.withoutMarkedAsNotReady()
     val ready = unmarked.ifEmpty { streams }
     val sameGroup = if (bingeGroup != null) ready.filter { it.behaviorHints?.bingeGroup == bingeGroup } else emptyList()
     fun List<Stream>.withFileName() = firstOrNull { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, fileName) }
@@ -251,8 +252,6 @@ private suspend fun PlayerRuntimeController.streamsOf(next: Video): NextStreams 
     return NextStreams(same, others)
 }
 
-/** How add-ons mark a stream that would first have to be fetched for the viewer. */
-private val NOT_READY = Regex("uncached|download|\u23F3|\u2B07", RegexOption.IGNORE_CASE)
 private const val MAX_OTHER_RELEASES = 2
 private const val READ_AHEAD_AFTER_MS = 60_000L
 
