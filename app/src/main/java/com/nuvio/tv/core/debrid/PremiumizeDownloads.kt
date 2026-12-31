@@ -1,5 +1,7 @@
 package com.nuvio.tv.core.debrid
 
+import com.nuvio.tv.core.torrent.DefaultTorrentTrackers
+import com.nuvio.tv.core.torrent.buildMagnetUri
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.remote.api.PremiumizeApi
 import com.nuvio.tv.data.remote.dto.PremiumizeTransferDto
@@ -13,8 +15,11 @@ import kotlinx.coroutines.flow.first
 import retrofit2.Response
 
 /** A file of a torrent at Premiumize, as add-ons name it in their links: .../premiumize/.../(info hash)/(name of the file). */
-data class PremiumizeFile(val infoHash: String, val name: String?) {
-    internal val source: String get() = "magnet:?xt=urn:btih:$infoHash"
+data class PremiumizeFile(val infoHash: String, val name: String?, val trackers: List<String> = emptyList()) {
+    internal val source: String get() = buildMagnetUri(infoHash, trackers)
+
+    /** With places to ask who shares it, as a torrent that only has its hash can take long to begin. */
+    internal val sourceToDownload: String get() = buildMagnetUri(infoHash, trackers + DefaultTorrentTrackers)
 
     companion object {
         private val HASH = Regex("[0-9a-fA-F]{40}")
@@ -91,7 +96,7 @@ class PremiumizeDownloads @Inject constructor(
         }
 
         private suspend fun askFor(): State {
-            val answer = ask { api.createTransfer(it, file.source) }
+            val answer = ask { api.createTransfer(it, file.sourceToDownload) }
             val created = answer.body ?: return State(Stage.UNKNOWN, message = answer.failure.orEmpty())
             isAskedFor = true
             id = created.id

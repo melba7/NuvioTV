@@ -91,7 +91,7 @@ class PremiumizeDownloadsTest {
     fun `what is not on its way is asked for once, and then followed`() = runBlocking {
         val download = downloads().download(file)
         assertEquals(State(Stage.DOWNLOADING), download.look())
-        assertTrue(asked.any { it == "/api/transfer/create src=magnet:?xt=urn:btih:$hash" })
+        assertTrue(asked.any { it.startsWith("/api/transfer/create src=magnet:?xt=urn:btih:$hash&tr=udp") })
         transfers = transfer("other", "finished", "1.0") + "," + transfer("new", "running", "0.374", "3 peers")
         assertEquals(State(Stage.DOWNLOADING, 37, "3 peers"), download.look())
         transfers = transfer("new", "seeding", "1")
