@@ -204,6 +204,7 @@ internal fun PlayerRuntimeController.initializePlayer(
     styledSubtitles.clear()
     // Tells of another source of the same episode before it is opened. // Recap skip hook
     if (playerSettingsInitialized) startRecapSkipDetection()
+    startSeekPictures(url)
     val afrPreflightToken = afrPreflightGate.token()
 
     scope.launch {

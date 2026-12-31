@@ -1792,6 +1792,15 @@ fun PlayerScreen(
             )
         }
 
+        SeekPictureOverlay(
+            view = viewModel.controller.seekPictureView,
+            isBarVisible = seekOverlayVisible || playerControlsVisible,
+            durationMs = { viewModel.playbackTimeline.value.duration },
+            timeText = ::formatTime,
+            gap = if (uiState.chapters.isNotEmpty() && uiState.showChapterTitle) 36.dp else 12.dp,
+            modifier = playerControlsDim
+        )
+
         // Chapters side panel (slides in from right, over a scrim)
         AnimatedVisibility(
             visible = uiState.showChaptersPanel && uiState.chapters.isNotEmpty() && uiState.error == null,
@@ -3403,7 +3412,8 @@ private fun PlayerControlsProgressBarHost(
         onUpKey = onUpKey,
         onFocused = onFocused,
         onClick = onClick,
-        bufferedPosition = playbackTimeline.bufferedPosition
+        bufferedPosition = playbackTimeline.bufferedPosition,
+        onPlaced = { viewModel.controller.seekPictureView.bar = it }
     )
 }
 
@@ -3558,7 +3568,9 @@ private fun ProgressBar(
     /** Position (ms) up to which content is buffered. Pass 0 to skip the overlay. */
     bufferedPosition: Long = 0L,
     /** Each chapter after the first gets a mark where it starts. */
-    chapters: List<PlayerChapter> = emptyList()
+    chapters: List<PlayerChapter> = emptyList(),
+    /** Told where the bar is on the screen. */
+    onPlaced: (Rect) -> Unit = {}
 ) {
     val accentBrush = NuvioTheme.palette.accentBrush()
     val seekBarLabel = stringResource(R.string.cd_seek_bar)
@@ -3586,6 +3598,7 @@ private fun ProgressBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(NuvioTheme.spacing.md)
+            .onGloballyPositioned { onPlaced(it.boundsInRoot()) }
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester)
                 else Modifier
@@ -3746,7 +3759,8 @@ private fun SeekOverlay(
     duration: Long,
     bufferedPosition: Long = 0L,
     chapters: List<PlayerChapter> = emptyList(),
-    showChapterTitle: Boolean = true
+    showChapterTitle: Boolean = true,
+    onBarPlaced: (Rect) -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -3763,7 +3777,8 @@ private fun SeekOverlay(
                 onSeekPreview = {},
                 onSeekCommit = {},
                 bufferedPosition = bufferedPosition,
-                chapters = chapters
+                chapters = chapters,
+                onPlaced = onBarPlaced
             )
 
             Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
@@ -3796,7 +3811,8 @@ private fun SeekOverlayHost(
         duration = playbackTimeline.duration,
         bufferedPosition = playbackTimeline.bufferedPosition,
         chapters = chapters,
-        showChapterTitle = showChapterTitle
+        showChapterTitle = showChapterTitle,
+        onBarPlaced = { viewModel.controller.seekPictureView.bar = it }
     )
 }
 

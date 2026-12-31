@@ -27,6 +27,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
+/** A picture as it comes out of a decoder: how bright it is, and the two parts of its colour in half the size. */
+internal class DecodedPicture(
+    val timeMs: Long,
+    val width: Int,
+    val height: Int,
+    val brightness: PictureLook.Companion.Plane,
+    val blue: PictureLook.Companion.Plane,
+    val red: PictureLook.Companion.Plane,
+)
+
 /** Decodes a few pictures on the processor. */
 internal class PictureDecoder(val format: Format) {
     private val codec: MediaCodec
@@ -62,7 +72,11 @@ internal class PictureDecoder(val format: Format) {
      * Hands on what the [pictures] look like, in the order in which they are shown, until that [isEnough]. The first
      * of them can be decoded without others.
      */
-    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, isEnough: () -> Boolean = { false }, onLook: (PictureLook) -> Unit) {
+    fun decode(setUp: ByteArray, pictures: List<PictureGroup.Picture>, isEnough: () -> Boolean = { false }, onLook: (PictureLook) -> Unit) =
+        decodeAll(setUp, pictures, isEnough) { onLook(PictureLook.of(it.timeMs, it.width, it.height, it.brightness, it.blue, it.red)) }
+
+    /** The same with the pictures themselves. Each is gone once [onPicture] returns. */
+    fun decodeAll(setUp: ByteArray, pictures: List<PictureGroup.Picture>, isEnough: () -> Boolean, onPicture: (DecodedPicture) -> Unit) {
         val untilMs = SystemClock.elapsedRealtime() + PATIENCE_MS + pictures.size * PATIENCE_PER_PICTURE_MS
         var given = 0
         while (true) {
@@ -82,9 +96,9 @@ internal class PictureDecoder(val format: Format) {
             val index = codec.dequeueOutputBuffer(info, WAIT_US)
             if (index < 0) continue
             if (info.size > 0) {
-                val look = lookAt(info.presentationTimeUs / 1_000L, checkNotNull(codec.getOutputImage(index)) { "no image" })
+                val decoded = readable(info.presentationTimeUs / 1_000L, checkNotNull(codec.getOutputImage(index)) { "no image" })
                 // One that is shown before the first may need pictures that are not here.
-                if (look.timeMs >= pictures[0].timeMs) onLook(look)
+                if (decoded.timeMs >= pictures[0].timeMs) onPicture(decoded)
             }
             codec.releaseOutputBuffer(index, false)
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 || isEnough()) break
@@ -93,12 +107,12 @@ internal class PictureDecoder(val format: Format) {
         codec.flush()
     }
 
-    private fun lookAt(timeMs: Long, image: Image): PictureLook {
+    private fun readable(timeMs: Long, image: Image): DecodedPicture {
         // Anything else has more than one byte for every point.
         check(image.format == ImageFormat.YUV_420_888) { "format ${image.format}" }
         val planes = image.planes.map { PictureLook.Companion.Plane(it.buffer, it.rowStride, it.pixelStride) }
         val shown = image.cropRect
-        return PictureLook.of(timeMs, shown.width(), shown.height(), planes[0], planes[1], planes[2])
+        return DecodedPicture(timeMs, shown.width(), shown.height(), planes[0], planes[1], planes[2])
     }
 
     fun release() {
@@ -125,7 +139,7 @@ internal class PictureDecoder(val format: Format) {
 }
 
 /** What a decoder has to know about a video that is read straight out of its file. */
-private class FileVideo(
+internal class FileVideo(
     val format: Format,
     /** In the file each piece of a picture stands behind its length, and this is how many bytes that has. */
     private val lengthBytes: Int,
@@ -136,7 +150,7 @@ private class FileVideo(
 }
 
 /** Null when its pictures cannot be decoded here. */
-private fun VideoFormat.forDecoder(): FileVideo? {
+internal fun VideoFormat.forDecoder(): FileVideo? {
     val setUp = ParsableByteArray(setUp)
     val format = Format.Builder()
     val lengthBytes: Int

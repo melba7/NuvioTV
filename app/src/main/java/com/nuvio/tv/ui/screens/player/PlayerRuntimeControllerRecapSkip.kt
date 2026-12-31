@@ -192,7 +192,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
 }
 
 /** The video that the player opens by this link. What the player has got of it already is not asked of the server again. */
-private fun PlayerRuntimeController.videoToSearch(url: String, headers: Map<String, String>): ByteRangeSource {
+internal fun PlayerRuntimeController.videoToSearch(url: String, headers: Map<String, String>): ByteRangeSource {
     val server = OkHttpByteRangeSource(
         PlayerPlaybackNetworking.playbackHttpClient, url, headers,
         knownAddress = { openedLink?.takeIf { it.first == url }?.second },
@@ -1145,7 +1145,13 @@ internal fun PlayerRuntimeController.videoPictureExtractorsFactory(delegate: Ext
     pictureWatch.hasCutIn = { HardCuts.isAnyIn(log, it) }
     picturesOf = currentStreamUrl
     mediaSourceFactory.seamlessCuts = seamlessCuts.takeIf { mayHaveRecaps }
-    return if (mayHaveRecaps) VideoPictureExtractorsFactory(delegate, log, pictureWatch) else delegate
+    val little = seekPictures?.taker
+    val taker = when {
+        !mayHaveRecaps -> little ?: return delegate
+        little == null -> pictureWatch
+        else -> BothTakers(pictureWatch, little)
+    }
+    return VideoPictureExtractorsFactory(delegate, log, taker)
 }
 
 /** Has the player load a whole part in time when one comes up, where [control] would stop earlier. */

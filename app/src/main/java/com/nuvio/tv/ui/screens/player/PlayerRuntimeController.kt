@@ -624,6 +624,9 @@ class PlayerRuntimeController(
     internal var picturesOf: String? = null
     /** Looks at the pictures while they are loaded, to see where a preview starts. */
     internal val pictureWatch = PictureWatch(com.nuvio.tv.core.recap.SkipDiary::note)
+    /** Little pictures of the video being played, for looking for a place in it. */
+    internal var seekPictures: SeekPictures? = null
+    internal val seekPictureView = SeekPictureView()
     /** When the last automatic skip was asked for, until its first new picture is on screen. */
     internal var recapSkipAskedAtMs: Long = 0L
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()

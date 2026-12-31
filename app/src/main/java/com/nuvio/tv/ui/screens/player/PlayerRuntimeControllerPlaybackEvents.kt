@@ -1750,6 +1750,7 @@ fun PlayerRuntimeController.onEvent(
             }
             seekPlaybackTo(target, seekParameters)
             updatePlaybackTimeline(currentPosition = target)
+            showSeekPicture(target)
             scheduleProgressSyncAfterSeek()
             publishPartyPlayback(positionMs = target)
             if (_uiState.value.showControls) {
@@ -1767,6 +1768,7 @@ fun PlayerRuntimeController.onEvent(
                 .coerceAtMost(maxDuration)
             pendingPreviewSeekPosition = target
             updatePlaybackTimeline(currentPosition = target)
+            showSeekPicture(target)
             if (_uiState.value.showControls) {
                 showControlsTemporarily()
             } else {
@@ -1785,6 +1787,7 @@ fun PlayerRuntimeController.onEvent(
                 }
                 seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
                 updatePlaybackTimeline(currentPosition = target)
+                showSeekPicture(target)
                 pendingPreviewSeekPosition = null
                 scheduleProgressSyncAfterSeek()
                 publishPartyPlayback(positionMs = target)
