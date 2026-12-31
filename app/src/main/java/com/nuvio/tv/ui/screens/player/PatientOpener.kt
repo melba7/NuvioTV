@@ -175,8 +175,11 @@ internal class LinkHead(val servedFrom: String, val totalBytes: Long, val bytes:
         const val MIN_VIDEO_BYTES = 30L * 1024 * 1024
         private val CONTENT_RANGE = Regex("bytes 0-(\\d+)/(\\d+)")
 
-        /** Asks the [link], and waits for longer than the player does. Null when it does not lead to a video. */
-        suspend fun read(client: OkHttpClient, link: String, headers: Map<String, String>): LinkHead? {
+        /**
+         * Asks the [link], and waits for longer than the player does. Null when it does not lead to a video, and then [onOther]
+         * is told what came instead, on any thread.
+         */
+        suspend fun read(client: OkHttpClient, link: String, headers: Map<String, String>, onOther: (String) -> Unit = {}): LinkHead? {
             val request = try {
                 Request.Builder().url(link).header("User-Agent", PlayerMediaSourceFactory.DEFAULT_USER_AGENT).apply {
                     headers.forEach { (name, value) -> header(name, value) }
@@ -191,11 +194,16 @@ internal class LinkHead(val servedFrom: String, val totalBytes: Long, val bytes:
                 call.timeout().timeout(PATIENCE_SECONDS, TimeUnit.SECONDS)
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) = finish(null)
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (continuation.isActive) onOther("no answer, ${e.javaClass.simpleName}")
+                        finish(null)
+                    }
 
                     override fun onResponse(call: Call, response: Response) = finish(
                         try {
-                            response.use(::headOf)
+                            response.use(::headOf) ?: null.also {
+                                onOther("HTTP ${response.code}, ${response.header("Content-Range")?.substringAfterLast('/') ?: response.header("Content-Length")} bytes")
+                            }
                         } catch (_: Throwable) {
                             // This runs on a network thread, where anything thrown would close the app.
                             null

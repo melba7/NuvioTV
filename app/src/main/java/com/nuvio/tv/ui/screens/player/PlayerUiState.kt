@@ -226,6 +226,7 @@ data class PlayerUiState(
     val streamSourceIndicatorText: String = "",
     // Set while there is only a clip that asks to wait for the video. // Fork
     val notReady: NotReady? = null,
+    val notReadyDownload: NotReadyDownload? = null, // Fork
     val showPlayerEngineSwitchInfo: Boolean = false,
     val playerEngineSwitchInfoText: String = "",
     // Frame rate matching
@@ -298,6 +299,16 @@ data class PlayerUiState(
 
 /** What the viewer is told while the copy of the video that they chose is not ready. */
 enum class NotReady { WAITING, GAVE_UP }
+
+/** Where the debrid service stands with downloading it. The [reason] why it failed is the service's own words. */
+data class NotReadyDownload(
+    val service: String,
+    val percent: Int,
+    /** Nothing has come in for a while. */
+    val isStuck: Boolean = false,
+    val isFailed: Boolean = false,
+    val reason: String = "",
+)
 
 /** Not over the controls, a list or a dialog, except that the loading screen hides the controls. */
 internal val PlayerUiState.isNotReadyNoteShown: Boolean

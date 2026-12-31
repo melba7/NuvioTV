@@ -1337,6 +1337,7 @@ fun PlayerScreen(
 
         NotReadyNote(
             notReady = uiState.notReady,
+            download = uiState.notReadyDownload,
             isVisible = uiState.isNotReadyNoteShown && !uiState.showPauseOverlay && !postPlayRecommendationState.isVisible,
             modifier = Modifier
                 .align(Alignment.BottomCenter)

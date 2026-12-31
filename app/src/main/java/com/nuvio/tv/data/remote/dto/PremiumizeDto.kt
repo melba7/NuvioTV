@@ -97,3 +97,31 @@ data class PremiumizeDeviceTokenDto(
     @Json(name = "error") val error: String? = null,
     @Json(name = "error_description") val errorDescription: String? = null
 )
+
+// Fork
+@JsonClass(generateAdapter = true)
+data class PremiumizeTransferListDto(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "message") val message: String? = null,
+    @Json(name = "transfers") val transfers: List<PremiumizeTransferDto>? = null
+)
+
+/** What Premiumize gets for its user. [status]: queued, running, finished, seeding, error. [progress]: 0 to 1. // Fork */
+@JsonClass(generateAdapter = true)
+data class PremiumizeTransferDto(
+    @Json(name = "id") val id: String? = null,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "progress") val progress: Double? = null,
+    @Json(name = "message") val message: String? = null,
+    @Json(name = "src") val src: String? = null
+)
+
+// Fork
+@JsonClass(generateAdapter = true)
+data class PremiumizeTransferCreatedDto(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "message") val message: String? = null,
+    @Json(name = "code") val code: String? = null,
+    @Json(name = "id") val id: String? = null
+)
