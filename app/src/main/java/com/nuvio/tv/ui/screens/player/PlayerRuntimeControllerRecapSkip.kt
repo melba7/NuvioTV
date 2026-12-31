@@ -21,6 +21,7 @@ import com.nuvio.tv.core.recap.RecapShowFormat
 import com.nuvio.tv.core.recap.RecapSkipEngine
 import com.nuvio.tv.core.recap.RecapSkipPreferences
 import com.nuvio.tv.core.recap.RecapVideoMark
+import com.nuvio.tv.core.recap.Reunion
 import com.nuvio.tv.core.recap.SeasonOpening
 import com.nuvio.tv.core.recap.SeenEdges
 import com.nuvio.tv.core.recap.SkipDiary
@@ -86,12 +87,16 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
     val headers = currentHeaders.toMap()
     val readable = isReadableInPieces(url)
     val episodeName = "S${season}E$episode"
-    val parts = RecapParts(showId, episodeKey, SeasonOpening.previewsFromMs(season, episode))
+    val parts = RecapParts(showId, episodeKey)
     recapParts = parts
     SkipDiary.open(context)
-    SkipDiary.note("$showId $episodeName is opened" + if (readable) "" else ", cannot be read in pieces")
     val fileName = currentFilename
     val showName = contentName
+    val episodeTitle = currentEpisodeTitle
+    SkipDiary.note(
+        "$showId $episodeName is opened" + (if (Reunion.isNamedIn(episodeTitle)) ", a reunion" else "") +
+            if (readable) "" else ", cannot be read in pieces"
+    )
     // What the search looks at tells of the card as well as what the player loads.
     val habits = OpeningHabits.of(showName)
     val cards = TitleCards(RecapSkipPreferences.cardsOf(context, showId), season, episode, habits.cards)
@@ -119,6 +124,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     video = if (readable) videoToSearch(url, headers) else null,
                     fileName = fileName,
                     showName = showName,
+                    episodeTitle = episodeTitle,
                     otherTrackTimelines = {
                         if (!readable) {
                             emptyList()
@@ -166,7 +172,8 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
                     }
                 }
                 if (done) break
-                parts.canMissRecap = parts.canMissRecap || parts.found.isEmpty() && episode > 1
+                // The first words can have told already how the episode opens.
+                if (parts.previewEndingAt == null) parts.canMissRecap = !request.needsAnnouncement
                 parts.isWithoutWords = true
                 parts.isCardAwaited = false
                 parts.isLookingCloser = false
@@ -315,8 +322,6 @@ private suspend fun withoutDisturbing(block: suspend () -> Unit) {
 internal class RecapParts(
     val showId: String,
     val episodeKey: String,
-    /** From when on there can be previews in it. */
-    val previewsFromMs: Long,
 ) {
     val openedAtMs = SystemClock.elapsedRealtime()
 
@@ -347,7 +352,7 @@ internal class RecapParts(
     /** False when no recap is to be expected in this episode, so that nobody has to wait for one. */
     var canHaveRecap = true
 
-    /** True when there can be a recap although the words tell of none. */
+    /** True when there can be a recap although none was found, see [RecapSkipEngine.Update]. */
     var canMissRecap = false
 
     /** True while the title card is looked for, see [RecapSkipEngine.Update]. */
@@ -426,17 +431,17 @@ internal class RecapParts(
     /** The parts [found], those that the viewer has made sure of as certain ones. */
     fun confirmed(): List<RecapSegment> = word.confirm(found, all = trust >= TRUSTED)
 
-    /** Where the recap ends, or the trailer that is there instead, as well as that is known by now. */
-    val endOfRecapMs: Long? get() = planned.firstOrNull { it.kind.isOpening }?.endMs
+    /** Where the recap ends, as well as that is known by now. */
+    val endOfRecapMs: Long? get() = planned.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.endMs
 
     /** The recap to skip, when the episode is at a place in it or right behind it. */
     fun recapAt(positionMs: Long): PlannedPart? =
-        planned.firstOrNull { it.kind.isOpening && positionMs in it.startMs..it.endMs + WORTH_SKIPPING_MS }
+        planned.firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs in it.startMs..it.endMs + WORTH_SKIPPING_MS }
 
     /** Leaves out what the viewer wants to see, and what the words alone have, when those were wrong before. */
     fun toSkip(parts: List<PlannedPart>): List<PlannedPart> = parts.filter { part ->
         !word.isWanted(part) && insistedOn?.overlaps(part) != true &&
-            (part.kind.isOpening || part.isSeen || trust > -TRUSTED)
+            (part.kind == RecapSegmentKind.RECAP || part.isSeen || trust > -TRUSTED)
     }
 
     private companion object {
@@ -463,7 +468,7 @@ private suspend fun PlayerRuntimeController.planParts(
     var keptSigns = signs.learned
     var keptCard = cards.ofThisEpisode
     fun plannerWith(seenBefore: SeenEdges?) =
-        PartPlanner(previewsEndInBlack, seenBefore, signs, cards, isCareful, parts.previewsFromMs, SkipDiary::note)
+        PartPlanner(previewsEndInBlack, seenBefore, signs, cards, isCareful, SeasonOpening.OVER_MS, SkipDiary::note)
     var planner = plannerWith(seenBefore = null)
     var seenBefore: SeenEdges? = null
     var keptCount = 0
@@ -512,7 +517,7 @@ private suspend fun PlayerRuntimeController.planParts(
         keptCard = card
         parts.isPlannedWithoutCard = isCardAwaited
         // The card can still tell of a recap that the words do not show.
-        if (!isCardAwaited || parts.planned.any { it.kind.isOpening }) parts.isOpeningKnown = true
+        if (!isCardAwaited || parts.planned.any { it.kind == RecapSegmentKind.RECAP }) parts.isOpeningKnown = true
         seamlessCuts.expected = parts.planned.map { SeamlessCut(it.startMs * 1_000L, it.endMs * 1_000L) }
         val cuts = if (canLeavePartsOut) parts.planned.mapNotNull { it.toCut() } else emptyList()
         if (cuts != seamlessCuts.planned) seamlessCuts.planned = cuts
@@ -603,7 +608,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     // A button that skips something else has led there.
     if (skipIntervals.any { !it.isFoundFromSubtitles && abs(it.endTime * 1000 - move.toMs) < BUTTON_SLACK_MS }) return
     val before = parts.word
-    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind.isOpening }, parts.stoppedAtMs)
+    val word = before.with(move, parts.found, hasRecap = parts.known.any { it.kind == RecapSegmentKind.RECAP }, parts.stoppedAtMs)
     SkipDiary.note(
         "the viewer went from ${move.fromMs} to ${move.toMs} ms" +
             (move.skipped?.let { ", right after the ${it.kind} that ends at ${it.endMs} ms" } ?: "") +
@@ -614,7 +619,7 @@ private suspend fun PlayerRuntimeController.learnFrom(
     parts.word = word
     val trust = when {
         word.passed != before.passed -> 1
-        word.wanted != before.wanted && move.skipped?.isSeen == false && !move.skipped.kind.isOpening -> -1
+        word.wanted != before.wanted && move.skipped?.isSeen == false && move.skipped.kind == RecapSegmentKind.PREVIEW -> -1
         else -> 0
     }
     if (trust != 0) {
@@ -664,7 +669,7 @@ internal fun PlayerRuntimeController.positionPastKnownPart(positionMs: Long): Lo
         val known = ofOtherFile?.second
         val before = if (known != null) known.seenBefore else parts.seenBefore
         val canMissRecap = known?.canMissRecap ?: parts.canMissRecap
-        parts.toSkip(planBefore(parts.showId, known?.segments ?: parts.found, before, canMissRecap, parts.previewsFromMs, positionMs))
+        parts.toSkip(planBefore(parts.showId, known?.segments ?: parts.found, before, canMissRecap, positionMs))
     }
     val part = planned.at(positionMs) ?: recapJustBefore(positionMs, parts, planned) ?: return positionMs
     parts.guessedStart = ofOtherFile?.let { GuessedStart(insteadOfMs = positionMs, ifLengthIsMs = it.first) }
@@ -682,9 +687,8 @@ private fun PlayerRuntimeController.planBefore(
     found: List<RecapSegment>,
     seenBefore: SeenEdges?,
     canMissRecap: Boolean,
-    previewsFromMs: Long,
     positionMs: Long,
-): List<PlannedPart> = PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, showId), seenBefore, previewsFromMs = previewsFromMs)
+): List<PlannedPart> = PartPlanner(RecapSkipPreferences.previewsEndInBlack(context, showId), seenBefore, previewsFromMs = SeasonOpening.OVER_MS)
     .plan(found, { null }, VideoPictureLog(), positionMs, canMissRecap = canMissRecap)
 
 private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
@@ -693,8 +697,7 @@ private fun List<PlannedPart>.at(positionMs: Long): PlannedPart? =
 /** What is played first of an episode that is played next, see [KeptStarts.playedFrom], as far as that is known by now. */
 internal suspend fun PlayerRuntimeController.playedFirstOf(showId: String, season: Int, episode: Int): List<LongRange> {
     val known = recapSkipRepository.known(showId, season, episode, contentName)
-    val previewsFromMs = SeasonOpening.previewsFromMs(season, episode)
-    val planned = known?.let { planBefore(showId, it.segments, it.seenBefore, it.canMissRecap, previewsFromMs, positionMs = 0L) }.orEmpty()
+    val planned = known?.let { planBefore(showId, it.segments, it.seenBefore, it.canMissRecap, positionMs = 0L) }.orEmpty()
     return KeptStarts.playedFrom(planned.at(0L)?.endMs ?: 0L, planned.map { it.startMs..it.endMs })
 }
 
@@ -712,7 +715,7 @@ private fun PlayerRuntimeController.recapJustBefore(positionMs: Long, parts: Rec
 }
 
 private fun List<PlannedPart>.recapJustBefore(positionMs: Long): PlannedPart? =
-    firstOrNull { it.kind.isOpening && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
+    firstOrNull { it.kind == RecapSegmentKind.RECAP && positionMs - it.endMs in -WORTH_SKIPPING_MS..HARDLY_BEGUN_MS }
 
 /** The same for the episode on screen when it is opened again, see [positionPastKnownPart], if the viewer leaves it at [positionMs]. */
 internal fun PlayerRuntimeController.playedOnReturnTo(positionMs: Long): List<LongRange> {
@@ -1182,8 +1185,7 @@ private fun PlannedPart.toSkipInterval(): SkipInterval = SkipInterval(
     endTime = endMs / 1000.0,
     type = when (kind) {
         RecapSegmentKind.RECAP -> "recap"
-        // It shows what is to come as well.
-        RecapSegmentKind.TRAILER, RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
+        RecapSegmentKind.PREVIEW -> SKIP_TYPE_PREVIEW
     },
     provider = RECAP_SKIP_PROVIDER,
 )

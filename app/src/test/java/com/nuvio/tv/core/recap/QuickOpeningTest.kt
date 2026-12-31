@@ -187,7 +187,7 @@ class QuickOpeningTest {
     }
 
     @Test
-    fun `the first episode of a season has nothing more to tell once its first lines announce no recap`() = withAllHabits { hints ->
+    fun `an episode that needs to announce its recap has nothing more to tell once its first lines do not`() = withAllHabits { hints ->
         val script = RecapTestScript(61)
         val opening = script.sentences(64)
         val earlier = RecapTestEpisode().apply { sayAll(opening) }
@@ -197,16 +197,46 @@ class QuickOpeningTest {
             val last = current.montage(opening).last()
             current.silence(16_000)
             current.sayAll(script.sentences(40))
-            val quick = QuickOpening(OpeningHints(habits = hints.habits, isFirstOfSeason = true)).apply {
+            val quick = QuickOpening(OpeningHints(habits = hints.habits, needsAnnouncement = true)).apply {
                 compareWith(EarlierEpisode(earlier.text(), EarlierEpisode.OF_EARLIER_SEASON))
                 begin(current.cues)
             }
             for (index in 0..2) quick.onRead(index, current.cues[index])
 
             assertEquals(isAnnounced, quick.isAnnounced)
+            assertEquals(false.takeUnless { isAnnounced }, quick.canBeUnannounced)
             assertEquals(isAnnounced, quick.next { true } != null)
             quick.readUntilClear(current.cues)
             assertEquals(last.endMs.takeIf { isAnnounced }, quick.opening?.talk?.lastWordMs)
+        }
+    }
+
+    @Test
+    fun `a recap that nothing announces is only told once the first lines have shown that this is no reunion`() = withAllHabits { hints ->
+        val script = RecapTestScript(62)
+        val opening = script.sentences(64)
+        val earlier = RecapTestEpisode().apply { sayAll(opening) }
+        for (tellsAt in listOf(null, 0, 2, 5)) {
+            val current = RecapTestEpisode()
+            val last = current.montage(opening.mapIndexed { index, line -> if (index == tellsAt) "Welcome to the tell all" else line }).last()
+            current.silence(16_000)
+            current.sayAll(script.sentences(40))
+            val quick = QuickOpening(hints).apply {
+                compareWith(EarlierEpisode(earlier.text(), 1))
+                begin(current.cues)
+            }
+            // The line that tells it is the last one to be read.
+            val lastRead = tellsAt ?: 5
+            for (index in current.cues.indices.filter { it != lastRead }) quick.onRead(index, current.cues[index])
+            assertNull("$tellsAt", quick.opening)
+            assertNull("$tellsAt", quick.canBeUnannounced)
+
+            assertEquals(lastRead, quick.next { it == lastRead })
+            quick.onRead(lastRead, current.cues[lastRead])
+
+            assertEquals(tellsAt == null, quick.canBeUnannounced)
+            assertEquals(last.endMs.takeIf { tellsAt == null }, quick.opening?.talk?.lastWordMs)
+            assertNull(quick.next { true })
         }
     }
 

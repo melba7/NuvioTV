@@ -65,6 +65,7 @@ private suspend fun PlayerRuntimeController.readNextEpisode(showId: String): Kno
                 video = videoBehind(link, head),
                 fileName = link.fileName,
                 showName = contentName,
+                episodeTitle = next.title,
                 isPlaying = false,
                 playbackFirst = PlaybackFirst(READ_AHEAD_PATIENCE_MS) { hasVideoInStore() },
                 cards = cards,

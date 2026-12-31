@@ -14,12 +14,16 @@ internal class RecapFoundParts(
     val lineCount: Int,
     /** The [OpeningHabits.version] of those that the end of the recap was found with. */
     val habits: Int,
+    /** See [RecapDetector.Search.canMissRecap]. */
+    val canMissRecap: Boolean = false,
 ) {
+    constructor(found: RecapDetector.Result, earlierEpisodes: Int, lineCount: Int, habits: Int) :
+        this(found.segments, earlierEpisodes, lineCount, habits, found.canMissRecap)
+
     fun encode(): String {
         val out = StringBuilder()
-        out.append(HEADER).append('\t').append(earlierEpisodes).append('\t').append(lineCount)
-        if (habits > 0) out.append('\t').append(habits)
-        out.append('\n')
+        out.append(HEADER).append('\t').append(earlierEpisodes).append('\t').append(lineCount).append('\t').append(habits)
+            .append('\t').append(if (canMissRecap) 1 else 0).append('\n')
         for (segment in segments) {
             val talk = segment.talk ?: continue
             out.append(segment.kind.name)
@@ -47,7 +51,7 @@ internal class RecapFoundParts(
         fun decode(encoded: String): RecapFoundParts? {
             val rows = encoded.split('\n').filter { it.isNotEmpty() }.map { it.split('\t') }
             val head = rows.firstOrNull() ?: return null
-            if (head.size !in 3..4 || head[0] != HEADER) return null
+            if (head.size != 5 || head[0] != HEADER) return null
             val segments = ArrayList<RecapSegment>()
             for (row in rows.drop(1)) {
                 val numbers = row.drop(1).map { it.toLongOrNull() ?: return null }
@@ -73,7 +77,8 @@ internal class RecapFoundParts(
                 segments,
                 earlierEpisodes = head[1].toIntOrNull() ?: return null,
                 lineCount = head[2].toIntOrNull() ?: return null,
-                habits = if (head.size == 3) 0 else head[3].toIntOrNull() ?: return null,
+                habits = head[3].toIntOrNull() ?: return null,
+                canMissRecap = head[4] == "1",
             )
         }
     }

@@ -14,14 +14,8 @@ enum class RecapSegmentKind {
     /** "Previously on ..." montage at the start of an episode. */
     RECAP,
 
-    /** What some reunions start with instead: bits of what comes in them. */
-    TRAILER,
-
     /** "Coming up" montage before a break: bits of scenes that come later in the episode. */
-    PREVIEW;
-
-    /** The episode opens with it, and its title and its first new scene come right behind. */
-    val isOpening: Boolean get() = this != PREVIEW
+    PREVIEW,
 }
 
 /** A stretch of the episode that only shows what the viewer has seen or is about to see. */

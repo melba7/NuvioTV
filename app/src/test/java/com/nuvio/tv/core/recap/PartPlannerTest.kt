@@ -369,7 +369,7 @@ class PartPlannerTest {
     }
 
     @Test
-    fun `a sign in what a season opens with tells of no preview`() {
+    fun `a sign in what an episode opens with tells of no preview`() {
         val start = signedPreview()
         val video = RecapVideoMark(4_000_000, RecapVideoMark.hashOf("Episode.mkv"))
         for ((previewsFromMs, count) in listOf(0L to 1, start - 1_000 to 1, start + 1_000 to 0, SeasonOpening.OVER_MS to 0)) {
@@ -879,13 +879,9 @@ class PartPlannerTest {
         film.shot(until = 106_000, share = 0.2)
         film.shot(until = 107_500)
         film.shot(until = 130_000, share = 0.1)
-        // Behind a trailer comes the same as behind a recap.
-        for (kind in listOf(RecapSegmentKind.RECAP, RecapSegmentKind.TRAILER)) {
-            val recap = preview(beforeEndMs = 0, firstWordMs = 2_000, lastWordMs = 97_000, nextMs = 125_000).copy(kind = kind)
-            planner = PartPlanner()
+        val recap = preview(beforeEndMs = 0, firstWordMs = 2_000, lastWordMs = 97_000, nextMs = 125_000).copy(kind = RecapSegmentKind.RECAP)
 
-            assertEquals(kind to start, plan(listOf(recap), positionMs = 95_000).single().let { it.kind to it.endMs })
-        }
+        assertEquals(start, plan(listOf(recap), positionMs = 95_000).single().endMs)
     }
 
     @Test
@@ -894,14 +890,12 @@ class PartPlannerTest {
         val recap = preview(beforeEndMs = 0, firstWordMs = 2_000, lastWordMs = 50_000, nextMs = 60_000).copy(kind = RecapSegmentKind.RECAP)
         val rest = preview(beforeEndMs = 60_000, firstWordMs = 70_000, lastWordMs = 85_000, nextMs = 95_000)
         val later = preview(beforeEndMs = 600_000, firstWordMs = 603_000, lastWordMs = 625_000, nextMs = 640_000)
-        val trailer = recap.copy(kind = RecapSegmentKind.TRAILER)
         fun planned(parts: List<RecapSegment>, canMissRecap: Boolean, cardSeenMs: Long?, seen: SeenEdges? = null) = PartPlanner(seenBefore = seen)
             .plan(parts, NOTHING, VideoPictureLog(), positionMs = 0, canMissRecap = canMissRecap, cardSeenMs = cardSeenMs)
 
         val words = listOf(recap, rest, later)
         assertEquals(words.map { it.startMs to it.endMs }, planned(words, canMissRecap = false, cardSeenMs = null).map { it.startMs to it.endMs })
         assertEquals(listOf(recap.startMs to 99_000L, later.startMs to later.endMs), planned(words, false, 99_000).map { it.startMs to it.endMs })
-        assertEquals(RecapSegmentKind.TRAILER to 99_000L, planned(listOf(trailer, rest), false, 99_000).single().let { it.kind to it.endMs })
         // More of it is still to come, so nothing is made of this but the place to begin at.
         assertFalse(planned(words, false, 99_000).first().canBeLeftOut)
         // Without any words the card tells of the recap by itself, but not when they show that there is none.

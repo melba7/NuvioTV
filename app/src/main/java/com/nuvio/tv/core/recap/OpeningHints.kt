@@ -27,8 +27,8 @@ internal class OpeningHints(
     val wentOn: WentOn? = null,
     /** What recaps of the show are like. */
     val habits: OpeningHabits = OpeningHabits.of(showName),
-    /** Whether it is the first episode of its season, which only has a recap when it says so, see [SeasonOpening]. */
-    val isFirstOfSeason: Boolean = false,
+    /** Whether the episode only has a recap when it says so, see [SeasonOpening] and [Reunion]. */
+    val needsAnnouncement: Boolean = false,
 ) {
     private val showName = showName?.let(RecapText::words).orEmpty()
 
@@ -36,23 +36,17 @@ internal class OpeningHints(
 
     /** What there is to go by when nothing announces a recap, or null when that tells that there is none. */
     val unannounced: OpeningHints? = when {
-        isFirstOfSeason -> null
+        needsAnnouncement -> null
         habits.unannounced == null -> this
         else -> OpeningHints(showName, lengths, wentOn, habits.unannounced)
     }
 
-    /**
-     * What there is to go by when the episode opens with a trailer of itself instead. The lengths of recaps say nothing about
-     * that. Null when none is to be skipped.
-     */
-    val trailer: OpeningHints? = habits.trailer?.takeUnless { isFirstOfSeason }?.let { OpeningHints(showName, emptyList(), wentOn, it) }
-
     /** True when the viewer has gone past something at the beginning, and so has told that there is a recap. */
     val isTold: Boolean get() = wentOn?.wentBack == false
 
-    /** The narrator says it, and sometimes that is all that the subtitles have of the announcement. A season begins like that as well. */
+    /** The narrator says it, and sometimes that is all that the subtitles have of the announcement. A trailer begins like that as well. */
     fun isShowName(words: List<String>): Boolean =
-        !isFirstOfSeason && words.size >= MIN_NAME_WORDS && showName.windowed(words.size).any { it == words }
+        !needsAnnouncement && words.size >= MIN_NAME_WORDS && showName.windowed(words.size).any { it == words }
 
     private companion object {
         const val MIN_NAME_WORDS = 2

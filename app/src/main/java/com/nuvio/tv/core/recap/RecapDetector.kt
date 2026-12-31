@@ -8,8 +8,10 @@ import kotlin.math.roundToInt
 /**
  * Finds the parts of an episode that only show other material, using nothing but subtitle text:
  *
- *  - the opening recap, see [OpeningFinder], or a trailer of the episode instead of it, see [TrailerFinder];
+ *  - the opening recap, see [OpeningFinder];
  *  - the previews before the breaks, see [PreviewFinder].
+ *
+ * A trailer that an episode opens with is not one of them, see [SeasonOpening] and [Reunion].
  *
  * The words say which lines belong to such a part. Its pictures start a little before the first
  * line and end a little after the last one, so each part also carries the times of the talk around
@@ -25,14 +27,15 @@ object RecapDetector {
     /** What was found in the words of an episode. */
     class Result internal constructor(
         val segments: List<RecapSegment>,
+        /** See [Search.canMissRecap]. */
+        internal val canMissRecap: Boolean,
         private val lines: List<Line>,
         private val previews: PreviewFinder?,
         private val isCareful: Boolean,
-        private val previewsFromMs: Long,
     ) {
         /** The preview that ends where the screen goes black at [blackMs], if the words before it are those of one. */
         internal fun previewEndingAt(blackMs: Long): RecapSegment? =
-            previews?.endingAt(blackMs)?.let { preview(lines, it, isCareful) }?.takeIf { it.startMs >= previewsFromMs }
+            previews?.endingAt(blackMs)?.let { preview(lines, it, isCareful) }?.takeIf { it.startMs >= SeasonOpening.OVER_MS }
     }
 
     internal fun search(
@@ -40,8 +43,7 @@ object RecapDetector {
         earlierEpisodes: List<EarlierEpisode>,
         options: Options = Options(),
         hints: OpeningHints = OpeningHints(),
-        isComplete: Boolean = true,
-    ): Result = Search(current, earlierEpisodes, options, hints, isComplete).finish()
+    ): Result = Search(current, earlierEpisodes, options, hints).finish()
 
     /**
      * The search in two steps. The recap comes first in the episode, and finding it takes a small
@@ -52,8 +54,6 @@ object RecapDetector {
         earlierEpisodes: List<EarlierEpisode>,
         private val options: Options = Options(),
         private val hints: OpeningHints = OpeningHints(),
-        /** False while some words of the episode are still missing. */
-        isComplete: Boolean = true,
     ) {
         private val lines = current.lines
         private val isWorthIt = lines.size >= MIN_LINES_TO_JUDGE
@@ -63,20 +63,25 @@ object RecapDetector {
         }
         private val stream = RecapWordStream(current, vocabulary)
 
-        val opening: RecapSegment? = if (isWorthIt && options.findOpeningRecap) {
-            val found = OpeningFinder(lines, stream, vocabulary, earlier, hints).find()
-                ?: TrailerFinder(lines, stream, vocabulary, hints, isComplete).find()
-            found?.let { opening(lines, it) }
-        } else null
+        private val openings = OpeningFinder(lines, stream, vocabulary, earlier, hints)
+
+        val opening: RecapSegment? = if (isWorthIt && options.findOpeningRecap) openings.find()?.let { opening(lines, it) } else null
+
+        /**
+         * True when no recap was found although there can be one, whose title card may still tell of it. Nearly all of a recap that
+         * nothing announces is found in the episode right before it, so without that one the words cannot tell.
+         */
+        val canMissRecap: Boolean = opening == null && options.findOpeningRecap &&
+            (openings.isAnnounced || openings.canBeUnannounced && earlierEpisodes.none { it.episodesBack == 1 })
 
         fun finish(): Result {
             val isCareful = hints.habits.isCareful
             val finder = if (isWorthIt && options.findPreviews) PreviewFinder(lines, stream, vocabulary, isCareful) else null
             val previews = finder?.find().orEmpty().map { preview(lines, it, isCareful) }
-            val previewsFromMs = if (hints.isFirstOfSeason) SeasonOpening.OVER_MS else 0L
-            // The opening can show lines that are said again in this episode; that part is covered already.
-            val fromMs = max(previewsFromMs, opening?.endMs ?: 0L)
-            return Result(listOfNotNull(opening) + previews.filter { it.startMs >= fromMs }, lines, finder, isCareful, previewsFromMs)
+            // What the episode opens with can show lines that are said again in it.
+            val fromMs = max(SeasonOpening.OVER_MS, opening?.endMs ?: 0L)
+            val parts = listOfNotNull(opening) + previews.filter { it.startMs >= fromMs }
+            return Result(parts, canMissRecap, lines, finder, isCareful)
         }
     }
 
@@ -86,7 +91,7 @@ object RecapDetector {
         return RecapSegment(
             startMs = startMs,
             endMs = end(talk, OPENING_TAIL_MS),
-            kind = found.kind,
+            kind = RecapSegmentKind.RECAP,
             matchedLines = found.matched,
             judgedLines = found.judged,
             talk = talk,

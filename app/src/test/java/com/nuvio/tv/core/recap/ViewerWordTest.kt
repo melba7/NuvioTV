@@ -27,8 +27,6 @@ class ViewerWordTest {
         // One that is seen from its beginning is wanted as a whole ...
         assertEquals(ViewerWord(wanted = listOf(0L..137_000L)), told(142_000, 3_000, recap))
         assertEquals(ViewerWord(wanted = listOf(0L..137_000L)), told(142_000, 0, recap, isInsisted = true))
-        // It is the same for a trailer ...
-        assertEquals(ViewerWord(WentOn(110_000, wentBack = true)), told(142_000, 110_000, recap.copy(kind = RecapSegmentKind.TRAILER)))
         // ... and this one was over anyway.
         assertNull(told(142_000, 135_500, recap))
     }

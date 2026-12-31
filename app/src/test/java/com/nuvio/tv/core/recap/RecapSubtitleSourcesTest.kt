@@ -370,10 +370,10 @@ class RecapSubtitleSourcesTest {
         val video = RecapTestVideo.build(episode.cues)
 
         /** Where the recap ends when those of three other episodes, of the season and show given, are that long. */
-        suspend fun lastWordMs(othersEndMs: Long, showId: String, season: Int, kind: RecapSegmentKind = RecapSegmentKind.RECAP): Long {
+        suspend fun lastWordMs(othersEndMs: Long, showId: String, season: Int): Long {
             val store = RecapSubtitleStore(folder.newFolder())
             val recap = RecapSegment(
-                startMs = 0L, endMs = othersEndMs + 5_000, kind = kind, matchedLines = 30, judgedLines = 32,
+                startMs = 0L, endMs = othersEndMs + 5_000, kind = RecapSegmentKind.RECAP, matchedLines = 30, judgedLines = 32,
                 talk = RecapSegment.Talk(0L, 1_000L, othersEndMs, othersEndMs + 20_000),
             )
             // One that was on after this episode counts as well.
@@ -389,28 +389,30 @@ class RecapSubtitleSourcesTest {
         assertEquals(second.endMs, lastWordMs(second.endMs, "tt0000001", season = 4))
         assertEquals("another season", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 3))
         assertEquals("another show", first.endMs, lastWordMs(second.endMs, "tt0000002", season = 4))
-        assertEquals("something else", first.endMs, lastWordMs(second.endMs, "tt0000001", season = 4, RecapSegmentKind.TRAILER))
     }
 
-    /** Opens with a trailer of which some lines are said again later on, or none. */
-    private class WithTrailer(isSaidAgain: Boolean = true) {
+    /** Opens with a trailer behind its [firstLines]. Some of what is said in it is said again later on, and all of it was said in the episode [before]. */
+    private class WithTrailer(firstLines: List<String> = emptyList()) {
         private val script = RecapTestScript(65)
         private val scenes = script.sentences(400)
+        private val trailer = List(64) { if (it % 5 == 4) scenes[40 + it * 5] else script.sentence() }
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(100) + trailer + script.sentences(100), pauseAfterMs = 1_500) }.cues
         val lines = RecapTestEpisode().apply {
-            montage(List(64) { if (isSaidAgain && it % 5 == 4) scenes[40 + it * 5] else script.sentence() })
+            montage(firstLines + trailer)
             silence(14_000)
             sayAll(scenes, pauseAfterMs = 1_500)
         }.cues
-        val lastWordMs = lines[63].endMs
+        val lastWordMs = lines[firstLines.size + 63].endMs
 
         fun request(
             season: Int,
             episode: Int,
             video: ByteRangeSource,
+            title: String? = null,
             isPlaying: Boolean = true,
             onLikelyEnd: (Long) -> Unit = {},
         ) = RecapSkipEngine.Request(
-            "tt0000001", season, episode, video, fileName = "Show.S03E01.mkv", showName = RecapTestScript.MEASURED_NAME,
+            "tt0000001", season, episode, video, fileName = "Show.S03E01.mkv", showName = RecapTestScript.MEASURED_NAME, episodeTitle = title,
             durationMs = { RecapTestVideo.lengthMs(lines) }, isPlaying = isPlaying, onLikelyEnd = onLikelyEnd,
         )
     }
@@ -423,9 +425,10 @@ class RecapSubtitleSourcesTest {
             val directory = folder.newFolder()
             val store = RecapSubtitleStore(directory)
             val engine = RecapSkipEngine(store) { _, _, _ -> null }
-            val request = episode.request(season, 1, server(isSlow)(source(RecapTestVideo.build(episode.lines)))) { fail("the player goes to $it") }
-            val video = RecapVideoMark(RecapTestVideo.lengthMs(episode.lines), RecapVideoMark.hashOf(request.fileName))
-            if (isCardKnown) store.saveSeen("tt0000001", season, 1, video, SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = 150_000))
+            val video = server(isSlow)(source(RecapTestVideo.build(episode.lines)))
+            val request = episode.request(season, 1, video, onLikelyEnd = { fail("the player goes to $it") })
+            val mark = RecapVideoMark(RecapTestVideo.lengthMs(episode.lines), RecapVideoMark.hashOf(request.fileName))
+            if (isCardKnown) store.saveSeen("tt0000001", season, 1, mark, SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = 150_000))
             assertNull(engine.known("tt0000001", season, 1, name))
             assertFalse(engine.canOpenWithRecap("tt0000001", season, 1, name))
             val updates = ArrayList<RecapSkipEngine.Update>()
@@ -444,25 +447,70 @@ class RecapSubtitleSourcesTest {
     }
 
     @Test
-    fun `a trailer that a reunion or a special opens with is told once its words prove it`() = runBlocking {
-        for ((season, number) in listOf(3 to 14, 0 to 1)) for (isSaidAgain in listOf(true, false)) {
-            val episode = WithTrailer(isSaidAgain)
-            val store = RecapSubtitleStore(folder.newFolder())
+    fun `a trailer that a reunion opens with is shown as well, whether its title or its first lines tell that it is one`() = runBlocking {
+        val name = RecapTestScript.MEASURED_NAME
+        val yesOrNo = listOf(true, false)
+        for (isNamed in yesOrNo) for (isTold in yesOrNo) for (isAnnounced in yesOrNo) for (isSlow in yesOrNo) {
+            val what = "$isNamed $isTold $isAnnounced $isSlow"
+            // Without a word about it, it looks like a recap: its lines were said in the episode before as well.
+            val episode = WithTrailer(
+                listOf(if (isAnnounced) "Previously on the show" else "Good evening to all of you", if (isTold) "Welcome to the tell all" else "Welcome"),
+            )
+            val directory = folder.newFolder()
+            val engine = RecapSkipEngine(RecapSubtitleStore(directory)) { _, _, number -> episode.before.takeIf { number == 13 } }
             val updates = ArrayList<RecapSkipEngine.Update>()
+            fun request() = episode.request(
+                3, 14, server(isSlow)(source(RecapTestVideo.build(episode.lines))), title = if (isNamed) "Tell All, Part 1" else "A Day at the Beach",
+                onLikelyEnd = { if (isNamed) fail("the player goes to $it") },
+            )
 
-            assertTrue(RecapSkipEngine(store) { _, _, _ -> null }.run(episode.request(season, number, source(RecapTestVideo.build(episode.lines)))) { updates += it })
+            assertTrue(engine.run(request()) { updates += it })
 
-            val openings = updates.map { update -> update.segments.firstOrNull { it.kind == RecapSegmentKind.TRAILER }?.talk?.lastWordMs }
-            assertEquals("S${season}E$number", episode.lastWordMs.takeIf { isSaidAgain }, openings.last())
-            assertTrue("S${season}E$number: $openings", openings.first() == null && openings.all { it == null || it == openings.last() })
-            // It is the same the next time, and says nothing about the recaps of the show.
-            assertEquals(updates.last().segments, store.loadFoundInSeason("tt0000001", season, OpeningHabits.MEASURED).getValue(number).segments)
-            assertNull(store.hadRecaps("tt0000001"))
+            val hasRecap = isAnnounced || !isNamed && !isTold
+            assertTrue(what, updates.last().complete)
+            if (!hasRecap) for (update in updates) assertEquals(what, emptyList<Pair<Long, Long>>() to false, update.planned() to update.isCardAwaited)
+            val planned = updates.last().planned()
+            assertEquals(what, listOf(episode.lastWordMs).filter { hasRecap }, updates.last().segments.map { it.talk!!.lastWordMs })
+            // It is the same the next time. After an update of the app its words are all there is to go by.
+            for (isUpdated in if (isTold || !isNamed) yesOrNo.reversed() else listOf(false)) {
+                if (isUpdated) directory.walk().filter { it.extension == "parts" }.toList().also { assertEquals(1, it.size) }.forEach { it.delete() }
+                engine.isReady("tt0000001", 3, 14, name)
+                assertEquals(what, planned, engine.known("tt0000001", 3, 14, name)!!.planned())
+                engine.run(request()) { assertEquals(what, planned, it.planned()) }
+            }
         }
     }
 
     @Test
-    fun `a reunion that is read ahead opens with the first picture after its trailer, and a season with its trailer`() = runBlocking {
+    fun `nobody waits for a recap once the first lines have shown that there is none`() = runBlocking {
+        for ((title, secondLine) in listOf("Tell All" to "Welcome", "A Day at the Beach" to "Welcome to the tell all")) for (isSlow in listOf(true, false)) {
+            val episode = WithTrailer(listOf("Good evening to all of you", secondLine))
+            val firstLines = episode.lines.take(6).map { it.text }
+            val video = source(RecapTestVideo.build(episode.lines))
+            val isTold = CompletableDeferred<Unit>()
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            // Nothing but a line is asked for in such small pieces. All but the first ones have to wait, and so does the episode before.
+            val server = ByteRangeSource { start, length ->
+                val bytes = video.read(start, length)
+                if (length < 4_096 && bytes != null && firstLines.none { it in bytes.decodeToString() }) withTimeoutOrNull(5_000) { isTold.await() }
+                bytes
+            }
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number ->
+                withTimeoutOrNull(5_000) { isTold.await() }
+                episode.before.takeIf { number == 13 }
+            }
+
+            engine.run(episode.request(3, 14, server(isSlow)(server), title)) { updates += it; isTold.complete(Unit) }
+
+            val first = updates.first()
+            assertTrue("$title: ${first.text.lineCount} lines", first.text.lineCount in 2..6)
+            for (update in updates) assertEquals(emptyList<Pair<Long, Long>>() to false, update.planned() to update.isCardAwaited)
+            assertTrue(updates.last().complete)
+        }
+    }
+
+    @Test
+    fun `a reunion and a season that are read ahead open with their trailer`() = runBlocking {
         val episode = WithTrailer()
         val firstNewMs = (episode.lastWordMs + 6_300) * 24 / 1_001 * 1_001 / 24
         val pictures = List(24 * 170) { index ->
@@ -477,13 +525,13 @@ class RecapSubtitleSourcesTest {
             RecapTestVideo.Picture(timeMs, bytes, isKey = index % 48 == 0)
         }
         val video = source(RecapTestVideo.build(episode.lines, pictures = pictures))
-        for ((number, planned) in listOf(14 to listOf(0L to firstNewMs), 1 to emptyList())) {
-            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }
+        for ((number, title, planned) in listOf(Triple(14, "A Day at the Beach", listOf(0L to firstNewMs)), Triple(14, "Tell All", emptyList()), Triple(1, "A Day at the Beach", emptyList()))) {
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, it -> episode.before.takeIf { _ -> it == 13 } }
 
-            engine.run(episode.request(3, number, video, isPlaying = false)) {}
+            engine.run(episode.request(3, number, video, title = title, isPlaying = false)) {}
 
             assertTrue(engine.isReady("tt0000001", 3, number, RecapTestScript.MEASURED_NAME))
-            assertEquals(planned, engine.known("tt0000001", 3, number, RecapTestScript.MEASURED_NAME)?.planned())
+            assertEquals("E$number, $title", planned, engine.known("tt0000001", 3, number, RecapTestScript.MEASURED_NAME)?.planned())
         }
     }
 
@@ -932,28 +980,29 @@ class RecapSubtitleSourcesTest {
     fun `parts known by the name are taken back when it is another video`() = runBlocking {
         val episode = episodeWithPreviews()
         val moved = episode.cues.map { it.copy(startMs = it.startMs + 21_700, endMs = it.endMs + 21_700) }
-        val store = RecapSubtitleStore(folder.newFolder("store"))
-        val engine = RecapSkipEngine(store) { _, _, _ -> null }
-        engine.run(
-            RecapSkipEngine.Request("tt0000001", 1, 5, source(RecapTestVideo.build(episode.cues)), fileName = "episode.mkv")
-        ) {}
-        val video = checkNotNull(store.load("tt0000001", 1, 5)?.video)
-        store.saveSeen("tt0000001", 1, 5, video, SeenEdges(listOf(BlackScreen(100_000, 102_000)), emptyMap(), emptySet()))
-
-        val updates = ArrayList<RecapSkipEngine.Update>()
-        engine.run(
-            RecapSkipEngine.Request(
-                "tt0000001", 1, 5, source(RecapTestVideo.build(moved)), fileName = "episode.mkv",
-                durationMs = { RecapTestVideo.lengthMs(moved) },
+        for (title in listOf("A Day at the Beach", "The Reunion")) {
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, _ -> null }
+            fun request(cues: List<RecapCue>) = RecapSkipEngine.Request(
+                "tt0000001", 1, 5, source(RecapTestVideo.build(cues)), fileName = "episode.mkv", episodeTitle = title,
+                durationMs = { RecapTestVideo.lengthMs(cues) },
             )
-        ) { updates.add(it) }
+            engine.run(request(episode.cues)) {}
+            val video = checkNotNull(store.load("tt0000001", 1, 5)?.video)
+            store.saveSeen("tt0000001", 1, 5, video, SeenEdges(listOf(BlackScreen(100_000, 102_000)), emptyMap(), emptySet()))
 
-        assertEquals(episode.previews.size, updates[0].segments.size)
-        assertNotNull(updates[0].seenBefore)
-        assertTrue(updates[1].segments.isEmpty())
-        assertTrue(updates.drop(1).all { it.seenBefore == null })
-        assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
-        assertEquals(updates[0].segments.map { it.startMs + 21_700 }, updates.last().segments.map { it.startMs })
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            engine.run(request(moved)) { updates.add(it) }
+
+            assertEquals(episode.previews.size, updates[0].segments.size)
+            assertNotNull(updates[0].seenBefore)
+            assertTrue(updates[1].segments.isEmpty())
+            // It can still have a recap that nobody knows of.
+            assertEquals(title != "The Reunion", updates[1].canMissRecap)
+            assertTrue(updates.drop(1).all { it.seenBefore == null })
+            assertEquals(RecapSkipEngine.TextSource.VIDEO_TRACK, updates.last().source)
+            assertEquals(updates[0].segments.map { it.startMs + 21_700 }, updates.last().segments.map { it.startMs })
+        }
     }
 
     @Test
@@ -1176,12 +1225,13 @@ class RecapSubtitleSourcesTest {
             isExpected: Boolean = false,
             cards: TitleCards = TitleCards(if (isExpected) listOf(TitleCards.Seen(1, 3, TitleCard.KNOWN.first())) else emptyList(), season = 1, episode),
             server: (video: ByteRangeSource) -> ByteRangeSource = { it },
+            title: String? = null,
             beforeReading: suspend () -> Unit = {},
             beforeLooks: suspend () -> Unit = {},
             onLookingCloser: () -> Unit = {},
         ) = RecapSkipEngine.Request(
             "tt0000001", 1, episode, source(file).let { file -> server(ByteRangeSource { start, length -> beforeReading(); file.read(start, length) }) },
-            fileName = "Show.S01E0$episode.mkv", positionMs = { positionMs },
+            fileName = "Show.S01E0$episode.mkv", episodeTitle = title, positionMs = { positionMs },
             onReadingBeginning = { isWaitedFor = true },
             cards = cards,
             looksOf = { _, keys -> beforeLooks(); film.looksOf(keys) },
@@ -1216,6 +1266,32 @@ class RecapSubtitleSourcesTest {
         }
         for (request in listOf(Silent(118_000).request(episode = 1), Silent(118_000).request(positionMs = 100_000))) {
             RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, _ -> null }.run(request, ::assertNothingIsFound)
+        }
+    }
+
+    @Test
+    fun `the title card of a reunion without any words can stand behind a trailer`() = runBlocking {
+        for (title in listOf("A Day at the Beach", "Tell All, Part 1")) for (isExpected in listOf(true, false)) for (isSlow in listOf(false, true)) {
+            val episode = Silent(118_000)
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, _ -> null }
+            val planned = listOf(0L to episode.firstNewMs).filter { title != "Tell All, Part 1" }
+            suspend fun assertPlanned() {
+                val updates = ArrayList<RecapSkipEngine.Update>()
+                engine.run(episode.request(isExpected = isExpected, server = server(isSlow), title = title)) { updates += it }
+                assertEquals(title, planned, updates.last().planned())
+                if (planned.isEmpty()) for (update in updates) assertEquals(title, planned, update.planned())
+            }
+
+            assertPlanned()
+
+            assertEquals(title, planned, engine.known("tt0000001", 1, 5, showName = null)?.planned().orEmpty())
+            // Nobody has to look for it there, and wait for that.
+            assertEquals(title, planned.isEmpty(), episode.film.lookedAt.isEmpty())
+            // It is the same when the words are asked for again, and with a card that was kept by an older version.
+            assertPlanned()
+            store.saveSeen("tt0000001", 1, 5, RecapVideoMark(2_600_000, RecapVideoMark.hashOf("Show.S01E05.mkv")), SeenEdges(emptyList(), emptyMap(), emptySet(), behindCardMs = episode.firstNewMs))
+            assertPlanned()
         }
     }
 
@@ -1258,6 +1334,27 @@ class RecapSubtitleSourcesTest {
 
         assertTrue("${lookedAt.size} pictures", lookedAt.size > 20)
         assertEquals(lookedAt, episode.film.lookedAt.toList())
+    }
+
+    @Test
+    fun `without any words the title card is told as soon as it is seen, whatever is known of the episode before`() = runBlocking {
+        val before = RecapTestEpisode().apply { sayAll(RecapTestScript(32).sentences(300), pauseAfterMs = 1_500) }.cues
+        for (isBeforeKnown in listOf(true, false)) {
+            val episode = Silent(cardMs = 118_000)
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number -> before.takeIf { number == 4 && isBeforeKnown } }
+            val isCardTold = CompletableDeferred<Unit>()
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            val request = episode.request(isExpected = true, server = server(isSlow = true), beforeLooks = {
+                // The first picture behind it is still looked for then.
+                if (episode.film.lookedAt.any { it in episode.cardMs until episode.firstNewMs }) withTimeoutOrNull(5_000) { isCardTold.await() }
+            })
+
+            engine.run(request) { updates += it; if (it.cardSeenMs != null) isCardTold.complete(Unit) }
+
+            assertTrue(updates.first().isCardAwaited)
+            assertTrue(updates.first().planned().single().second in episode.cardMs until episode.firstNewMs)
+            assertEquals(listOf(0L to episode.firstNewMs), updates.last().planned())
+        }
     }
 
     @Test
@@ -1422,10 +1519,12 @@ class RecapSubtitleSourcesTest {
     fun `a title card tells of a recap that the words do not show`() = runBlocking {
         val script = RecapTestScript(33)
         val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
-        for (isInPause in listOf(true, false)) for (isExpected in listOf(true, false)) for (isEpisodeBeforeKnown in listOf(true, false)) for (isSlow in listOf(false, true)) {
+        val yesOrNo = listOf(true, false)
+        for (isReunion in yesOrNo) for (isInPause in yesOrNo) for (isExpected in yesOrNo) for (isEpisodeBeforeKnown in yesOrNo) for (isSlow in yesOrNo) {
             // Nothing of it is said again, neither in this episode nor in the one before.
             val lines = RecapTestEpisode().apply {
-                sayAll(script.sentences(33), pauseAfterMs = 1_500)
+                say(if (isReunion) "Welcome to the tell all" else "Welcome", pauseAfterMs = 1_500)
+                sayAll(script.sentences(32), pauseAfterMs = 1_500)
                 if (isInPause) silence(9_000)
                 sayAll(script.sentences(400), pauseAfterMs = 1_500)
             }.cues
@@ -1439,12 +1538,53 @@ class RecapSubtitleSourcesTest {
             assertTrue(engine.run(episode.request(isExpected = isExpected, server = server(isSlow), beforeReading = haveWords::await)) { updates += it })
 
             // The words are right when they had something to go by. A card between words is only looked for when it has to come.
-            val isFound = !isEpisodeBeforeKnown && (isInPause || isExpected)
-            val what = "$isInPause $isExpected $isEpisodeBeforeKnown"
+            val isFound = !isReunion && !isEpisodeBeforeKnown && (isInPause || isExpected)
+            val what = "$isReunion $isInPause $isExpected $isEpisodeBeforeKnown $isSlow"
             assertEquals(what, if (isFound) listOf(0L to episode.firstNewMs) else emptyList(), updates.last().planned())
             assertFalse(what, updates.last().isCardAwaited)
             // The start waits for what is found soon, so that nobody gets to see the recap before that.
             if (isFound && isInPause) for (update in updates) assertTrue(what, update.isCardAwaited || update.planned().isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `a title card is kept for the next time unless the words tell that there is no recap`() = runBlocking {
+        val script = RecapTestScript(38)
+        val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
+        for (isEpisodeBeforeKnown in listOf(true, false)) for (isReunion in listOf(true, false)) for (isSlow in listOf(true, false)) {
+            val lines = RecapTestEpisode().apply {
+                say(if (isReunion) "Welcome to the tell all" else "Welcome", pauseAfterMs = 1_500)
+                sayAll(script.sentences(32), pauseAfterMs = 1_500)
+                silence(9_000)
+                sayAll(script.sentences(400), pauseAfterMs = 1_500)
+            }.cues
+            val episode = Silent(cardMs = lines[32].endMs + 2_000, lengthMs = RecapTestVideo.lengthMs(lines), words = lines)
+            val store = RecapSubtitleStore(folder.newFolder())
+            val engine = RecapSkipEngine(store) { _, _, number -> before.takeIf { number == 4 && isEpisodeBeforeKnown } }
+            val updates = ArrayList<RecapSkipEngine.Update>()
+            var firstAskedAt: Long? = null
+            val request = episode.request(isExpected = true, server = { video ->
+                object : ByteRangeSource {
+                    override fun isSlowToAnswer() = isSlow
+
+                    override suspend fun read(start: Long, length: Int): ByteArray? {
+                        // Nothing but a line is asked for in such small pieces. All of them wait until the card has been found.
+                        if (length < 4_096) {
+                            val now = System.nanoTime() / 1_000_000
+                            delay((firstAskedAt ?: now.also { firstAskedAt = it }) + 500 - now)
+                        }
+                        return video.read(start, length)
+                    }
+                }
+            })
+
+            assertTrue(engine.run(request) { updates += it })
+
+            val what = "$isEpisodeBeforeKnown $isReunion $isSlow"
+            val isOfRecap = !isEpisodeBeforeKnown && !isReunion
+            assertEquals(what, listOf(0L to episode.firstNewMs).filter { isOfRecap }, updates.last().planned())
+            assertEquals(what, episode.firstNewMs.takeIf { isOfRecap }, store.loadCard("tt0000001", 1, 5)?.second?.behindCardMs)
+            assertEquals(what, updates.last().planned(), engine.known("tt0000001", 1, 5, showName = null)!!.planned())
         }
     }
 
@@ -1727,18 +1867,20 @@ class RecapSubtitleSourcesTest {
     @Test
     fun `where the title card stands is told while its end is still looked for, unless the words show that there is no recap`() = runBlocking {
         val script = RecapTestScript(34)
-        for (isAnnounced in listOf(true, false)) for (isSlow in listOf(true, false)) {
+        for ((firstLine, isEpisodeBeforeKnown, hasRecap) in listOf(
+            Triple("Previously on the show", true, true), Triple("Welcome", true, false), Triple("Welcome", false, true), Triple("Welcome to the tell all", false, false),
+        )) for (isSlow in listOf(true, false)) {
             val before = RecapTestEpisode().apply { sayAll(script.sentences(300), pauseAfterMs = 1_500) }.cues
             // Nothing of it is said in the episode before.
             val lines = RecapTestEpisode().apply {
-                if (isAnnounced) say("Previously on the show", pauseAfterMs = 700)
+                say(firstLine, pauseAfterMs = 700)
                 sayAll(script.sentences(33), pauseAfterMs = 1_500)
                 silence(9_000)
                 sayAll(script.sentences(400), pauseAfterMs = 1_500)
             }.cues
-            val episode = Silent(cardMs = lines[32].endMs + 2_000, lengthMs = RecapTestVideo.lengthMs(lines), words = lines)
-            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number -> if (number == 4) before else null }
-            val firstLines = lines.take(3).map { it.text }
+            val episode = Silent(cardMs = lines[33].endMs + 2_000, lengthMs = RecapTestVideo.lengthMs(lines), words = lines)
+            val engine = RecapSkipEngine(RecapSubtitleStore(folder.newFolder())) { _, _, number -> before.takeIf { number == 4 && isEpisodeBeforeKnown } }
+            val firstLines = lines.take(6).map { it.text }
             val isCardTold = CompletableDeferred<Unit>()
             val updates = ArrayList<RecapSkipEngine.Update>()
 
@@ -1750,7 +1892,7 @@ class RecapSubtitleSourcesTest {
                         val bytes = video.read(start, length)
                         // Nothing but a line is asked for in such small pieces. All but the first ones have to wait.
                         if (length < 4_096 && bytes != null && firstLines.none { it in bytes.decodeToString() }) {
-                            withTimeoutOrNull(if (isAnnounced && isSlow) 10_000 else 300) { isCardTold.await() } ?: isCardTold.complete(Unit)
+                            withTimeoutOrNull(if (hasRecap && isSlow) 10_000 else 300) { isCardTold.await() } ?: isCardTold.complete(Unit)
                         }
                         return bytes
                     }
@@ -1758,17 +1900,17 @@ class RecapSubtitleSourcesTest {
             })
             engine.run(request) { updates += it; if (it.cardSeenMs != null) isCardTold.complete(Unit) }
 
-            val what = "$isAnnounced $isSlow"
+            val what = "$firstLine $isEpisodeBeforeKnown $isSlow"
             // On a quick server the end is known a moment later.
             assertEquals(what, isSlow, updates.any { it.cardSeenMs != null })
-            if (isAnnounced && isSlow) {
+            if (hasRecap && isSlow) {
                 val first = updates.first()
                 assertEquals(what, RecapSkipEngine.TextSource.NONE, first.source)
                 assertTrue(what, first.isCardAwaited && first.planned().single().second in episode.cardMs until episode.firstNewMs)
             }
-            if (!isAnnounced) for (update in updates) assertEquals(what, emptyList<Pair<Long, Long>>(), update.planned())
+            if (!hasRecap) for (update in updates) assertEquals(what, emptyList<Pair<Long, Long>>(), update.planned())
             // It ends up the same on every server.
-            assertEquals(what, if (isAnnounced) listOf(0L to episode.firstNewMs) else emptyList(), updates.last().planned())
+            assertEquals(what, listOf(0L to episode.firstNewMs).filter { hasRecap }, updates.last().planned())
         }
     }
 

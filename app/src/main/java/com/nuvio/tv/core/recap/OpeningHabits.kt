@@ -31,8 +31,6 @@ internal class OpeningHabits private constructor(
     val isCreditAtEnd: Boolean,
     /** What goes for a recap that nothing announces, where that is another matter. */
     val unannounced: OpeningHabits?,
-    /** What goes for a trailer of itself that an episode opens with instead of a recap. Null where nobody has measured any. */
-    val trailer: OpeningHabits?,
     /** Whether all episodes but the first of a season open with one. */
     val isInEveryEpisode: Boolean,
     /** What stands behind them, as far as that was seen when this was measured. */
@@ -56,25 +54,14 @@ internal class OpeningHabits private constructor(
 
         /**
          * Of those of their episodes in which nothing announces a recap. One of the shows never does, and has one in every fourth
-         * episode only. Measured in 84 episodes, 25 of them with a recap. They differ more in length, and go back further.
+         * episode only. Measured in 84 episodes, 23 of them with a recap, and 2 with the trailer of a reunion that looks like one.
+         * They differ more in length, and go back further.
          */
         private val UNANNOUNCED = OpeningHabits(
             usualMs = 120_000f, betweenSeasonsMs = 10_000f, withinSeasonMs = 33_000f, longer = 1.2f, shortestMs = 25_000L,
             endPause = END_PAUSE, innerPause = INNER_PAUSE,
             hitCountsFor = 0.8f, missCountsFor = 0.4f, isCareful = false, leastFound = 3, isCreditAtEnd = true,
-            unannounced = null, trailer = null,
-            isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
-        )
-
-        /**
-         * Of the trailers of themselves that some of their reunions open with, see [TrailerFinder]. Those of their seasons are
-         * like that as well, so this was measured in 27 episodes.
-         */
-        private val TRAILER = OpeningHabits(
-            usualMs = 150_000f, betweenSeasonsMs = 18_000f, withinSeasonMs = 18_000f, longer = 1f, shortestMs = 40_000L,
-            endPause = END_PAUSE, innerPause = FloatArray(END_PAUSE.size),
-            hitCountsFor = 1f, missCountsFor = 1f, isCareful = false, leastFound = 1, isCreditAtEnd = true,
-            unannounced = null, trailer = null,
+            unannounced = null,
             isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
         )
 
@@ -86,7 +73,7 @@ internal class OpeningHabits private constructor(
             usualMs = 116_000f, betweenSeasonsMs = 18_000f, withinSeasonMs = 20_000f, longer = 1.25f, shortestMs = 25_000L,
             endPause = END_PAUSE, innerPause = INNER_PAUSE,
             hitCountsFor = 0.8f, missCountsFor = 0.3f, isCareful = false, leastFound = 6, isCreditAtEnd = true,
-            unannounced = UNANNOUNCED, trailer = TRAILER,
+            unannounced = UNANNOUNCED,
             isInEveryEpisode = true, cards = TitleCard.KNOWN, version = 0,
         )
 
@@ -99,7 +86,7 @@ internal class OpeningHabits private constructor(
             endPause = floatArrayOf(-7.5f, -2.5f, -0.8f, -0.6f, -0.3f, 0f, 0.8f, 0.8f, 0.8f, 2f),
             innerPause = floatArrayOf(0f, -0.4f, -1f, -1f, -1.4f, -1.4f, -2f, -2f, -2f, -2f),
             hitCountsFor = 0.8f, missCountsFor = 0.5f, isCareful = true, leastFound = 6, isCreditAtEnd = false,
-            unannounced = null, trailer = null,
+            unannounced = null,
             isInEveryEpisode = false, cards = emptyList(), version = 1,
         )
 

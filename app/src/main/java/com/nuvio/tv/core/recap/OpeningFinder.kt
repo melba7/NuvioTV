@@ -20,15 +20,23 @@ internal class OpeningFinder(
     private val earlier: List<Pair<RecapWordStream, Int>>,
     private val hints: OpeningHints,
 ) {
-    /** The recap, or what else of the [kind], runs from line [first] to line [last]. */
-    class Found(val first: Int, val last: Int, val matched: Int, val judged: Int, val kind: RecapSegmentKind = RecapSegmentKind.RECAP)
+    /** The recap runs from line [first] to line [last]. */
+    class Found(val first: Int, val last: Int, val matched: Int, val judged: Int)
+
+    private val spoken = lines.indices.filter { lines[it].isSpoken && lines[it].startMs <= SEARCH_MS }
+    private val announced: Int? = announcement(lines, spoken, hints)
+    private val unannounced: OpeningHints? = hints.unannounced?.takeUnless { announced != null || isOfReunion(lines, spoken) }
+
+    /** Whether the episode says that it opens with a recap. */
+    val isAnnounced: Boolean get() = announced != null
+
+    /** Whether it can open with one although it does not say so. */
+    val canBeUnannounced: Boolean get() = unannounced != null
 
     fun find(): Found? {
-        val spoken = lines.indices.filter { lines[it].isSpoken && lines[it].startMs <= SEARCH_MS }
         if (spoken.size < MIN_LINES) return null
 
-        val announced = announcement(lines, spoken, hints)
-        val hints = (if (announced != null) hints else hints.unannounced) ?: return null
+        val hints = (if (announced != null) hints else unannounced) ?: return null
         val foundAgain = FoundAgain(earlier, vocabulary, hints.habits.isCareful)
         val score = FloatArray(spoken.size) { foundAgain.scoreOf(stream.lineWords[spoken[it]]) }
         val repeatedUntil = if (announced != null) null else repeatedUntil(lines, spoken, score, hints)
@@ -52,6 +60,10 @@ internal class OpeningFinder(
                 if (line.startMs > MARKER_SEARCH_MS) return null
                 isMarker(line) || (k == 0 && hints.isShowName(line.words))
             }
+
+        /** Whether one of the first [spoken] lines tells that the episode is a [Reunion]. */
+        fun isOfReunion(lines: List<Line>, spoken: List<Int>): Boolean =
+            spoken.any { lines[it].startMs <= MARKER_SEARCH_MS && Reunion.isToldIn(lines[it].words) }
 
         private fun isMarker(line: Line): Boolean {
             if (line.kind != LineKind.SPEECH) return false

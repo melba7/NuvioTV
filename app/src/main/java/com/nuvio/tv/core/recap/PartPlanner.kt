@@ -94,7 +94,7 @@ internal class PartPlanner(
      */
     fun isEndSettled(parts: List<RecapSegment>, looks: PictureLooks?, keyPictures: List<MatroskaSubtitleTextReader.KeyPicture> = emptyList()): Boolean {
         if (behindCard.timeMs != null) return true
-        val talk = parts.firstOrNull { it.kind.isOpening }?.talk ?: return false
+        val talk = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }?.talk ?: return false
         val endMs = ends[talk] ?: return false
         if (looks == null || seenBefore?.isEndSureOf(talk) == true) return true
         // All episodes of a season have the card. If a key picture could show it and does not, the words have the end at a wrong place.
@@ -135,7 +135,7 @@ internal class PartPlanner(
             if (part.startMs - BREAKS_APART_MS > fromMs) out.add(fromMs..part.startMs - BREAKS_APART_MS)
             fromMs = max(fromMs, part.endMs + BREAKS_APART_MS)
             val talk = part.talk ?: continue
-            if (!part.kind.isOpening && signIn(part) == null) out.add(talk.firstWordMs - LONGEST_SILENCE_MS..talk.firstWordMs)
+            if (part.kind != RecapSegmentKind.RECAP && signIn(part) == null) out.add(talk.firstWordMs - LONGEST_SILENCE_MS..talk.firstWordMs)
         }
         return out + listOf(fromMs..Long.MAX_VALUE)
     }
@@ -184,7 +184,7 @@ internal class PartPlanner(
 
         val left = parts.toMutableList()
         val planned = ArrayList<PlannedPart>()
-        val recap = parts.firstOrNull { it.kind.isOpening }
+        val recap = parts.firstOrNull { it.kind == RecapSegmentKind.RECAP }
         val behindCardMs = if (recap == null && !canMissRecap) null else {
             if (looks != null) behindCard.find(looks, log) else behindCard.timeMs
         }
@@ -193,7 +193,7 @@ internal class PartPlanner(
             planned.add(planned(recap ?: RecapSegment(0L, behindCardMs, RecapSegmentKind.RECAP, 0, 0), now, behindCardMs, endsInBlack = false))
         } else if (cardSeenMs != null && (recap != null || canMissRecap)) {
             left.removeAll { it.startMs < cardSeenMs }
-            planned.add(PlannedPart(recap?.kind ?: RecapSegmentKind.RECAP, recap?.startMs ?: 0L, cardSeenMs, canBeLeftOut = false, endsInBlack = false))
+            planned.add(PlannedPart(RecapSegmentKind.RECAP, recap?.startMs ?: 0L, cardSeenMs, canBeLeftOut = false, endsInBlack = false))
         }
         seenToEndInBlack = 0
         val unexplained = ArrayList<BlackScreen>()
@@ -221,7 +221,7 @@ internal class PartPlanner(
             left.removeAll(overlapping)
             val first = overlapping.filter { it.isCertain && it.startMs < part.startMs }.minByOrNull { it.startMs } ?: part
             // A title card that does not move at all takes as little to store as a black screen.
-            if (first.kind.isOpening) first.talk?.let { ends[it] = black.untilMs }
+            if (first.kind == RecapSegmentKind.RECAP) first.talk?.let { ends[it] = black.untilMs }
             planned.add(planned(first, now, black.untilMs, endsInBlack = true))
         }
         val possible = unexplained.map(::startsBefore)
@@ -231,8 +231,8 @@ internal class PartPlanner(
         for (part in left) {
             // The words of some parts are not enough by themselves.
             if (!part.isCertain && signIn(part) == null) continue
-            if (blackIsMissed && !part.kind.isOpening && isScene(part, pictures)) continue
-            if (part.kind.isOpening) {
+            if (blackIsMissed && part.kind == RecapSegmentKind.PREVIEW && isScene(part, pictures)) continue
+            if (part.kind == RecapSegmentKind.RECAP) {
                 planned.add(planned(part, now, endOfRecap(part, pictures), endsInBlack = false))
             } else {
                 val blinkEndMs = endInBlink(part, pictures)
@@ -261,7 +261,7 @@ internal class PartPlanner(
 
     /** Where the part starts by its sign, which also knows better than the words in which pause that is. */
     private fun signIn(part: RecapSegment): Long? {
-        val talk = part.talk?.takeUnless { part.kind.isOpening } ?: return null
+        val talk = part.talk?.takeIf { part.kind != RecapSegmentKind.RECAP } ?: return null
         return signedStart(talk.firstWordMs - LONGEST_SILENCE_MS, talk.lastWordMs)
     }
 

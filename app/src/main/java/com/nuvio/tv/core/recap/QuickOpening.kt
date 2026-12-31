@@ -62,6 +62,15 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         @Synchronized get
         private set
 
+    /** The same for whether there can be one that they do not announce. In a [Reunion] there is none, but it can take a few lines to say so. */
+    var canBeUnannounced: Boolean? = null
+        @Synchronized get
+        private set
+
+    /** Whether the first lines have shown that there is no recap at all. */
+    val isWithoutRecap: Boolean
+        @Synchronized get() = isAnnounced == false && canBeUnannounced == false
+
     /** What has been read so far. */
     val text: RecapEpisodeText
         @Synchronized get() = RecapEpisodeText(lines.filterIndexed { index, _ -> isRead[index] })
@@ -104,7 +113,15 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
         val announced = OpeningFinder.announcement(lines, spoken.filter { it in firstLines }, hints)
         val mayBeAnnounced = announced != null || firstLines.any { !isRead[it] }
         isAnnounced = if (announced != null) true else if (mayBeAnnounced) null else false
-        val hints = (if (mayBeAnnounced) hints else hints.unannounced) ?: return
+        val beginning = lines.indices.take(REUNION_WITHIN_LINES)
+        val isReunion = OpeningFinder.isOfReunion(lines, spoken.filter { it in beginning })
+        canBeUnannounced = when {
+            mayBeAnnounced -> null
+            isReunion || hints.unannounced == null -> false
+            else -> if (beginning.all { isRead[it] }) true else null
+        }
+        val hints = (if (mayBeAnnounced) hints else hints.unannounced?.takeUnless { isReunion }) ?: return
+        if (!mayBeAnnounced) telling.addAll(beginning)
         val repeatedUntil = if (mayBeAnnounced) null else OpeningFinder.repeatedUntil(lines, spoken, scores, hints)
         val first = announced ?: when {
             // Until the announcement has been read, it is taken to be there.
@@ -172,6 +189,7 @@ internal class QuickOpening(private val hints: OpeningHints = OpeningHints()) : 
 
     companion object {
         const val ANNOUNCED_WITHIN_LINES = 3
+        const val REUNION_WITHIN_LINES = 6
         const val LINES_WITHOUT_ANNOUNCEMENT = 10
         const val LINES_BETWEEN = 4
         const val LINES_AT_FIRST = 6
