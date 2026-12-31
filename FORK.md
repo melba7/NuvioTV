@@ -23,6 +23,12 @@ supported by the Nuvio team.
 - An episode that was not prepared is opened with fewer requests one after the other when the server
   takes long to answer each of them.
 - While the app is off the screen, it gives the memory of the video that was loaded ahead back.
+- Skipping ahead or back shows a small picture of the place above the seek bar. The pictures are made while
+  the video plays, one about every ten seconds, from its own key pictures: only while enough of it is loaded, on the
+  processor and not in the TV's video chip, and not at all for a while after the video had to stop. They stay in the app's cache
+  (400 MB at most), so they are there at once the next time. The switch is in Settings > Playback, "Pictures While
+  Skipping Ahead". See `core/seek` and `native/seekpictures`.
+- A left or right key that is held begins slowly and gets faster without steps, and lets go at the picture that was shown.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
   big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists

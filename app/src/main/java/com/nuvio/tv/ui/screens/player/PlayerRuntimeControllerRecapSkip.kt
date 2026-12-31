@@ -192,7 +192,7 @@ internal fun PlayerRuntimeController.startRecapSkipDetection() {
 }
 
 /** The video that the player opens by this link. What the player has got of it already is not asked of the server again. */
-private fun PlayerRuntimeController.videoToSearch(url: String, headers: Map<String, String>): ByteRangeSource {
+internal fun PlayerRuntimeController.videoToSearch(url: String, headers: Map<String, String>): ByteRangeSource {
     val server = OkHttpByteRangeSource(
         PlayerPlaybackNetworking.playbackHttpClient, url, headers,
         knownAddress = { openedLink?.takeIf { it.first == url }?.second },

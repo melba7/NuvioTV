@@ -231,7 +231,8 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
             }
             if (type == TRACK_TYPE_VIDEO && number >= 0 && videoTrackNumber < 0) {
                 videoTrackNumber = number
-                videoFormat = setUp?.takeIf { !isEncoded }?.let { VideoFormat(codec, it) }
+                // Some kinds of video need nothing besides their pictures.
+                videoFormat = (setUp ?: ByteArray(0).takeIf { codec in CODECS_WITHOUT_SET_UP })?.takeIf { !isEncoded }?.let { VideoFormat(codec, it) }
             }
             if (type == TRACK_TYPE_SUBTITLE && number >= 0) {
                 out.add(Track(number, codec, languageIetf ?: language, name, forced, default, compression, stripped))
@@ -722,6 +723,8 @@ class MatroskaSubtitleTextReader(private val source: ByteRangeSource) {
                 .filter { it.isText && it.lineCount >= MIN_TRACK_LINES }
                 .maxWithOrNull(compareBy<Track> { score(it) }.thenBy { it.lineCount })
         }
+
+        private val CODECS_WITHOUT_SET_UP = setOf("V_VP8", "V_VP9", "V_AV1", "V_MPEG2")
 
         private const val PROBE_BYTES = 256 * 1024
 

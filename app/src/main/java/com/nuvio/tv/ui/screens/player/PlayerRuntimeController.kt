@@ -624,6 +624,13 @@ class PlayerRuntimeController(
     internal var picturesOf: String? = null
     /** Looks at the pictures while they are loaded, to see where a preview starts. */
     internal val pictureWatch = PictureWatch(com.nuvio.tv.core.recap.SkipDiary::note)
+    /** Little pictures of the video being played, for the viewer who looks for a place in it. */
+    internal var seekPictures: SeekPictures? = null
+    internal val seekPictureView = SeekPictureView()
+    /** The one that is about to be shown. */
+    internal var seekPictureJob: Job? = null
+    /** From where a key that is held down goes on, while it is. */
+    internal var heldSeekFromMs: Long? = null
     /** When the last automatic skip was asked for, until its first new picture is on screen. */
     internal var recapSkipAskedAtMs: Long = 0L
     internal var skipDetectionChapters: List<PlayerChapter> = emptyList()
@@ -757,16 +764,12 @@ class PlayerRuntimeController(
     internal val subtitleDelayUs = AtomicLong(0L)
     // Offset for embedded subtitles from the stream's audio source; never persisted.
     internal val streamSubtitleDelayUs = AtomicLong(0L)
-    internal var pendingPreviewSeekPosition: Long?
-        get() = _uiState.value.pendingPreviewSeekPosition
+    internal var pendingPreviewSeekPosition: Long? = null
         set(value) {
-            _uiState.update { state ->
-                if (state.pendingPreviewSeekPosition == value) {
-                    state
-                } else {
-                    state.copy(pendingPreviewSeekPosition = value)
-                }
-            }
+            val wasSet = field != null
+            field = value
+            // The screen only asks whether there is one. Told of every step of a held key, all of it would be drawn anew.
+            if (wasSet != (value != null)) _uiState.update { it.copy(pendingPreviewSeekPosition = value) }
         }
     internal var pendingResumeProgress: WatchProgress? = null
     internal var heldPercentResumeFrameRelease: (() -> Unit)? = null
@@ -964,6 +967,7 @@ class PlayerRuntimeController(
     }
 
     fun onCleared() {
+        stopSeekPictures()
         playerSession.close()
         stopServerPlayback()
         cancelStreamFallback()

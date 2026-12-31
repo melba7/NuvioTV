@@ -92,6 +92,9 @@
     public long nativeHandle;
 }
 
+# Called by name from libseekpictures.so
+-keep class com.nuvio.tv.core.seek.NativePictures { *; }
+
 # ── Supabase / Ktor / Kotlinx Serialization ───────────────────────────────────
 -keep class io.github.jan.supabase.** { *; }
 -keep class io.ktor.** { *; }

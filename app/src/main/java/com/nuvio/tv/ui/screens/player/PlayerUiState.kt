@@ -364,6 +364,8 @@ sealed class PlayerEvent {
     data object OnSeekBackward : PlayerEvent()
     data class OnSeekBy(val deltaMs: Long) : PlayerEvent()
     data class OnPreviewSeekBy(val deltaMs: Long) : PlayerEvent()
+    /** A key that has been held down for [heldMs]. Its first press was an [OnPreviewSeekBy]. */
+    data class OnHoldPreviewSeek(val forward: Boolean, val heldMs: Long) : PlayerEvent()
     data object OnCommitPreviewSeek : PlayerEvent()
     data class OnSeekTo(val position: Long) : PlayerEvent()
     data class OnSkipChapter(val forward: Boolean) : PlayerEvent()

@@ -8,6 +8,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nuvio.tv.R
 import com.nuvio.tv.core.recap.RecapSkipPreferences
+import com.nuvio.tv.core.seek.SeekPicturePreferences
 import com.nuvio.tv.data.local.AutoSkipSegmentType
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.PlayerPreference
@@ -86,12 +87,21 @@ internal fun PlaybackSkipSegmentsSection(
     val autoSkipEnabled = internalPlayer && settings.skipIntroEnabled
     val context = LocalContext.current
     val recapSkipEnabled by RecapSkipPreferences.enabled(context).collectAsState()
+    val seekPicturesEnabled by SeekPicturePreferences.enabled(context).collectAsState()
 
     SettingsToggleRow(
         title = stringResource(R.string.playback_recap_skip),
         subtitle = stringResource(R.string.playback_recap_skip_sub),
         checked = recapSkipEnabled,
         onToggle = { RecapSkipPreferences.setEnabled(context, !recapSkipEnabled) },
+        enabled = internalPlayer
+    )
+
+    SettingsToggleRow(
+        title = stringResource(R.string.playback_seek_pictures),
+        subtitle = stringResource(R.string.playback_seek_pictures_sub),
+        checked = seekPicturesEnabled,
+        onToggle = { SeekPicturePreferences.setEnabled(context, !seekPicturesEnabled) },
         enabled = internalPlayer
     )
 

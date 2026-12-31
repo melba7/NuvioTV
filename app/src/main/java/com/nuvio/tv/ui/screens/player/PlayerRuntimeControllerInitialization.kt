@@ -204,6 +204,7 @@ internal fun PlayerRuntimeController.initializePlayer(
     styledSubtitles.clear()
     // Tells of another source of the same episode before it is opened. // Recap skip hook
     if (playerSettingsInitialized) startRecapSkipDetection()
+    startSeekPictures(url)
     val afrPreflightToken = afrPreflightGate.token()
 
     scope.launch {
@@ -1052,6 +1053,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         statsGeneration = dvStatsGeneration
                     ).let { autoSyncExtractorsFactory(it, url, headers) } // AutoSync hook
                         .let { videoPictureExtractorsFactory(it) } // Recap skip hook
+                        .let { withLoadedKeyPictures(it) }
             configureBdavAutoSync() // AutoSync hook for Blu-ray clips
 
             setLoadingStatus(

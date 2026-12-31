@@ -11,6 +11,7 @@ import com.nuvio.tv.core.player.DolbyVisionConversionStats
 import com.nuvio.tv.core.player.DolbyVisionMetadataFormatter
 import com.nuvio.tv.core.player.DoviBridge
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
+import com.nuvio.tv.core.seek.HeldSeek
 import com.nuvio.tv.core.tracking.TRACKING_COMPLETION_BAR_PERCENT
 import com.nuvio.tv.core.tracking.TRACKING_SCROBBLE_DIAGNOSTIC_TAG
 import com.nuvio.tv.core.tracking.TrackingMediaKind
@@ -1750,6 +1751,7 @@ fun PlayerRuntimeController.onEvent(
             }
             seekPlaybackTo(target, seekParameters)
             updatePlaybackTimeline(currentPosition = target)
+            showSeekPicture(target)
             scheduleProgressSyncAfterSeek()
             publishPartyPlayback(positionMs = target)
             if (_uiState.value.showControls) {
@@ -1760,22 +1762,22 @@ fun PlayerRuntimeController.onEvent(
         }
         is PlayerEvent.OnPreviewSeekBy -> {
             if (_playbackTimeline.value.isLive) return
-            val maxDuration = currentPlaybackDurationMs().takeIf { it >= 0 } ?: Long.MAX_VALUE
+            heldSeekFromMs = null
             val basePosition = pendingPreviewSeekPosition ?: currentPlaybackPositionMs()?.coerceAtLeast(0L) ?: 0L
-            val target = (basePosition + event.deltaMs)
-                .coerceAtLeast(0L)
-                .coerceAtMost(maxDuration)
-            pendingPreviewSeekPosition = target
-            updatePlaybackTimeline(currentPosition = target)
-            if (_uiState.value.showControls) {
-                showControlsTemporarily()
-            } else {
-                showSeekOverlayTemporarily()
-            }
+            previewSeekTo(basePosition + event.deltaMs)
+        }
+        is PlayerEvent.OnHoldPreviewSeek -> {
+            if (_playbackTimeline.value.isLive) return
+            val from = heldSeekFromMs
+                ?: (pendingPreviewSeekPosition ?: currentPlaybackPositionMs()?.coerceAtLeast(0L) ?: 0L).also { heldSeekFromMs = it }
+            val distanceMs = HeldSeek.distanceMs(event.heldMs, currentPlaybackDurationMs().coerceAtLeast(0L))
+            previewSeekTo(if (event.forward) from + distanceMs else from - distanceMs)
         }
         PlayerEvent.OnCommitPreviewSeek -> {
             if (_playbackTimeline.value.isLive) return
-            val requested = pendingPreviewSeekPosition
+            val wasHeld = heldSeekFromMs != null
+            heldSeekFromMs = null
+            val requested = pendingPreviewSeekPosition?.let { if (wasHeld) placeOfSeekPicture(it) else it }
             if (requested != null) {
                 val target = if (isPartyControlLocked) ownSeekTarget(requested) else requested
                 if (target == null) {
@@ -1785,6 +1787,7 @@ fun PlayerRuntimeController.onEvent(
                 }
                 seekPlaybackTo(target, SeekParameters.CLOSEST_SYNC)
                 updatePlaybackTimeline(currentPosition = target)
+                showSeekPicture(target)
                 pendingPreviewSeekPosition = null
                 scheduleProgressSyncAfterSeek()
                 publishPartyPlayback(positionMs = target)
