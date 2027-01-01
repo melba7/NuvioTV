@@ -2646,6 +2646,7 @@
     <string name="update_checking">Checking for updates…</string>
     <string name="update_waiting_for_stable">You’ll receive the next stable release when it becomes available</string>
     <string name="update_download_complete">Download complete. Ready to install.</string>
+    <string name="update_closes_app_now">An update is being installed. The app closes now and can be opened again in a minute.</string>
     <string name="update_ready_closes">Download complete. The app closes while the update installs, which can take a minute. Open it again afterwards.</string>
     <string name="update_ready_closes_and_reopens">Download complete. The app closes while the update installs and opens again by itself, which can take a minute.</string>
     <string name="update_installed_automatically">Updated automatically while the device was idle</string>

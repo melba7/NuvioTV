@@ -24,8 +24,11 @@ import kotlinx.coroutines.sync.withLock
 private const val TAG = "UpdateInstall"
 
 /**
- * Installs a downloaded update soon after the viewer has stopped using the app: once the TV has been switched off, or
- * the app has been left.
+ * Installs a downloaded update once the viewer has stopped using the app: soon after the TV has been switched off, or
+ * when something else has been on for long.
+ *
+ * The system closes the app for it, and refuses to open it for as long as it compiles the new version, without a word
+ * to whoever tries. That took 45 to 50 seconds on a TCL TV, so an install has to stay out of everybody's way.
  *
  * The idle job of [UpdateJobService] is not enough for that. Some TVs close apps that are off the screen for lack of
  * memory, and never start one by themselves, not even for its jobs. So an update has to go in while the app still runs.
@@ -53,8 +56,14 @@ class QuietInstaller internal constructor(
 
     @Volatile
     private var isInVideo = false
+
+    /** When the app was last seen off the screen, null before it has been on it. */
+    @Volatile
+    private var leftAtMs: Long? = null
     private var waiting: Job? = null
     private var attempts = 0
+
+    @Volatile
     private var handedOverAtMs: Long? = null
 
     fun onAppShown() {
@@ -70,40 +79,45 @@ class QuietInstaller internal constructor(
     fun onAppHidden(isInVideo: Boolean) {
         isAppShown = false
         this.isInVideo = isInVideo
+        leftAtMs = nowMs()
         installSoon()
     }
 
-    /** Installs the update that waits, if there is one, once the app has not been used for a few minutes. */
+    /**
+     * Installs the update that waits, if there is one, once the app has not been used for a while. When the TV is switched
+     * off during the longer wait, the idle job of [UpdateJobService] can be earlier.
+     */
     fun installSoon() {
         waitWith {
             // The app can be told that it is off the screen before the TV is off.
             delay(TV_GOES_OFF_WITHIN_MS)
-            if (isInUse() || installing.isLocked || !isUpdateWaiting()) return@waitWith
-            val waitMs = if (isTvOn()) AFTER_APP_IS_LEFT_MS else AFTER_TV_IS_OFF_MS
-            // The system keeps a TV awake for a job. In case it runs none while the TV is off, this goes on without.
-            UpdateJobService.scheduleQuietInstall(context, waitMs)
-            delay(waitMs + JOB_IS_LATE_AFTER_MS)
-            installIfUnused()
+            while (!isOpen() && !installing.isLocked && isUpdateWaiting()) {
+                val waitMs = if (isTvOn()) AFTER_APP_IS_LEFT_MS else AFTER_TV_IS_OFF_MS
+                // The system keeps a TV awake for a job. In case it runs none while the TV is off, this goes on without.
+                UpdateJobService.scheduleQuietInstall(context, waitMs)
+                delay(waitMs + JOB_IS_LATE_AFTER_MS)
+                // After the shorter wait the TV can be on again, with something else on it.
+                if (isInUse()) continue
+                installIfUnused()
+                break
+            }
         }
     }
 
     /**
-     * The viewer has closed the app, so an update that waits goes in right away. Without one, [orElse] is called on the
-     * main thread, which may end the process.
+     * The viewer has closed the app. Without an update that waits, [orElse] is called on the main thread, which may end
+     * the process. With one the process stays, as the TV would not start it again for the update. It waits for as long as
+     * after any other leaving: whoever closes the app by mistake is back within seconds.
      */
     fun onExit(orElse: () -> Unit) {
-        isAppShown = false
-        isInVideo = false
-        waitWith(null)
+        onAppHidden(isInVideo = false)
         scope.launch {
-            val isInstalling = isUpdateWaiting() && run {
-                // An app without anything on the screen can be stopped at any time, but not while it has a job to do.
-                UpdateJobService.scheduleQuietInstall(context, 0L)
-                installIfUnused()
-            }
-            if (!isInstalling && !isAppShown) launch(Dispatchers.Main) { orElse() }
+            if (!isUpdateWaiting() && !isAppShown) launch(Dispatchers.Main) { orElse() }
         }
     }
+
+    /** The system has the update, cannot be stopped any more, and closes the app within seconds, even if it was just opened. */
+    fun isAboutToCloseApp(): Boolean = handedOverAtMs?.let { nowMs() - it < CLOSES_APP_WITHIN_MS } == true
 
     suspend fun isUpdateWaiting(): Boolean = updateToInstall() != null
 
@@ -150,7 +164,11 @@ class QuietInstaller internal constructor(
     }
 
     /** Nobody uses it while the TV is off, whether or not the app has been told. */
-    private fun isInUse(): Boolean = (isAppShown || isInVideo) && isTvOn()
+    private fun isOpen(): Boolean = (isAppShown || isInVideo) && isTvOn()
+
+    /** Whoever has just left it for something else may be back at any time. */
+    private fun isInUse(): Boolean =
+        isOpen() || (isTvOn() && leftAtMs?.let { nowMs() - it < AFTER_APP_IS_LEFT_MS } == true)
 
     private fun isTvOn(): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive != false
@@ -161,9 +179,10 @@ class QuietInstaller internal constructor(
         /** For someone who has pressed the wrong button, and is back in a moment. */
         const val AFTER_TV_IS_OFF_MS = 2 * 60_000L
 
-        /** While the TV is on, they can come back after a look at something else. */
-        const val AFTER_APP_IS_LEFT_MS = 5 * 60_000L
+        /** While the TV is on, they can come back after a look at something else, and find an app that does not open. */
+        const val AFTER_APP_IS_LEFT_MS = 30 * 60_000L
         const val JOB_IS_LATE_AFTER_MS = 45_000L
+        const val CLOSES_APP_WITHIN_MS = 60_000L
         const val TAKES_LESS_THAN_MS = 10 * 60_000L
 
         /** Each one copies the whole file, so one that keeps failing waits until the app is started again. */

@@ -109,14 +109,46 @@ class QuietInstallerTest {
     }
 
     @Test
-    fun `it waits for longer when something else is on the TV`() = test { installer ->
+    fun `it waits for much longer when something else is on the TV`() = test { installer ->
         installer.onAppShown()
         installer.onAppHidden(isInVideo = false)
-        advanceTimeBy(4 * MINUTE_MS)
+        advanceTimeBy(29 * MINUTE_MS)
+        // The idle job, or a screensaver.
+        installer.installIfUnused()
+        assertEquals(emptyList<Long>(), installs)
+        assertTrue(installer.isUpdateWaiting())
+        advanceUntilIdle()
+
+        assertTrue(installs.single() in 30 * MINUTE_MS..31 * MINUTE_MS)
+    }
+
+    @Test
+    fun `a TV that is switched off during that longer wait does not have to wait for its end`() = test { installer ->
+        installer.onAppShown()
+        installer.onAppHidden(isInVideo = false)
+        advanceTimeBy(5 * MINUTE_MS)
+        every { power.isInteractive } returns false
+        advanceTimeBy(10 * MINUTE_MS)
+        // The idle job.
+        assertTrue(installer.installIfUnused())
+
+        assertEquals(listOf(15 * MINUTE_MS), installs)
+    }
+
+    @Test
+    fun `a TV that is on again with something else gets the longer wait`() = test { installer ->
+        installer.onAppShown()
+        switchOff(installer)
+        advanceTimeBy(MINUTE_MS)
+        every { power.isInteractive } returns true
+        advanceTimeBy(MINUTE_MS + 10_000)
+        // The job for the shorter wait.
+        assertEquals(false, installer.installIfUnused())
+        advanceTimeBy(20 * MINUTE_MS)
         assertEquals(emptyList<Long>(), installs)
         advanceUntilIdle()
 
-        assertTrue(installs.single() in 5 * MINUTE_MS..6 * MINUTE_MS)
+        assertTrue(installs.single() in 30 * MINUTE_MS..35 * MINUTE_MS)
     }
 
     @Test
@@ -147,17 +179,65 @@ class QuietInstallerTest {
     }
 
     @Test
-    fun `closing the app installs it at once instead of ending the process`() = test { installer ->
+    fun `closing the app leaves time to open it again`() = test { installer ->
         installer.onAppShown()
         var hasEnded = false
         installer.onExit { hasEnded = true }
         installer.onAppHidden(isInVideo = false)
+        advanceTimeBy(29 * MINUTE_MS)
+        assertEquals(emptyList<Long>(), installs)
+        // The TV would not start the app for an update, so it stays.
+        assertEquals(false, hasEnded)
+        verify(exactly = 1) { UpdateJobService.scheduleQuietInstall(any(), 30 * MINUTE_MS) }
+        verify(exactly = 1) { UpdateJobService.scheduleQuietInstall(any(), any()) }
         advanceUntilIdle()
 
-        assertEquals(listOf(0L), installs)
+        assertTrue(installs.single() in 30 * MINUTE_MS..31 * MINUTE_MS)
         assertEquals(false, hasEnded)
-        // A job keeps the process alive meanwhile.
-        verify { UpdateJobService.scheduleQuietInstall(any(), 0) }
+    }
+
+    @Test
+    fun `an app that is opened again seconds after it was closed stays open`() = test { installer ->
+        installer.onAppShown()
+        var hasEnded = false
+        installer.onExit { hasEnded = true }
+        installer.onAppHidden(isInVideo = false)
+        advanceTimeBy(5_000)
+        installer.onAppShown()
+        assertEquals(false, installer.isAboutToCloseApp())
+        advanceTimeBy(120 * MINUTE_MS)
+
+        assertEquals(emptyList<Long>(), installs)
+        assertEquals(false, hasEnded)
+        // It goes in the next time that the app is closed for good.
+        installer.onExit { hasEnded = true }
+        advanceUntilIdle()
+        assertEquals(1, installs.size)
+    }
+
+    @Test
+    fun `closing the app and then switching the TV off installs it after two minutes`() = test { installer ->
+        installer.onAppShown()
+        installer.onExit { }
+        switchOff(installer)
+        advanceUntilIdle()
+
+        assertTrue(installs.single() in 2 * MINUTE_MS..3 * MINUTE_MS)
+    }
+
+    @Test
+    fun `an app that is opened during the install can tell that it is about to close`() = test { installer ->
+        assertEquals(false, installer.isAboutToCloseApp())
+        switchOff(installer)
+        advanceTimeBy(2 * MINUTE_MS)
+        installer.installIfUnused()
+        every { power.isInteractive } returns true
+        installer.onAppShown()
+        assertTrue(installer.isAboutToCloseApp())
+
+        // The system has turned it down after all.
+        advanceTimeBy(2 * MINUTE_MS)
+        assertEquals(false, installer.isAboutToCloseApp())
     }
 
     @Test
@@ -183,6 +263,7 @@ class QuietInstallerTest {
         advanceUntilIdle()
 
         verify { SkipDiary.note("update: put off, the app is in use again") }
+        assertEquals(false, installer.isAboutToCloseApp())
         assertEquals(false, hasEnded)
         // It is tried again once they have left.
         letInstallsWork()

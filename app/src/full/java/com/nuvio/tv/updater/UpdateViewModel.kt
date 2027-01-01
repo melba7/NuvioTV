@@ -5,10 +5,12 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
+import com.nuvio.tv.core.recap.SkipDiary
 import com.nuvio.tv.updater.model.AppUpdate
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -97,6 +99,10 @@ class UpdateViewModel @Inject constructor(
     /** A TV app can stay open for days, so coming back to it looks for a new release as well. */
     fun onAppShown() {
         quietInstaller.onAppShown()
+        if (quietInstaller.isAboutToCloseApp()) {
+            SkipDiary.note("update: the app was opened while one is being installed")
+            Toast.makeText(context, R.string.update_closes_app_now, Toast.LENGTH_LONG).show()
+        }
         if (BuildConfig.IS_DEBUG_BUILD) return
         viewModelScope.launch {
             val sinceLastCheckMs = System.currentTimeMillis() - updatePreferences.lastCheckAtMs.first()
@@ -109,7 +115,7 @@ class UpdateViewModel @Inject constructor(
         if (!BuildConfig.IS_DEBUG_BUILD) quietInstaller.onAppHidden(isInVideo)
     }
 
-    /** The viewer has closed the app. [endProcess] is left out when an update is being installed, which does that as well. */
+    /** The viewer has closed the app. [endProcess] is left out while an update waits, which ends it as well. */
     fun onExit(endProcess: () -> Unit) {
         if (BuildConfig.IS_DEBUG_BUILD) endProcess() else quietInstaller.onExit(orElse = endProcess)
     }
