@@ -74,11 +74,13 @@ internal class NielsenLists private constructor(
         return minOf(score, missed.listing.pull(score))
     }
 
+    /** Whether one of the weeks in the file has [show]. */
+    fun lists(show: MetaPreview): Boolean = findTitle(shows, titleKey(show.name), MIN_PARTIAL_WORDS) != null
+
     /** Moves [score] a little towards what Nielsen measured months ago for a show it has not listed lately. */
     fun recall(show: MetaPreview, score: Double): Double {
-        val title = titleKey(show.name)
-        if (findTitle(shows, title, MIN_PARTIAL_WORDS) != null) return score
-        return findTitle(earlierShows, title, MIN_PARTIAL_WORDS)?.pull(score) ?: score
+        if (lists(show)) return score
+        return findTitle(earlierShows, titleKey(show.name), MIN_PARTIAL_WORDS)?.pull(score) ?: score
     }
 
     private fun scoreOf(daily: DailyPlace): Double {

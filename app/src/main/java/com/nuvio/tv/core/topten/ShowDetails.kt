@@ -32,45 +32,65 @@ import kotlin.math.pow
  *
  * A Top 10 counts viewers or views, Nielsen counts minutes: of two shows with as many viewers the
  * one with more to watch gets more of them. Checked against Nielsen's lists of sixteen weeks of 2026,
- * the three corrections in [factor] brought more of its biggest shows into the row.
+ * the corrections in this class put more shows into the row that are in its lists.
  *
  * @property episodes how many regular episodes came or will come out on each day (epoch day).
- * @property secondSeason the day on which the second season began, null without one.
+ * @property seasonStarts the first day of each season.
  * @property weeklyKind a talk show, sport, reality show or the like, of which hardly anyone watches
  * old episodes.
  */
 internal data class ShowDetails(
     val episodes: Map<Long, Int>,
     val episodeMinutes: Int,
-    val secondSeason: Long?,
+    val seasonStarts: Map<Int, Long>,
     val weeklyKind: Boolean,
     val documentary: Boolean,
     /** False when the database has no such show: mostly a one-off special that a chart calls a show. */
     val isKnown: Boolean = true
 ) {
-    /** What to multiply the show's score by, 1 for a first season of [USUAL_HOURS] hours. */
-    fun factor(today: LocalDate): Double {
+    /** What the hours there are to watch multiply the show's score by, 1 for [USUAL_HOURS]. */
+    fun hoursFactor(today: LocalDate): Double {
         val day = today.toEpochDay()
-        val hours = if (isKnown) hoursToWatch(day) else USUAL_HOURS
-        var factor = (hours.coerceIn(MIN_HOURS, MAX_HOURS) / USUAL_HOURS).pow(HOURS_SHARE)
+        val hours = when {
+            !isKnown -> USUAL_HOURS
+            weeklyKind -> hours(day - DAYS_OF_WEEKLY_KIND..day)
+            else -> hours(Long.MIN_VALUE..day)
+        }
+        return (hours.coerceIn(MIN_HOURS, MAX_HOURS) / USUAL_HOURS).pow(HOURS_SHARE)
+    }
+
+    /**
+     * What the kind of show multiplies its score by.
+     *
+     * @param listedLately whether Nielsen's last weeks have the show. Shows that have run for many years
+     * are often in a service's list and seldom in Nielsen's, except for the same few every week.
+     */
+    fun kindFactor(today: LocalDate, listedLately: Boolean): Double {
+        val day = today.toEpochDay()
+        val started = seasonStarts.filterValues { it <= day }
+        val latest = started.maxByOrNull { (season, _) -> season }
+        var factor = 1.0
         if (!isKnown || documentary && !weeklyKind) factor *= ONE_OFF_FACTOR
-        if (secondSeason != null && secondSeason <= day) factor *= RETURNING_FACTOR
+        if (latest != null && latest.key > 1) factor *= RETURNING_FACTOR
+        if (latest != null && day - latest.value <= NEW_SEASON_DAYS) factor *= NEW_SEASON_FACTOR
+        if (!listedLately && hours(Long.MIN_VALUE..day) > LONG_RUNNING_HOURS) factor *= LONG_RUNNING_FACTOR
         return factor
     }
 
-    private fun hoursToWatch(today: Long): Double {
-        val from = if (weeklyKind) today - DAYS_OF_WEEKLY_KIND else Long.MIN_VALUE
-        val count = episodes.entries.sumOf { (day, count) -> if (day in from..today) count else 0 }
-        return count * episodeMinutes / 60.0
-    }
+    private fun hours(days: LongRange): Double =
+        episodes.entries.sumOf { (day, count) -> if (day in days) count else 0 } * episodeMinutes / 60.0
 
     companion object {
         private const val USUAL_HOURS = 12.0
         private const val MIN_HOURS = 3.0
         private const val MAX_HOURS = 200.0
         private const val HOURS_SHARE = 0.2
-        private const val ONE_OFF_FACTOR = 0.7
-        private const val RETURNING_FACTOR = 1.2
+        private const val ONE_OFF_FACTOR = 0.5
+        private const val RETURNING_FACTOR = 1.3
+        private const val NEW_SEASON_DAYS = 10L
+        private const val NEW_SEASON_FACTOR = 1.2
+        private const val LONG_RUNNING_HOURS = 100.0
+        private const val LONG_RUNNING_FACTOR = 0.5
         private const val DAYS_OF_WEEKLY_KIND = 365L
         private const val USUAL_EPISODE_MINUTES = 45
 
@@ -81,7 +101,7 @@ internal data class ShowDetails(
             setOf("reality-tv", "reality", "talk-show", "news", "game-show", "soap", "sport", "music")
         private val MINUTES = Regex("^\\d+")
 
-        val UNKNOWN = ShowDetails(emptyMap(), USUAL_EPISODE_MINUTES, null, weeklyKind = false, documentary = false, isKnown = false)
+        val UNKNOWN = ShowDetails(emptyMap(), USUAL_EPISODE_MINUTES, emptyMap(), weeklyKind = false, documentary = false, isKnown = false)
 
         /**
          * Reads the answer of a Stremio meta add-on. Piece by piece, as long-running shows have
@@ -98,7 +118,7 @@ internal data class ShowDetails(
             val episodes = mutableMapOf<Long, Int>()
             val genres = mutableSetOf<String>()
             var minutes = 0
-            var secondSeason: Long? = null
+            val seasonStarts = mutableMapOf<Int, Long>()
             var isKnown = false
             fields { name ->
                 when {
@@ -110,7 +130,7 @@ internal data class ShowDetails(
                         val (season, day) = episode() ?: return@items
                         if (season > 0) {
                             episodes.merge(day, 1, Int::plus)
-                            if (season > 1) secondSeason = minOf(day, secondSeason ?: day)
+                            seasonStarts.merge(season, day, ::minOf)
                         }
                     }
                     else -> skipValue()
@@ -119,7 +139,7 @@ internal data class ShowDetails(
             return ShowDetails(
                 episodes = episodes,
                 episodeMinutes = if (minutes < 5) USUAL_EPISODE_MINUTES else minOf(minutes, MAX_EPISODE_MINUTES),
-                secondSeason = secondSeason,
+                seasonStarts = seasonStarts,
                 weeklyKind = genres.any { it in WEEKLY_KINDS },
                 documentary = "documentary" in genres,
                 isKnown = isKnown
@@ -229,7 +249,8 @@ class ShowDetailsSource @Inject constructor(
                             episodes = show.getAsJsonArray("episodes").map { it.asJsonArray }
                                 .associate { it[0].asLong to it[1].asInt },
                             episodeMinutes = show["minutes"].asInt,
-                            secondSeason = show["secondSeason"]?.asLong,
+                            seasonStarts = show.getAsJsonArray("seasons").map { it.asJsonArray }
+                                .associate { it[0].asInt to it[1].asLong },
                             weeklyKind = show["weeklyKind"].asBoolean,
                             documentary = show["documentary"].asBoolean,
                             isKnown = show["known"].asBoolean
@@ -254,7 +275,11 @@ class ShowDetailsSource @Inject constructor(
                         }
                     })
                     addProperty("minutes", stored.details.episodeMinutes)
-                    stored.details.secondSeason?.let { addProperty("secondSeason", it) }
+                    add("seasons", JsonArray().also { seasons ->
+                        stored.details.seasonStarts.forEach { (season, day) ->
+                            seasons.add(JsonArray().apply { add(season); add(day) })
+                        }
+                    })
                     addProperty("weeklyKind", stored.details.weeklyKind)
                     addProperty("documentary", stored.details.documentary)
                     addProperty("known", stored.details.isKnown)

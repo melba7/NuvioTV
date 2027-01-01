@@ -123,8 +123,11 @@ internal object TopTenRanking {
             val ownDays = history.mapNotNull { (date, scores) -> scores[title.identity]?.let { date to it } }.toMap()
             val score = (nielsen?.adjust(title.item, average, title.score, ownDays) ?: average) *
                 (readers?.factor(title.item) ?: 1.0) *
-                (details[title.item.id]?.factor(today) ?: 1.0)
-            title.copy(score = nielsen?.recall(title.item, score) ?: score)
+                (details[title.item.id]?.hoursFactor(today) ?: 1.0)
+            val recalled = nielsen?.recall(title.item, score) ?: score
+            // Without Nielsen's lists nobody knows who is missing from them.
+            val listed = nielsen?.lists(title.item) ?: true
+            title.copy(score = recalled * (details[title.item.id]?.kindFactor(today, listed) ?: 1.0))
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
             .map { it.corrected(readers) }

@@ -30,31 +30,42 @@ class ShowDetailsTest {
             "60 min", listOf("Drama"),
             (0..4).map { 0 to today } + (1..24).map { 1 to today.minusDays(400) } + (1..10).map { 1 to today.plusDays(1) }
         )
-        assertEquals(2.0.pow(0.2), details.factor(today), 1e-9)
-        assertEquals((34 / 12.0).pow(0.2), details.factor(today.plusDays(1)), 1e-9)
+        assertEquals(2.0.pow(0.2), details.hoursFactor(today), 1e-9)
+        assertEquals((34 / 12.0).pow(0.2), details.hoursFactor(today.plusDays(1)), 1e-9)
     }
 
     @Test
     fun `of a weekly kind of show only the last year counts`() {
         val episodes = (1..500).map { 1 to today.minusDays(366) } + (1..12).map { 1 to today.minusDays(365) }
-        assertEquals(1.0, parse("60 min", listOf("Talk-Show"), episodes).factor(today), 1e-9)
-        assertEquals((200 / 12.0).pow(0.2), parse("60 min", listOf("Drama"), episodes).factor(today), 1e-9)
+        assertEquals(1.0, parse("60 min", listOf("Talk-Show"), episodes).hoursFactor(today), 1e-9)
+        assertEquals((200 / 12.0).pow(0.2), parse("60 min", listOf("Drama"), episodes).hoursFactor(today), 1e-9)
     }
 
     @Test
-    fun `a returning show gains and a documentary loses`() {
-        val first = (1..12).map { 1 to today.minusDays(300) }
-        assertEquals(0.7, parse("60 min", listOf("Documentary"), first).factor(today), 1e-9)
-        val returning = parse("60 min", listOf("Drama"), first.drop(6) + (1..6).map { 2 to today })
-        assertEquals(1.2, returning.factor(today), 1e-9)
-        assertEquals(0.5.pow(0.2), returning.factor(today.minusDays(1)), 1e-9)
+    fun `a new season gains, more so of a returning show`() {
+        val first = (1..12).map { 1 to today.minusDays(11) }
+        val returning = parse("60 min", listOf("Drama"), first + (1..6).map { 2 to today })
+        assertEquals(1.0, returning.kindFactor(today.minusDays(1).minusDays(11), false), 1e-9)
+        assertEquals(1.2, returning.kindFactor(today.minusDays(1), false), 1e-9)
+        assertEquals(1.3 * 1.2, returning.kindFactor(today, false), 1e-9)
+        assertEquals(1.3, returning.kindFactor(today.plusDays(11), false), 1e-9)
+    }
+
+    @Test
+    fun `a documentary loses, and so does a long-running show that Nielsen has not listed lately`() {
+        val old = today.minusDays(300)
+        assertEquals(0.5, parse("60 min", listOf("Documentary"), listOf(1 to old)).kindFactor(today, false), 1e-9)
+        val longRunning = parse("60 min", listOf("Drama"), (1..101).map { 1 to old })
+        assertEquals(0.5, longRunning.kindFactor(today, false), 1e-9)
+        assertEquals(1.0, longRunning.kindFactor(today, true), 1e-9)
     }
 
     @Test
     fun `a title that the database does not have as a show counts as a one-off`() {
         val details = ShowDetails.parse("{}".reader())
         assertFalse(details.isKnown)
-        assertEquals(0.7, details.factor(today), 1e-9)
+        assertEquals(1.0, details.hoursFactor(today), 1e-9)
+        assertEquals(0.5, details.kindFactor(today, false), 1e-9)
     }
 
     @Test
@@ -70,7 +81,8 @@ class ShowDetailsTest {
 
     @Test
     fun `answers are kept, and a failed one is asked for again`() = runBlocking {
-        val asked = mutableListOf<String>()
+        // Two lookups run at the same time.
+        val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
         var online = true
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val id = chain.request().url.pathSegments.last().removeSuffix(".json")

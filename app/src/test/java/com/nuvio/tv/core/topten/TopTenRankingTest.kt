@@ -91,14 +91,14 @@ class TopTenRankingTest {
 
     @Test
     fun `a huge Netflix number one scores above an ordinary one`() {
-        val others = arrayOf("prime" to listOf(show("Prime One")), "hulu" to listOf(show("Hulu One")))
+        val others = arrayOf("hulu" to listOf(show("Hulu One")), "peacock" to listOf(show("Peacock One")))
         fun place(views: Int) = combine(
             "netflix" to listOf(show("Hit")), *others,
             netflixViews = views("TV (English)\tHit\t$views")
         ).shows.indexOfFirst { it.id == "Hit" }
 
         assertEquals(0, place(39_700_000))
-        assertEquals(1, place(5_900_000))
+        assertEquals(1, place(3_500_000))
         assertEquals(2, place(1_000_000))
     }
 
@@ -184,7 +184,7 @@ class TopTenRankingTest {
     @Test
     fun `a show with more to watch can pass the one above it, and movies stay as they are`() {
         val day = TODAY.minusDays(1).toEpochDay()
-        fun hours(count: Int) = ShowDetails(mapOf(day to count), 60, null, weeklyKind = false, documentary = false)
+        fun hours(count: Int) = ShowDetails(mapOf(day to count), 60, emptyMap(), weeklyKind = false, documentary = false)
         val result = TopTenRanking.combine(
             listOf(ServiceChart(service("netflix"), listOf(show("short"), show("long"), movie("short"), movie("long")))),
             today = TODAY,
