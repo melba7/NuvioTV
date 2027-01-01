@@ -182,6 +182,19 @@ class TopTenRankingTest {
     }
 
     @Test
+    fun `a show with more to watch can pass the one above it, and movies stay as they are`() {
+        val day = TODAY.minusDays(1).toEpochDay()
+        fun hours(count: Int) = ShowDetails(mapOf(day to count), 60, null, weeklyKind = false, documentary = false)
+        val result = TopTenRanking.combine(
+            listOf(ServiceChart(service("netflix"), listOf(show("short"), show("long"), movie("short"), movie("long")))),
+            today = TODAY,
+            details = mapOf("short" to hours(3), "long" to hours(100))
+        )
+        assertEquals(listOf("long", "short"), result.shows.map { it.id })
+        assertEquals(listOf("short", "long"), result.movies.map { it.id })
+    }
+
+    @Test
     fun `a day's scores hold every listed show and no movies`() {
         val scores = TopTenRanking.showScores(
             listOf(ServiceChart(service("netflix"), (1..10).map { show("n$it") } + movie("m")))

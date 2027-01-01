@@ -23,7 +23,10 @@ class WikipediaReadersTest {
     fun `a page counts only for its own kind and year`() {
         val readers = readers("Echo_(2026_film)" to 40_000, "Echo_(singer)" to 90_000)
         assertTrue(readers.factor(item("Echo", ContentType.MOVIE, "2026")) > 1.3)
-        assertEquals(unlisted, readers.factor(item("Echo", ContentType.MOVIE, "1995")), 0.0)
+        val unlistedMovie = readers.factor(item("Not Read About", ContentType.MOVIE))
+        assertEquals(unlistedMovie, readers.factor(item("Echo", ContentType.MOVIE, "1995")), 0.0)
+        // Reading says more about shows than about movies.
+        assertTrue(unlisted < unlistedMovie && unlistedMovie < 1)
         assertEquals(unlisted, readers.factor(item("Echo", ContentType.SERIES, "2026")), 0.0)
     }
 

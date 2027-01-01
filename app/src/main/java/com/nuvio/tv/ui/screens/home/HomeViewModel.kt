@@ -115,7 +115,9 @@ class HomeViewModel @Inject constructor(
     internal val nielsenListsSource: com.nuvio.tv.core.topten.NielsenListsSource =
         com.nuvio.tv.core.topten.NielsenListsSource(appContext, okhttp3.OkHttpClient()),
     internal val wikipediaReadersSource: com.nuvio.tv.core.topten.WikipediaReadersSource =
-        com.nuvio.tv.core.topten.WikipediaReadersSource(okhttp3.OkHttpClient())
+        com.nuvio.tv.core.topten.WikipediaReadersSource(okhttp3.OkHttpClient()),
+    internal val showDetailsSource: com.nuvio.tv.core.topten.ShowDetailsSource =
+        com.nuvio.tv.core.topten.ShowDetailsSource(appContext, okhttp3.OkHttpClient())
 ) : ViewModel() {
     companion object {
         internal const val TAG = "HomeViewModel"

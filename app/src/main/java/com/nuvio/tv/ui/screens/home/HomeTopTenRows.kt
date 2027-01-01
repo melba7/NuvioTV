@@ -6,9 +6,11 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.topten.KidsShows
 import com.nuvio.tv.core.topten.ServiceChart
+import com.nuvio.tv.core.topten.ShowDetails
 import com.nuvio.tv.core.topten.StoredTopTen
 import com.nuvio.tv.core.topten.StreamingServiceSize
 import com.nuvio.tv.core.topten.TopTenRanking
+import com.nuvio.tv.core.topten.ownImdbId
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.CatalogDescriptor
 import com.nuvio.tv.domain.model.CatalogRow
@@ -16,6 +18,7 @@ import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.catalogRowLegacyKey
 import com.nuvio.tv.domain.model.catalogTypeKey
+import com.nuvio.tv.domain.model.isSeriesLikeType
 import com.nuvio.tv.domain.model.requiredExtraDefaults
 import com.nuvio.tv.domain.model.skipStep
 import com.nuvio.tv.domain.model.stableKey
@@ -125,11 +128,13 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         val netflixViews = netflixViewsSource.load()
         val nielsen = nielsenListsSource.load()
         val readers = wikipediaReadersSource.load()
+        val details = loadShowDetails(charts)
         val today = LocalDate.now()
         val history = topTenStore.readHistory(profileId, signature)
         if (profileId != profileManager.activeProfileId.value) return@launch
         val ranked = TopTenRanking.combine(
-            charts, netflixViews, nielsen, history, today, showLimit = TOP_TEN_SHOW_CANDIDATES, readers = readers
+            charts, netflixViews, nielsen, history, today,
+            showLimit = TOP_TEN_SHOW_CANDIDATES, readers = readers, details = details
         )
         val lists = ranked.copy(shows = withoutKidsShows(ranked.shows))
         if (profileId != profileManager.activeProfileId.value) return@launch
@@ -141,7 +146,7 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         Log.d(
             HomeViewModel.TAG,
             "Combined Top 10: lists=${charts.size}/${sources.size} complete=$complete " +
-                "netflixViews=${netflixViews != null} nielsen=${nielsen != null} readers=${readers != null} earlierDays=${history.size} " +
+                "netflixViews=${netflixViews != null} nielsen=${nielsen != null} readers=${readers != null} details=${details.size} earlierDays=${history.size} " +
                 "shows=${fresh.lists.shows.size} movies=${fresh.lists.movies.size}"
         )
         if (!complete && stored != null) return@launch
@@ -160,6 +165,27 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         )
     }
 }
+
+/** The episodes of all listed shows by the id they have in the lists, as far as they can be found. */
+private suspend fun HomeViewModel.loadShowDetails(charts: List<ServiceChart>): Map<String, ShowDetails> {
+    val imdbIds = charts.flatMap { it.items.take(TopTenRanking.LIST_SIZE) }
+        .filter { isSeriesLikeType(it.apiType) }
+        .distinctBy { it.id }
+        .mapNotNull { show -> imdbIdOf(show)?.let { show.id to it } }
+        .toMap()
+    val details = showDetailsSource.load(imdbIds.values)
+    return imdbIds.mapNotNull { (id, imdbId) -> details[imdbId]?.let { id to it } }.toMap()
+}
+
+private suspend fun HomeViewModel.imdbIdOf(show: MetaPreview): String? =
+    show.ownImdbId() ?: try {
+        tmdbService.ensureTmdbId(show.id, show.apiType)?.toIntOrNull()?.let { tmdbService.tmdbToImdb(it, show.apiType) }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w(HomeViewModel.TAG, "Combined Top 10: no IMDb id for ${show.id}", error)
+        null
+    }
 
 /** The first ten [shows] that are not made for children, in the same order. */
 private suspend fun HomeViewModel.withoutKidsShows(shows: List<MetaPreview>): List<MetaPreview> {

@@ -8,13 +8,16 @@ package com.nuvio.tv.core.topten
  * @property viewingSharePercent share of all US TV viewing, null when Nielsen does not list it.
  * @property movieFactor how much its movies count compared with its shows. Hulu's top movies hardly
  * ever reach Nielsen's movie list, however big the service is.
+ * @property showFactor the same for its shows. Apple TV has few subscribers, but its one or two hits
+ * reach Nielsen's list more often than that suggests.
  */
 internal data class StreamingServiceSize(
     val id: String,
     val names: List<String>,
     val subscribersMillions: Double?,
     val viewingSharePercent: Double?,
-    val movieFactor: Double = 1.0
+    val movieFactor: Double = 1.0,
+    val showFactor: Double = 1.0
 )
 
 /**
@@ -36,7 +39,7 @@ internal object StreamingServiceSizes {
         StreamingServiceSize("paramount", listOf("paramount plus", "paramount"), 59.15, 1.2),
         StreamingServiceSize("disney", listOf("disney plus", "disney"), 55.3, 1.95),
         StreamingServiceSize("peacock", listOf("peacock"), 44.0, 1.5),
-        StreamingServiceSize("appletv", listOf("apple tv plus", "apple tv"), 18.0, null),
+        StreamingServiceSize("appletv", listOf("apple tv plus", "apple tv"), 18.0, null, showFactor = 2.5),
         StreamingServiceSize("amc", listOf("amc plus", "amc"), 11.6, null),
         StreamingServiceSize("starz", listOf("starz"), 10.2, null),
         StreamingServiceSize("britbox", listOf("britbox"), 2.6, null),

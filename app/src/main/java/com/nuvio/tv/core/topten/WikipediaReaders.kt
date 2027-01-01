@@ -21,8 +21,8 @@ import kotlin.math.pow
  * How many people in the US read the Wikipedia page of a show or movie on one day.
  *
  * It is the only free, daily number that covers every service. Reading is not watching, so it only
- * nudges the ranking. Checked against Nielsen's lists of fifteen weeks of 2026 it made both lists a
- * little better; a larger share did not help shows further.
+ * nudges the ranking. Checked against Nielsen's lists of sixteen weeks of 2026 it made both lists a
+ * little better.
  */
 internal class WikipediaReaders private constructor(private val pages: Map<String, List<Page>>) {
     private enum class Kind { SHOW, MOVIE, UNKNOWN }
@@ -31,7 +31,8 @@ internal class WikipediaReaders private constructor(private val pages: Map<Strin
 
     /** What to multiply a title's score by: 1 for [USUAL_READERS], more for more. */
     fun factor(item: MetaPreview): Double =
-        (maxOf(readers(item), UNLISTED_READERS) / USUAL_READERS).pow(SHARE)
+        (maxOf(readers(item), UNLISTED_READERS) / USUAL_READERS)
+            .pow(if (isSeriesLikeType(item.apiType)) SHOW_SHARE else MOVIE_SHARE)
 
     private fun readers(item: MetaPreview): Double {
         val key = titleKey(item.name)
@@ -48,7 +49,8 @@ internal class WikipediaReaders private constructor(private val pages: Map<Strin
     }
 
     companion object {
-        private const val SHARE = 0.25
+        private const val SHOW_SHARE = 0.35
+        private const val MOVIE_SHARE = 0.25
         private const val USUAL_READERS = 10_000.0
 
         /** For titles outside the day's 1,000 most read pages, of which the last has about 4,000. */

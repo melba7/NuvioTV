@@ -42,8 +42,9 @@ supported by the Nuvio team.
 - A left or right key that is held begins slowly and gets faster without steps, and lets go at the picture that was shown.
 - Home starts with two extra rows below Continue Watching, "Top 10 Shows" and "Top 10 Movies". They
   merge the Top 10 lists of the streaming services already on Home (`core/topten`), weighed by how
-  big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists
-  and by how much each title's Wikipedia page is read in the US.
+  big each service is, by the weekly views Netflix publishes, by Nielsen's weekly lists,
+  by how much each title's Wikipedia page is read in the US and, for shows, by how many hours of episodes
+  there are to watch ([Cinemeta](https://v3-cinemeta.strem.io), the app's show database).
   Children's shows are left out. Nielsen's lists are read from
   `app/src/main/assets/top_ten_nielsen.json` on `dev`; they are updated every week, without a
   release. The numbers in `StreamingServiceSizes.kt` and `NetflixViews.kt` are reviewed every

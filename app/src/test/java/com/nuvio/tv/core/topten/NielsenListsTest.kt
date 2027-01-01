@@ -81,6 +81,19 @@ class NielsenListsTest {
     }
 
     @Test
+    fun `a show that Nielsen listed months ago moves a little towards that`() {
+        val earlier = """{"title":"Returning Show","minutes":2000,"ending":"2026-01-01"},
+            {"title":"New Show","minutes":9000,"ending":"2026-01-01"}"""
+        val lists = NielsenLists.parse(json.dropLast(1) + ""","earlier":[$earlier]}""", ending.plusWeeks(3))!!
+        assertTrue(lists.recall(show("Returning Show"), 0.2) in 0.28..0.4)
+        // The weeks in the file say more.
+        assertEquals(0.2, lists.recall(show("New Show"), 0.2), 0.0)
+        assertEquals(0.2, lists.recall(show("Not Listed"), 0.2), 0.0)
+        // A file from before there was such a list.
+        assertEquals(0.2, NielsenLists.parse(json, ending)!!.recall(show("Returning Show"), 0.2), 0.0)
+    }
+
+    @Test
     fun `short titles must match exactly, long ones may be part of a longer title`() {
         val lists = NielsenLists.parse(
             json.replace("Old Show", "The Rings of Power").replace("New Show", "The Body"), ending.plusWeeks(3)

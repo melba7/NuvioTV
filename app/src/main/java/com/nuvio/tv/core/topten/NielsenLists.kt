@@ -27,10 +27,12 @@ import kotlin.math.sqrt
  * - New shows change quickly, so there the numbers count for little and fade within weeks.
  * - A show that was in a daily list during a Nielsen week without making Nielsen's lists has fewer
  *   viewers than its place suggests. Counting that was the largest gain of all.
+ * - What a show had months ago still says a little about it when it is back in a daily list.
  * - Movies come and go within days. Old numbers made no difference, so they are not used.
  */
 internal class NielsenLists private constructor(
     private val shows: Map<String, Listing>,
+    private val earlierShows: Map<String, Listing>,
     private val lowBars: List<LowBar>,
     private val minutesByService: Map<Kind, Map<String, Double>>
 ) {
@@ -72,8 +74,15 @@ internal class NielsenLists private constructor(
         return minOf(score, missed.listing.pull(score))
     }
 
+    /** Moves [score] a little towards what Nielsen measured months ago for a show it has not listed lately. */
+    fun recall(show: MetaPreview, score: Double): Double {
+        val title = titleKey(show.name)
+        if (findTitle(shows, title, MIN_PARTIAL_WORDS) != null) return score
+        return findTitle(earlierShows, title, MIN_PARTIAL_WORDS)?.pull(score) ?: score
+    }
+
     private fun scoreOf(daily: DailyPlace): Double {
-        val weight = TopTenRanking.weight(daily.service)
+        val weight = TopTenRanking.weight(daily.service) * daily.service.showFactor
         return weight * serviceFactor(daily.service, weight, Kind.SHOWS) * TopTenRanking.rankValue(daily.place, isShow = true)
     }
 
@@ -117,8 +126,11 @@ internal class NielsenLists private constructor(
         private const val ORIGINAL_SHARE = 0.5
         private const val ORIGINAL_HALF_LIFE_DAYS = 14.0
 
+        private const val EARLIER_SHARE = 0.5
+        private const val EARLIER_HALF_LIFE_DAYS = 360.0
+
         /** Next to the last new show that Nielsen lists. */
-        private const val UNLISTED_SIZE = 0.3
+        private const val UNLISTED_SIZE = 0.15
         private const val UNLISTED_SHOW_SHARE = 0.7
         private const val UNLISTED_HALF_LIFE_DAYS = 28.0
         private const val CLEARLY_HIGHER = 1.5
@@ -162,6 +174,7 @@ internal class NielsenLists private constructor(
             }
             return NielsenLists(
                 shows,
+                earlierShows(json, usualNumberOne, today),
                 lowBars,
                 mapOf(
                     Kind.SHOWS to minutesByService(weeks.flatMap { it.originals + it.library }),
@@ -169,6 +182,19 @@ internal class NielsenLists private constructor(
                 )
             )
         }
+
+        /** The last time Nielsen listed a show before the file's weeks. Older files do not have this. */
+        private fun earlierShows(json: String, usualNumberOne: Double, today: LocalDate): Map<String, Listing> =
+            runCatching {
+                JsonParser.parseString(json).asJsonObject.getAsJsonArray("earlier").map { it.asJsonObject }
+                    .associate { entry ->
+                        val ageDays = ChronoUnit.DAYS.between(LocalDate.parse(entry["ending"].asString), today)
+                        titleKey(entry["title"].asString) to Listing(
+                            size = entry["minutes"].asDouble / usualNumberOne,
+                            share = EARLIER_SHARE * 0.5.pow(maxOf(ageDays, 0) / EARLIER_HALF_LIFE_DAYS)
+                        )
+                    }
+            }.getOrNull().orEmpty()
 
         // Read by hand: the release build renames fields, which reading by reflection depends on.
         private fun JsonObject.toWeek(today: LocalDate): Week {

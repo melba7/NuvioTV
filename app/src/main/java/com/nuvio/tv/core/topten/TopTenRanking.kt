@@ -27,7 +27,7 @@ internal object TopTenRanking {
     private const val MOVIE_RANK_FALL = 0.5
 
     /** How much each day further back counts for shows, compared with the day after it. */
-    private const val HISTORY_FADE = 0.7
+    private const val HISTORY_FADE = 0.85
     private const val HISTORY_DAYS = 7L
 
     /** How long to keep the scores of earlier days: back to the newest week that Nielsen has out. */
@@ -98,6 +98,7 @@ internal object TopTenRanking {
      * it their order came out worse, so they are ranked by today alone.
      * @param showLimit how many shows to return; more than ten when some are to be left out later.
      * @param readers how much each title is read about today, a small correction on top of the rest.
+     * @param details the episodes of the shows by [MetaPreview.id]; a show without them is not corrected.
      */
     fun combine(
         charts: List<ServiceChart>,
@@ -107,7 +108,8 @@ internal object TopTenRanking {
         today: LocalDate = LocalDate.now(),
         services: List<StreamingServiceSize> = StreamingServiceSizes.all,
         showLimit: Int = LIST_SIZE,
-        readers: WikipediaReaders? = null
+        readers: WikipediaReaders? = null,
+        details: Map<String, ShowDetails> = emptyMap()
     ): CombinedTopTen {
         val scored = score(charts, netflixViews, nielsen, services)
         val earlier = history.mapNotNull { (date, scores) ->
@@ -119,8 +121,10 @@ internal object TopTenRanking {
             val overDays = earlier.sumOf { (share, scores) -> share * (scores[title.identity] ?: 0.0) }
             val average = (title.score + overDays) / total
             val ownDays = history.mapNotNull { (date, scores) -> scores[title.identity]?.let { date to it } }.toMap()
-            title.copy(score = nielsen?.adjust(title.item, average, title.score, ownDays) ?: average)
-                .corrected(readers)
+            val score = (nielsen?.adjust(title.item, average, title.score, ownDays) ?: average) *
+                (readers?.factor(title.item) ?: 1.0) *
+                (details[title.item.id]?.factor(today) ?: 1.0)
+            title.copy(score = nielsen?.recall(title.item, score) ?: score)
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
             .map { it.corrected(readers) }
@@ -155,12 +159,13 @@ internal object TopTenRanking {
         val entries = linkedMapOf<String, ScoredTitle>()
         // The biggest service first, so that equal scores and artwork always resolve the same way.
         charts.sortedByDescending { weight(it.service, services) }.forEach { chart ->
-            val weight = weight(chart.service, services)
+            val size = weight(chart.service, services)
             val items = chart.items.distinctBy { it.identity() }.take(LIST_SIZE)
             val audiences = audiences(items, netflixViews.takeIf { chart.service.id == NETFLIX })
             items.forEachIndexed { index, item ->
                 val isShow = isSeriesLikeType(item.apiType)
                 val kind = if (isShow) NielsenLists.Kind.SHOWS else NielsenLists.Kind.MOVIES
+                val weight = if (isShow) size * chart.service.showFactor else size
                 val factor = (nielsen?.serviceFactor(chart.service, weight, kind) ?: 1.0) *
                     (if (isShow) 1.0 else chart.service.movieFactor)
                 val title = ScoredTitle(item, item.identity(), weight * factor * audiences[index])
