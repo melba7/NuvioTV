@@ -128,13 +128,14 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         val netflixViews = netflixViewsSource.load()
         val nielsen = nielsenListsSource.load()
         val readers = wikipediaReadersSource.load()
+        val sambaHomes = sambaHomesSource.load()
         val details = loadShowDetails(charts)
         val today = LocalDate.now()
         val history = topTenStore.readHistory(profileId, signature)
         if (profileId != profileManager.activeProfileId.value) return@launch
         val ranked = TopTenRanking.combine(
             charts, netflixViews, nielsen, history, today,
-            showLimit = TOP_TEN_SHOW_CANDIDATES, readers = readers, details = details
+            showLimit = TOP_TEN_SHOW_CANDIDATES, readers = readers, details = details, sambaHomes = sambaHomes
         )
         val lists = ranked.copy(shows = withoutKidsShows(ranked.shows))
         if (profileId != profileManager.activeProfileId.value) return@launch
@@ -146,7 +147,7 @@ internal fun HomeViewModel.refreshTopTenRows(force: Boolean = false) {
         Log.d(
             HomeViewModel.TAG,
             "Combined Top 10: lists=${charts.size}/${sources.size} complete=$complete " +
-                "netflixViews=${netflixViews != null} nielsen=${nielsen != null} readers=${readers != null} details=${details.size} earlierDays=${history.size} " +
+                "netflixViews=${netflixViews != null} nielsen=${nielsen != null} readers=${readers != null} details=${details.size} sambaHomes=${sambaHomes != null} earlierDays=${history.size} " +
                 "shows=${fresh.lists.shows.size} movies=${fresh.lists.movies.size}"
         )
         if (!complete && stored != null) return@launch

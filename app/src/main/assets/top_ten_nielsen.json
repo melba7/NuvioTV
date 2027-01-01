@@ -1,6 +1,10 @@
 {
   "source": "https://www.nielsen.com/data-center/top-ten/ (streaming, minutes in millions, newest week first)",
   "dailySource": "The best place, in the first three, that shows had in their service's daily US list on the Monday or Wednesday of that week",
+  "sambaSource": "The shows in Samba TV's weekly US streaming top 10, as printed by TheWrap (homes that watched, newest first)",
+  "samba": [
+    {"published": "2026-12-17", "shows": ["The Murder of JonBenét Ramsey", "Tulsa King", "The Hunting Wives", "Pride and Prejudice"]}
+  ],
   "weeks": [
     {
       "ending": "2026-12-13",

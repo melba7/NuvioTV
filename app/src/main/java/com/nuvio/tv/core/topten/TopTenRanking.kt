@@ -99,6 +99,7 @@ internal object TopTenRanking {
      * @param showLimit how many shows to return; more than ten when some are to be left out later.
      * @param readers how much each title is read about today, a small correction on top of the rest.
      * @param details the episodes of the shows by [MetaPreview.id]; a show without them is not corrected.
+     * @param sambaHomes how many homes streamed a show; those shows come first. The weekly chart stands in for it.
      */
     fun combine(
         charts: List<ServiceChart>,
@@ -109,7 +110,8 @@ internal object TopTenRanking {
         services: List<StreamingServiceSize> = StreamingServiceSizes.all,
         showLimit: Int = LIST_SIZE,
         readers: WikipediaReaders? = null,
-        details: Map<String, ShowDetails> = emptyMap()
+        details: Map<String, ShowDetails> = emptyMap(),
+        sambaHomes: SambaHomes? = null
     ): CombinedTopTen {
         val scored = score(charts, netflixViews, nielsen, services)
         val earlier = history.mapNotNull { (date, scores) ->
@@ -117,7 +119,9 @@ internal object TopTenRanking {
             if (age in 1 until HISTORY_DAYS) HISTORY_FADE.pow(age.toDouble()) to scores else null
         }
         val total = 1 + earlier.sumOf { (share, _) -> share }
-        val shows = scored.filter { it.isShow }.map { title ->
+        val listedShows = scored.filter { it.isShow }
+        val homes = sambaHomes?.of(listedShows.map { it.item }).orEmpty()
+        val shows = listedShows.map { title ->
             val overDays = earlier.sumOf { (share, scores) -> share * (scores[title.identity] ?: 0.0) }
             val average = (title.score + overDays) / total
             val ownDays = history.mapNotNull { (date, scores) -> scores[title.identity]?.let { date to it } }.toMap()
@@ -127,11 +131,20 @@ internal object TopTenRanking {
             val recalled = nielsen?.recall(title.item, score) ?: score
             // Without Nielsen's lists nobody knows who is missing from them.
             val listed = nielsen?.lists(title.item) ?: true
-            title.copy(score = recalled * (details[title.item.id]?.kindFactor(today, listed) ?: 1.0))
+            title.copy(
+                score = recalled *
+                    (details[title.item.id]?.kindFactor(today, listed) ?: 1.0) *
+                    (nielsen?.samba?.takeIf { sambaHomes == null }?.factor(title.item) ?: 1.0)
+            )
         }
         val movies = scored.filter { it.item.apiType.equals("movie", ignoreCase = true) }
             .map { it.corrected(readers) }
-        return CombinedTopTen(shows = shows.best(showLimit), movies = movies.best())
+        return CombinedTopTen(
+            shows = shows.sortedWith(compareByDescending<ScoredTitle> { homes[it.item.id] ?: 0.0 }.thenByDescending { it.score })
+                .take(showLimit)
+                .map { it.item },
+            movies = movies.best()
+        )
     }
 
     /** One day's scores of all listed shows, to pass to [combine] as history on later days. */
@@ -150,8 +163,8 @@ internal object TopTenRanking {
     private fun ScoredTitle.corrected(readers: WikipediaReaders?): ScoredTitle =
         if (readers == null) this else copy(score = score * readers.factor(item))
 
-    private fun List<ScoredTitle>.best(limit: Int = LIST_SIZE): List<MetaPreview> =
-        sortedByDescending { it.score }.take(limit).map { it.item }
+    private fun List<ScoredTitle>.best(): List<MetaPreview> =
+        sortedByDescending { it.score }.take(LIST_SIZE).map { it.item }
 
     private fun score(
         charts: List<ServiceChart>,

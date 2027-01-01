@@ -1210,6 +1210,7 @@ class HomeStartupReviewFixesTest {
             netflixViewsSource = mockk { coEvery { load() } returns null },
             nielsenListsSource = mockk { coEvery { load() } returns null },
             wikipediaReadersSource = mockk { coEvery { load() } returns null },
+            sambaHomesSource = mockk { coEvery { load() } returns null },
             showDetailsSource = mockk { coEvery { load(any()) } returns emptyMap() }
         )
         viewModel.startupGracePeriodActive = false

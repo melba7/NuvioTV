@@ -116,6 +116,8 @@ class HomeViewModel @Inject constructor(
         com.nuvio.tv.core.topten.NielsenListsSource(appContext, okhttp3.OkHttpClient()),
     internal val wikipediaReadersSource: com.nuvio.tv.core.topten.WikipediaReadersSource =
         com.nuvio.tv.core.topten.WikipediaReadersSource(okhttp3.OkHttpClient()),
+    internal val sambaHomesSource: com.nuvio.tv.core.topten.SambaHomesSource =
+        com.nuvio.tv.core.topten.SambaHomesSource(okhttp3.OkHttpClient()),
     internal val showDetailsSource: com.nuvio.tv.core.topten.ShowDetailsSource =
         com.nuvio.tv.core.topten.ShowDetailsSource(appContext, okhttp3.OkHttpClient())
 ) : ViewModel() {

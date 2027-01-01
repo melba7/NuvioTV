@@ -34,7 +34,9 @@ internal class NielsenLists private constructor(
     private val shows: Map<String, Listing>,
     private val earlierShows: Map<String, Listing>,
     private val lowBars: List<LowBar>,
-    private val minutesByService: Map<Kind, Map<String, Double>>
+    private val minutesByService: Map<Kind, Map<String, Double>>,
+    /** From the same file, as both are updated there every week. */
+    val samba: SambaChart?
 ) {
     enum class Kind { SHOWS, MOVIES }
 
@@ -181,7 +183,8 @@ internal class NielsenLists private constructor(
                 mapOf(
                     Kind.SHOWS to minutesByService(weeks.flatMap { it.originals + it.library }),
                     Kind.MOVIES to minutesByService(weeks.flatMap { it.movies })
-                )
+                ),
+                SambaChart.parse(json, today)
             )
         }
 
